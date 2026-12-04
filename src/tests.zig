@@ -9,4 +9,5 @@ test {
     _ = @import("game.zig");
     _ = @import("gfx.zig").sprites;
     _ = @import("ui.zig").hud;
+    _ = @import("ui.zig").inventory_screen;
 }

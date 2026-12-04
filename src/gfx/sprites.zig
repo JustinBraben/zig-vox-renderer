@@ -70,6 +70,20 @@ pub const Batch = struct {
             self.quad(.{ corners[face[0]], corners[face[1]], corners[face[2]], corners[face[3]] }, layer, color);
         }
     }
+
+    /// An upright square of half size `half` around `center`, turned `yaw` radians about
+    /// the vertical axis and textured on both sides (a dropped item's icon).
+    pub fn flat(self: *Batch, center: [3]f32, half: f32, yaw: f32, layer: u32, color: u32) void {
+        const dx = @cos(yaw) * half;
+        const dz = @sin(yaw) * half;
+        const tl = [3]f32{ center[0] - dx, center[1] + half, center[2] - dz };
+        const tr = [3]f32{ center[0] + dx, center[1] + half, center[2] + dz };
+        const br = [3]f32{ center[0] + dx, center[1] - half, center[2] + dz };
+        const bl = [3]f32{ center[0] - dx, center[1] - half, center[2] - dz };
+        self.quad(.{ tl, tr, br, bl }, layer, color);
+        // the back, mirrored so it reads the same way round from behind
+        self.quad(.{ tr, tl, bl, br }, layer, color);
+    }
 };
 
 /// Corners (bit 0: +x, bit 1: +y, bit 2: +z) of each cube face, starting at the

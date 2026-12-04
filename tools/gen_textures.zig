@@ -117,6 +117,25 @@ fn texel(tile: Tile, x: i32, y: i32) Rgba {
             if (d == -6 and x > 6 and x < 10) break :blk .{ 0xf4, 0xf8, 0xfc, 160 };
             break :blk .{ 0xc8, 0xe0, 0xf0, 36 };
         },
+        .crafting_table_top => blk: {
+            // a work surface split into a 3×3 grid
+            const p = planks(x, y, tileSeed(.planks));
+            const line = x == 0 or y == 0 or x == tile_size - 1 or y == tile_size - 1 or x == 5 or x == 10 or y == 5 or y == 10;
+            break :blk if (line) scale(p, 0.55) else p;
+        },
+        .crafting_table_side => blk: {
+            const p = planks(x, y, tileSeed(.planks));
+            if (y < 2 or x == 0 or x == tile_size - 1) break :blk scale(p, 0.6);
+            // a hammer and a saw hanging on the side
+            const metal: Rgba = .{ 0x9a, 0x9a, 0xa0, 0xff };
+            const handle = scale(shade(BlockId.log.color(), 1), 0.9);
+            if (x == 4 and y >= 4 and y <= 11) break :blk handle;
+            if (y >= 3 and y <= 4 and x >= 2 and x <= 6) break :blk metal;
+            if (x >= 9 and x <= 12 and y >= 4 and y <= 10 and x - 9 <= @divFloor(y - 4, 2) + 1) break :blk scale(metal, if (@mod(y, 2) == 0) 1.0 else 0.8);
+            if (x >= 9 and x <= 10 and y >= 3 and y <= 4) break :blk handle;
+            break :blk p;
+        },
+        .stick, .coal, .iron_ingot, .gold_ingot, .crystal, .wooden_pickaxe, .stone_pickaxe, .iron_pickaxe, .wooden_axe, .stone_axe, .iron_axe, .wooden_shovel, .stone_shovel, .iron_shovel => itemTexel(tile, x, y, seed),
         .crack_0, .crack_1, .crack_2, .crack_3, .crack_4, .crack_5, .crack_6, .crack_7, .crack_8, .crack_9 => blk: {
             const stage = @intFromEnum(tile) - @intFromEnum(Tile.crack_0);
             const appears = crackMap()[@intCast(y)][@intCast(x)];
@@ -170,6 +189,180 @@ fn crackMap() [tile_size][tile_size]u8 {
         t.* = @intCast(before[t.*] * Tile.crack_stages / total);
     };
     return map;
+}
+
+const Mask = [tile_size]*const [tile_size]u8;
+
+// Item icons: 'H' is the head or body in the item's material, 'S' the wooden handle.
+const stick_mask: Mask = .{
+    "................",
+    "............SS..",
+    "...........SS...",
+    "..........SS....",
+    ".........SS.....",
+    "........SS......",
+    ".......SS.......",
+    "......SS........",
+    ".....SS.........",
+    "....SS..........",
+    "...SS...........",
+    "..SS............",
+    ".SS.............",
+    "................",
+    "................",
+    "................",
+};
+const pickaxe_mask: Mask = .{
+    "................",
+    "....HHHHHH......",
+    "..HHHHHHHHHH....",
+    ".HHH.....HHHH...",
+    ".HH.......SHHH..",
+    ".H.......SS.HHH.",
+    "........SS...HH.",
+    ".......SS.....HH",
+    "......SS.......H",
+    ".....SS.........",
+    "....SS..........",
+    "...SS...........",
+    "..SS............",
+    ".SS.............",
+    "................",
+    "................",
+};
+const axe_mask: Mask = .{
+    "................",
+    ".......HHH......",
+    "......HHHHH.....",
+    ".....HHHHHHH....",
+    "......HHHSHHH...",
+    ".......HSSHHH...",
+    "........SSHH....",
+    ".......SS.......",
+    "......SS........",
+    ".....SS.........",
+    "....SS..........",
+    "...SS...........",
+    "..SS............",
+    ".SS.............",
+    "................",
+    "................",
+};
+const shovel_mask: Mask = .{
+    "................",
+    "..........HHH...",
+    ".........HHHHH..",
+    "........HHHHHHH.",
+    "........HHHHHH..",
+    ".........HHHH...",
+    "........SS......",
+    ".......SS.......",
+    "......SS........",
+    ".....SS.........",
+    "....SS..........",
+    "...SS...........",
+    "..SS............",
+    ".SS.............",
+    "................",
+    "................",
+};
+const ingot_mask: Mask = .{
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "......HHHHHH....",
+    ".....HHHHHHHH...",
+    "....HHHHHHHHHH..",
+    "...HHHHHHHHHHHH.",
+    "..HHHHHHHHHHHHH.",
+    "..HHHHHHHHHHHH..",
+    "..HHHHHHHHHHH...",
+    "................",
+    "................",
+    "................",
+    "................",
+};
+const lump_mask: Mask = .{
+    "................",
+    "................",
+    "................",
+    "......HHHH......",
+    "....HHHHHHHH....",
+    "...HHHHHHHHHH...",
+    "...HHHHHHHHHHH..",
+    "..HHHHHHHHHHHH..",
+    "..HHHHHHHHHHHH..",
+    "..HHHHHHHHHHH...",
+    "...HHHHHHHHHH...",
+    "....HHHHHHHH....",
+    "......HHHH......",
+    "................",
+    "................",
+    "................",
+};
+const gem_mask: Mask = .{
+    "................",
+    "................",
+    ".......HH.......",
+    "......HHHH......",
+    ".....HHHHHH.....",
+    "....HHHHHHHH....",
+    "...HHHHHHHHHH...",
+    "..HHHHHHHHHHHH..",
+    "...HHHHHHHHHH...",
+    "....HHHHHHHH....",
+    ".....HHHHHH.....",
+    "......HHHH......",
+    ".......HH.......",
+    "................",
+    "................",
+    "................",
+};
+
+const stick_color = rgb(0x8a, 0x64, 0x38);
+
+/// An item icon on a clear background: its mask filled with the material color, with
+/// a dark rim and light up-left edges so it reads at small sizes.
+fn itemTexel(tile: Tile, x: i32, y: i32, seed: u32) Rgba {
+    const mask: *const Mask, const material: u32 = switch (tile) {
+        .stick => .{ &stick_mask, stick_color },
+        .coal => .{ &lump_mask, rgb(0x34, 0x34, 0x3a) },
+        .iron_ingot => .{ &ingot_mask, rgb(0xd8, 0xd8, 0xdc) },
+        .gold_ingot => .{ &ingot_mask, rgb(0xf4, 0xcc, 0x40) },
+        .crystal => .{ &gem_mask, BlockId.crystal_ore.color() },
+        .wooden_pickaxe => .{ &pickaxe_mask, BlockId.planks.color() },
+        .stone_pickaxe => .{ &pickaxe_mask, rgb(0x8c, 0x8c, 0x90) },
+        .iron_pickaxe => .{ &pickaxe_mask, rgb(0xdc, 0xdc, 0xe0) },
+        .wooden_axe => .{ &axe_mask, BlockId.planks.color() },
+        .stone_axe => .{ &axe_mask, rgb(0x8c, 0x8c, 0x90) },
+        .iron_axe => .{ &axe_mask, rgb(0xdc, 0xdc, 0xe0) },
+        .wooden_shovel => .{ &shovel_mask, BlockId.planks.color() },
+        .stone_shovel => .{ &shovel_mask, rgb(0x8c, 0x8c, 0x90) },
+        .iron_shovel => .{ &shovel_mask, rgb(0xdc, 0xdc, 0xe0) },
+        else => unreachable,
+    };
+    const at = struct {
+        fn f(m: *const Mask, px: i32, py: i32) u8 {
+            if (px < 0 or py < 0 or px >= tile_size or py >= tile_size) return '.';
+            return m[@intCast(py)][@intCast(px)];
+        }
+    }.f;
+    const c = at(mask, x, y);
+    if (c == '.') return .{ 0, 0, 0, 0 };
+    const base = if (c == 'S') stick_color else material;
+    var f: f32 = 0.92 + 0.12 * hash(seed, x, y);
+    const rim = at(mask, x + 1, y) == '.' or at(mask, x, y + 1) == '.' or at(mask, x + 1, y + 1) == '.';
+    const lit = at(mask, x - 1, y) == '.' or at(mask, x, y - 1) == '.';
+    if (rim) f *= 0.6 else if (lit) f *= 1.25;
+    return shade(base, f);
+}
+
+fn scale(c: Rgba, f: f32) Rgba {
+    var out = c;
+    for (out[0..3]) |*ch| ch.* = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(ch.*)) * f, 0, 255));
+    return out;
 }
 
 fn grassTop(x: i32, y: i32, seed: u32) Rgba {

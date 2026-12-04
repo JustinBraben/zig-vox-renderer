@@ -8,7 +8,7 @@ const Camera = @import("../Camera.zig");
 const World = @import("../world.zig").World;
 const Lod = @import("../world.zig").Lod;
 const Chunk = @import("../world.zig").Chunk;
-const BlockId = @import("../world.zig").BlockId;
+const ItemId = @import("../game.zig").ItemId;
 const raycast = @import("../world.zig").raycast;
 const Player = @import("../Player.zig");
 const Game = @import("../game.zig").Game;
@@ -95,7 +95,7 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
         dvui.label(@src(), "feet {d:.2} {d:.2} {d:.2}", .{ p[0], p[1], p[2] }, .{});
         dvui.label(@src(), "velocity {d:.2} {d:.2} {d:.2}{s}", .{ v[0], v[1], v[2], if (player.on_ground) " (on ground)" else "" }, .{});
         if (game.inventory.held()) |held| {
-            dvui.label(@src(), "holding: {s}", .{@tagName(held)}, .{});
+            dvui.label(@src(), "holding: {s}", .{held.name()}, .{});
         } else {
             dvui.labelNoFmt(@src(), "holding: nothing", .{}, .{});
         }
@@ -112,9 +112,9 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
             dvui.labelNoFmt(@src(), "Put in the selected slot:", .{}, .{});
             var grid = dvui.flexbox(@src(), .{}, .{ .expand = .horizontal });
             defer grid.deinit();
-            for (BlockId.placeable, 0..) |id, i| {
+            for (ItemId.all, 0..) |id, i| {
                 if (dvui.button(@src(), @tagName(id), .{}, .{ .id_extra = i, .margin = .all(1) })) {
-                    game.inventory.slots[game.inventory.selected] = .{ .block = id, .count = 1 };
+                    game.inventory.slots[game.inventory.selected] = .of(id, 1);
                 }
             }
         }

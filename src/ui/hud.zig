@@ -1,12 +1,14 @@
-//! The in-game HUD, built as sprites in window pixels: the hotbar with block icons and
-//! counts, hearts in survival, and a red flash when hurt. Sizes are in HUD units,
+//! The in-game HUD, built as sprites in window pixels: the hotbar with item icons,
+//! counts and tool wear, hearts in survival, and a red flash when hurt. Sizes are in HUD units,
 //! a whole number of pixels that grows with the window.
 
 const std = @import("std");
 const sprites = @import("../gfx.zig").sprites;
 const Batch = sprites.Batch;
 const rgba = sprites.rgba;
-const Inventory = @import("../game.zig").Inventory;
+const game = @import("../game.zig");
+const Inventory = game.Inventory;
+const Stack = game.Stack;
 const BlockId = @import("../world.zig").BlockId;
 
 pub const State = struct {
@@ -18,8 +20,8 @@ pub const State = struct {
     hurt: f32,
 };
 
-const slot = 20;
-const hotbar_w = Inventory.size * slot + 2;
+pub const slot = 20;
+const hotbar_w = Inventory.hotbar * slot + 2;
 const hotbar_h = slot + 2;
 
 const no_texture = sprites.no_texture;
@@ -36,18 +38,54 @@ pub fn build(batch: *Batch, width: f32, height: f32, state: State) void {
     const x0 = @floor((width - hotbar_w * u) / 2);
     const y0 = height - (hotbar_h + 2) * u;
     batch.rect(x0, y0, hotbar_w * u, hotbar_h * u, no_texture, rgba(0, 0, 0, 120));
-    for (state.inventory.slots, 0..) |stack, i| {
+    for (state.inventory.slots[0..Inventory.hotbar], 0..) |stack, i| {
         const sx = x0 + (1 + @as(f32, @floatFromInt(i)) * slot) * u;
         const sy = y0 + u;
-        batch.rect(sx + u, sy + u, (slot - 2) * u, (slot - 2) * u, no_texture, rgba(110, 110, 110, 90));
-        if (stack.count == 0) continue;
-        icon(batch, stack.block, sx + slot / 2 * u, sy + slot / 2 * u, 7 * u);
-        if (state.survival and stack.count > 1) number(batch, stack.count, sx + (slot - 1) * u, sy + (slot - 1) * u, u);
+        slotBox(batch, sx, sy, u, state.survival, stack, false);
     }
     const selected = x0 + @as(f32, @floatFromInt(state.inventory.selected)) * slot * u;
     frame(batch, selected, y0, (slot + 2) * u, (slot + 2) * u, u, rgba(240, 240, 240, 255));
 
     if (state.survival) hearts(batch, x0, y0 - 9 * u, u, state.health, state.max_health);
+}
+
+/// A slot's background at (x, y) (its top-left, `slot` units square) and the stack in
+/// it, counts shown when `counts`; lighter when `hovered`.
+pub fn slotBox(batch: *Batch, x: f32, y: f32, u: f32, counts: bool, stack: Stack, hovered: bool) void {
+    const shade: u8 = if (hovered) 170 else 110;
+    batch.rect(x + u, y + u, (slot - 2) * u, (slot - 2) * u, no_texture, rgba(shade, shade, shade, 90));
+    stackIcon(batch, stack, x + slot / 2 * u, y + slot / 2 * u, u, counts);
+}
+
+/// `stack` centered on (cx, cy) in a slot: its icon, count (when `counts` and more
+/// than one) and wear.
+pub fn stackIcon(batch: *Batch, stack: Stack, cx: f32, cy: f32, u: f32, counts: bool) void {
+    if (stack.count == 0) return;
+    itemIcon(batch, stack.item, cx, cy, 7 * u);
+    const corner = (slot / 2 - 1) * u;
+    if (counts and stack.count > 1) number(batch, stack.count, cx + corner, cy + corner, u);
+    if (stack.item.tool()) |tool| {
+        const full = tool.durability();
+        if (stack.durability < full) wearBar(batch, cx - 7 * u, cy + 6 * u, 14 * u, u, @as(f32, @floatFromInt(stack.durability)) / @as(f32, @floatFromInt(full)));
+    }
+}
+
+/// A block as an isometric cube, or another item's flat icon, `2 * w` across centered on
+/// (cx, cy).
+pub fn itemIcon(batch: *Batch, id: game.ItemId, cx: f32, cy: f32, w: f32) void {
+    if (id.block()) |b| {
+        icon(batch, b, cx, cy, w);
+    } else if (id.icon()) |tile| {
+        batch.rect(cx - w, cy - w, 2 * w, 2 * w, @intFromEnum(tile), sprites.white);
+    }
+}
+
+/// Green when new, through yellow to red as `left` (0..1) runs out.
+fn wearBar(batch: *Batch, x: f32, y: f32, w: f32, u: f32, left: f32) void {
+    batch.rect(x, y, w, 2 * u, no_texture, rgba(20, 20, 20, 255));
+    const r: u8 = @intFromFloat(255 * std.math.clamp(2 - 2 * left, 0, 1));
+    const g: u8 = @intFromFloat(255 * std.math.clamp(2 * left, 0, 1));
+    batch.rect(x, y, @max(u, @round(w * left / u) * u), u, no_texture, rgba(r, g, 40, 255));
 }
 
 /// An isometric cube `2 * w` across centered on (cx, cy): top, front (+Z) and right (+X) faces.
@@ -66,7 +104,7 @@ pub fn icon(batch: *Batch, id: BlockId, cx: f32, cy: f32, w: f32) void {
 }
 
 /// A rectangle outline `u` thick.
-fn frame(batch: *Batch, x: f32, y: f32, w: f32, h: f32, u: f32, color: u32) void {
+pub fn frame(batch: *Batch, x: f32, y: f32, w: f32, h: f32, u: f32, color: u32) void {
     batch.rect(x, y, w, u, no_texture, color);
     batch.rect(x, y + h - u, w, u, no_texture, color);
     batch.rect(x, y + u, u, h - 2 * u, no_texture, color);
@@ -88,7 +126,7 @@ const digits = [10][5]u3{
 };
 
 /// `value` in white with a shadow, its bottom-right corner at (right, bottom).
-fn number(batch: *Batch, value: u32, right: f32, bottom: f32, u: f32) void {
+pub fn number(batch: *Batch, value: u32, right: f32, bottom: f32, u: f32) void {
     var v = value;
     var x = right - 3 * u;
     while (true) {
@@ -140,6 +178,9 @@ test "everything fits in a frame's batch" {
     var batch: Batch = .{ .vertices = &storage };
     var inv: Inventory = .{};
     for (0..Inventory.size) |_| _ = inv.add(.dirt, 64);
+    inv.slots[0] = .of(.iron_pickaxe, 1);
+    inv.slots[0].durability = 3;
+    inv.slots[1] = .of(.coal, 12);
     build(&batch, 1600, 900, .{ .inventory = &inv, .survival = true, .health = 13, .max_health = 20, .hurt = 0.5 });
     try std.testing.expect(batch.len > 0 and batch.len < storage.len);
 }

@@ -21,17 +21,28 @@ zig build run
 Click the world to capture the mouse, Esc releases it for the debug UI.
 
 - WASD: move, Space: jump (swim up in water, up while flying), Ctrl: down while flying, Shift: sprint
-- Left mouse: break block (hold in survival), right mouse: place block, Q: throw the selected block
+- Left mouse: break block (hold in survival), right mouse: place block (or open a crafting table), Q: throw the selected item
 - Mouse wheel / 1-9: hotbar slot, middle mouse: pick the targeted block (creative)
+- E: open the inventory (E or Esc closes it). Left click picks up or puts down a stack, right click picks up half or puts down one, shift-click moves a stack between the hotbar and the backpack, or crafts as many as fit
 - G: switch between survival and creative, F: toggle flying (creative)
 
 ## Game modes
 
 New worlds start in **survival**: blocks take time to break and drop an item to pick up, placing uses blocks from the hotbar, falls of more than 3 blocks hurt, and health comes back slowly. Dying returns you to the spawn point with your hotbar. **Creative** breaks blocks at once, never runs out of them, and lets you fly; the Player section of the debug UI can put any block in the selected slot. Worlds saved before game modes existed load in creative. Dropped items aren't saved.
 
+## Crafting and tools
+
+The inventory holds 36 slots: the hotbar and a 27-slot backpack, opened with E. The inventory screen has a 2×2 crafting grid; a crafting table (four planks) gives a 3×3 one when right-clicked. In creative the inventory screen shows every item instead, and clicking one takes a stack.
+
+- log → 4 planks; two planks stacked → 4 sticks; 2×2 planks → crafting table
+- pickaxe (three of the material over two sticks), axe and shovel in wood (planks), stone (cobblestone) and iron (ingots)
+- iron or gold ore with coal → an ingot, sand with coal → glass (there's no furnace yet); coal over a stick → 4 lamps
+
+The right tool breaks blocks faster: a pickaxe for stone and ores, an axe for wood, a shovel for dirt, sand and gravel. Stone and ores need a pickaxe, or they take much longer and drop nothing: coal needs a wooden one, iron a stone one, gold and crystal an iron one. Coal ore drops coal, crystal ore drops crystal. Tools wear out, one use per block broken.
+
 ## Caves
 
-The world goes down to y = -64, where an unbreakable bedrock floor ends it; below y = 0 the stone turns into darker, harder deepstone. Branching tunnels wind up and down through it and join up into large cave networks, with big caverns mostly in the deepstone. In scattered patches of dry land tunnels lead down from the surface; caves never open into the sea. Ore veins run through the rock and show up on cave walls: coal from just below sea level up to the surface, iron in the middle depths, gold in the deepstone, and rare glowing crystal only near the bottom. In survival, mining an ore drops that block. Caves are dark: bring lamps. The default vertical range (Min chunk y in the debug UI) is -2, which loads everything down to the bedrock.
+The world goes down to y = -64, where an unbreakable bedrock floor ends it; below y = 0 the stone turns into darker, harder deepstone. Branching tunnels wind up and down through it and join up into large cave networks, with big caverns mostly in the deepstone. In scattered patches of dry land tunnels lead down from the surface; caves never open into the sea. Ore veins run through the rock and show up on cave walls: coal from just below sea level up to the surface, iron in the middle depths, gold in the deepstone, and rare glowing crystal only near the bottom. In survival, mining an ore with a good enough pickaxe drops it (see Crafting and tools). Caves are dark: bring lamps. The default vertical range (Min chunk y in the debug UI) is -2, which loads everything down to the bedrock.
 
 ## Saves
 

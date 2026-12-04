@@ -1,0 +1,219 @@
+//! Crafting recipes and matching them against a square grid of slots: 2×2 in the
+//! inventory screen, 3×3 at a crafting table.
+//!
+//! A shaped recipe matches anywhere in the grid and mirrored left to right; nothing else
+//! may be in the grid. A shapeless one takes its inputs in any slots.
+
+const std = @import("std");
+const item = @import("item.zig");
+const ItemId = item.ItemId;
+const Stack = item.Stack;
+
+const Key = struct { u8, ItemId };
+
+const Shaped = struct {
+    /// rows top to bottom, all the same width; ' ' is an empty slot, other characters
+    /// are looked up in `key`
+    rows: []const []const u8,
+    key: []const Key,
+    result: ItemId,
+    count: u8 = 1,
+};
+
+const Shapeless = struct {
+    inputs: []const ItemId,
+    result: ItemId,
+    count: u8 = 1,
+};
+
+const shaped = [_]Shaped{
+    .{ .rows = &.{ "P", "P" }, .key = &.{.{ 'P', .planks }}, .result = .stick, .count = 4 },
+    .{ .rows = &.{ "PP", "PP" }, .key = &.{.{ 'P', .planks }}, .result = .crafting_table },
+    // a torch-like lamp, to light up caves
+    .{ .rows = &.{ "C", "S" }, .key = &.{ .{ 'C', .coal }, .{ 'S', .stick } }, .result = .lamp, .count = 4 },
+} ++ tools(.planks, .wooden_pickaxe, .wooden_axe, .wooden_shovel) ++
+    tools(.cobblestone, .stone_pickaxe, .stone_axe, .stone_shovel) ++
+    tools(.iron_ingot, .iron_pickaxe, .iron_axe, .iron_shovel);
+
+const shapeless = [_]Shapeless{
+    .{ .inputs = &.{.log}, .result = .planks, .count = 4 },
+    // there's no furnace yet: coal smelts ore and sand in the crafting grid
+    .{ .inputs = &.{ .iron_ore, .coal }, .result = .iron_ingot },
+    .{ .inputs = &.{ .gold_ore, .coal }, .result = .gold_ingot },
+    .{ .inputs = &.{ .sand, .coal }, .result = .glass },
+};
+
+fn tools(material: ItemId, pickaxe: ItemId, axe: ItemId, shovel: ItemId) [3]Shaped {
+    const key: []const Key = &.{ .{ 'M', material }, .{ 'S', .stick } };
+    return .{
+        .{ .rows = &.{ "MMM", " S ", " S " }, .key = key, .result = pickaxe },
+        .{ .rows = &.{ "MM", "MS", " S" }, .key = key, .result = axe },
+        .{ .rows = &.{ "M", "S", "S" }, .key = key, .result = shovel },
+    };
+}
+
+/// What `grid` (`width`² slots, row by row) crafts, if anything.
+pub fn match(grid: []const Stack, width: usize) ?Stack {
+    std.debug.assert(grid.len == width * width);
+    const box = bounds(grid, width) orelse return null;
+    for (shaped) |recipe| {
+        if (matchesShaped(recipe, grid, width, box, false) or matchesShaped(recipe, grid, width, box, true))
+            return .of(recipe.result, recipe.count);
+    }
+    for (shapeless) |recipe| {
+        if (matchesShapeless(recipe, grid)) return .of(recipe.result, recipe.count);
+    }
+    return null;
+}
+
+/// Uses up one of every input in `grid`, after taking what it crafts.
+pub fn consume(grid: []Stack) void {
+    for (grid) |*slot| {
+        if (slot.count == 0) continue;
+        slot.count -= 1;
+        if (slot.count == 0) slot.* = .{};
+    }
+}
+
+/// The smallest rectangle around the filled slots: x, y, width, height.
+const Box = struct { x: usize, y: usize, w: usize, h: usize };
+
+fn bounds(grid: []const Stack, width: usize) ?Box {
+    var min_x: usize = width;
+    var min_y: usize = width;
+    var max_x: usize = 0;
+    var max_y: usize = 0;
+    for (grid, 0..) |slot, i| {
+        if (slot.count == 0) continue;
+        const x = i % width;
+        const y = i / width;
+        min_x = @min(min_x, x);
+        min_y = @min(min_y, y);
+        max_x = @max(max_x, x);
+        max_y = @max(max_y, y);
+    }
+    if (min_x == width) return null;
+    return .{ .x = min_x, .y = min_y, .w = max_x - min_x + 1, .h = max_y - min_y + 1 };
+}
+
+fn matchesShaped(recipe: Shaped, grid: []const Stack, width: usize, box: Box, mirrored: bool) bool {
+    const pw = recipe.rows[0].len;
+    if (box.w != pw or box.h != recipe.rows.len) return false;
+    for (recipe.rows, 0..) |row, y| {
+        for (0..pw) |x| {
+            const ch = row[if (mirrored) pw - 1 - x else x];
+            const slot = grid[(box.y + y) * width + box.x + x];
+            const have: ItemId = if (slot.count == 0) .air else slot.item;
+            if (have != lookup(recipe.key, ch)) return false;
+        }
+    }
+    return true;
+}
+
+fn lookup(key: []const Key, ch: u8) ItemId {
+    if (ch == ' ') return .air;
+    for (key) |k| {
+        if (k[0] == ch) return k[1];
+    }
+    unreachable;
+}
+
+fn matchesShapeless(recipe: Shapeless, grid: []const Stack) bool {
+    var filled: usize = 0;
+    for (grid) |slot| filled += @intFromBool(slot.count > 0);
+    if (filled != recipe.inputs.len) return false;
+    var used: [9]bool = @splat(false);
+    next: for (recipe.inputs) |input| {
+        for (grid, 0..) |slot, i| {
+            if (used[i] or slot.count == 0 or slot.item != input) continue;
+            used[i] = true;
+            continue :next;
+        }
+        return false;
+    }
+    return true;
+}
+
+comptime {
+    for (shaped) |recipe| {
+        for (recipe.rows) |row| {
+            if (row.len != recipe.rows[0].len) @compileError("recipe rows differ in width");
+            for (row) |ch| _ = lookup(recipe.key, ch);
+        }
+        if (recipe.rows.len > 3 or recipe.rows[0].len > 3) @compileError("recipe bigger than 3×3");
+    }
+}
+
+const testing = std.testing;
+
+/// A grid from rows of single-letter item codes.
+fn testGrid(comptime width: usize, rows: []const []const u8) [width * width]Stack {
+    var out: [width * width]Stack = @splat(.{});
+    for (rows, 0..) |row, y| {
+        for (row, 0..) |ch, x| {
+            const id: ItemId = switch (ch) {
+                ' ' => continue,
+                'P' => .planks,
+                'S' => .stick,
+                'C' => .cobblestone,
+                'I' => .iron_ingot,
+                'L' => .log,
+                'K' => .coal,
+                'O' => .iron_ore,
+                'D' => .dirt,
+                else => unreachable,
+            };
+            out[y * width + x] = .of(id, 3);
+        }
+    }
+    return out;
+}
+
+test "shaped recipes match anywhere in the grid" {
+    const a = testGrid(3, &.{ "P  ", "P  ", "   " });
+    try testing.expectEqual(Stack.of(.stick, 4), match(&a, 3).?);
+    const b = testGrid(3, &.{ "   ", "  P", "  P" });
+    try testing.expectEqual(Stack.of(.stick, 4), match(&b, 3).?);
+    const c = testGrid(2, &.{ " P", " P" });
+    try testing.expectEqual(Stack.of(.stick, 4), match(&c, 2).?);
+}
+
+test "tools need the right shape, and mirrored works" {
+    const pick = testGrid(3, &.{ "CCC", " S ", " S " });
+    try testing.expectEqual(ItemId.stone_pickaxe, match(&pick, 3).?.item);
+    try testing.expectEqual(132, match(&pick, 3).?.durability);
+    const axe = testGrid(3, &.{ "II ", "IS ", " S " });
+    try testing.expectEqual(ItemId.iron_axe, match(&axe, 3).?.item);
+    const mirrored = testGrid(3, &.{ " II", " SI", " S " });
+    try testing.expectEqual(ItemId.iron_axe, match(&mirrored, 3).?.item);
+    const wrong = testGrid(3, &.{ "CCC", " S ", " SD" });
+    try testing.expectEqual(null, match(&wrong, 3));
+    const mixed = testGrid(3, &.{ "CPC", " S ", " S " });
+    try testing.expectEqual(null, match(&mixed, 3));
+}
+
+test "a 2×2 grid can't hold a 3-wide recipe" {
+    const g = testGrid(2, &.{ "PP", "PP" });
+    try testing.expectEqual(ItemId.crafting_table, match(&g, 2).?.item);
+    const sticks = testGrid(2, &.{ "PS", " S" });
+    try testing.expectEqual(null, match(&sticks, 2));
+}
+
+test "shapeless recipes take their inputs in any slots" {
+    const a = testGrid(3, &.{ "   ", " K ", "O  " });
+    try testing.expectEqual(Stack.of(.iron_ingot, 1), match(&a, 3).?);
+    const b = testGrid(2, &.{ " L", "  " });
+    try testing.expectEqual(Stack.of(.planks, 4), match(&b, 2).?);
+    const extra = testGrid(2, &.{ "OK", "K " });
+    try testing.expectEqual(null, match(&extra, 2));
+    const empty = testGrid(3, &.{});
+    try testing.expectEqual(null, match(&empty, 3));
+}
+
+test "consume takes one of each input" {
+    var g = testGrid(2, &.{ "OK", "  " });
+    g[1].count = 1;
+    consume(&g);
+    try testing.expectEqual(Stack.of(.iron_ore, 2), g[0]);
+    try testing.expectEqual(Stack{}, g[1]);
+}

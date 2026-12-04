@@ -1,10 +1,10 @@
-//! Dropped items: small spinning blocks that fall, slide to a stop and are picked up
-//! when the player walks over them. Stepped at the physics rate; not saved.
+//! Dropped items: small spinning blocks (or flat icons, for items that aren't blocks)
+//! that fall, slide to a stop and are picked up when the player walks over them.
+//! Stepped at the physics rate; not saved.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const block = @import("../world.zig").block;
-const Stack = block.Stack;
+const Stack = @import("item.zig").Stack;
 const sprites = @import("../gfx.zig").sprites;
 const Player = @import("../Player.zig");
 const Inventory = @import("Inventory.zig");
@@ -128,7 +128,7 @@ fn move(item: *Item, world: anytype, dt: f64) void {
 }
 
 /// Moves the items within reach of `player` into `inventory`, as many as fit; returns
-/// how many blocks were picked up.
+/// how many were picked up.
 pub fn collect(self: *Items, player: *const Player, inventory: *Inventory) u32 {
     var picked: u32 = 0;
     var i: usize = 0;
@@ -138,7 +138,7 @@ pub fn collect(self: *Items, player: *const Player, inventory: *Inventory) u32 {
             i += 1;
             continue;
         }
-        const left = inventory.add(item.stack.block, item.stack.count);
+        const left = inventory.addStack(item.stack);
         picked += item.stack.count - left;
         if (left == 0) {
             _ = self.items.swapRemove(i);
@@ -157,15 +157,21 @@ fn inReach(player: *const Player, p: Pos) bool {
         d[1] >= -reach_vertical and d[1] <= Player.height + reach_vertical;
 }
 
-/// Adds the items to `batch` as cubes relative to `camera`, `alpha` (0..1) of the way
+/// Adds the items to `batch` as cubes (or flat icons) relative to `camera`, `alpha` (0..1) of the way
 /// from their previous step. `light(item_position) f32` gives each one's brightness.
 pub fn draw(self: *const Items, batch: *sprites.Batch, camera: Pos, alpha: f64, light: anytype) void {
     for (self.items.items) |item| {
         const p = item.prev_position + (item.position - item.prev_position) * @as(Pos, @splat(alpha));
         const bob = 0.05 * (1 + @sin(item.age * 2.5));
         const rel: @Vector(3, f32) = @floatCast(p - camera);
-        const faces = sprites.Faces.of(item.stack.block).shaded(sprites.face_shade, light.at(p));
-        batch.cube(.{ rel[0], rel[1] + half + bob, rel[2] }, half, item.age * 1.2, faces.layers, faces.colors);
+        const center = [3]f32{ rel[0], rel[1] + half + bob, rel[2] };
+        const brightness = light.at(p);
+        if (item.stack.item.block()) |id| {
+            const faces = sprites.Faces.of(id).shaded(sprites.face_shade, brightness);
+            batch.cube(center, half, item.age * 1.2, faces.layers, faces.colors);
+        } else if (item.stack.item.icon()) |tile| {
+            batch.flat(center, 1.6 * half, item.age * 1.2, @intFromEnum(tile), sprites.shade(sprites.white, brightness));
+        }
     }
 }
 
@@ -199,7 +205,7 @@ fn simulate(items: *Items, seconds: f64) void {
 test "falls, lands and slides to a stop" {
     var items: Items = .{};
     defer items.deinit(testing.allocator);
-    try items.spawn(testing.allocator, .{ .block = .dirt, .count = 1 }, .{ 0.5, 3, 0.5 }, .{ 0, 2, -3 }, 0);
+    try items.spawn(testing.allocator, .of(.dirt, 1), .{ 0.5, 3, 0.5 }, .{ 0, 2, -3 }, 0);
     simulate(&items, 3);
     const item = items.items.items[0];
     try testing.expectEqual(0, item.position[1]);
@@ -210,7 +216,7 @@ test "falls, lands and slides to a stop" {
 test "a wall stops it" {
     var items: Items = .{};
     defer items.deinit(testing.allocator);
-    try items.spawn(testing.allocator, .{ .block = .dirt, .count = 1 }, .{ 0.5, 0, 0.5 }, .{ 10, 0, 0 }, 0);
+    try items.spawn(testing.allocator, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 10, 0, 0 }, 0);
     simulate(&items, 1);
     try testing.expect(items.items.items[0].position[0] <= 2 - half);
 }
@@ -218,7 +224,7 @@ test "a wall stops it" {
 test "sinks slowly in water" {
     var items: Items = .{};
     defer items.deinit(testing.allocator);
-    try items.spawn(testing.allocator, .{ .block = .dirt, .count = 1 }, .{ 0.5, 4.5, 10.5 }, .{ 0, 0, 0 }, 0);
+    try items.spawn(testing.allocator, .of(.dirt, 1), .{ 0.5, 4.5, 10.5 }, .{ 0, 0, 0 }, 0);
     simulate(&items, 1);
     try testing.expect(items.items.items[0].position[1] > 4.5 - water_sink_speed - 0.01);
     try testing.expect(items.items.items[0].velocity[1] >= -water_sink_speed);
@@ -235,7 +241,7 @@ test "is pushed up out of a block placed on it" {
     };
     var items: Items = .{};
     defer items.deinit(testing.allocator);
-    try items.spawn(testing.allocator, .{ .block = .dirt, .count = 1 }, .{ 0.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
+    try items.spawn(testing.allocator, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
     items.step(Walled{}, 1.0 / 60.0);
     try testing.expectEqual(1, items.items.items[0].position[1]);
 }
@@ -247,8 +253,8 @@ test "picked up after the delay, partly when the inventory is nearly full" {
     for (0..Inventory.size - 1) |_| _ = inv.add(.stone, 64);
     _ = inv.add(.sand, 60);
     const player = Player.init(.{ 0.5, 0, 0.5 });
-    try items.spawn(testing.allocator, .{ .block = .sand, .count = 10 }, .{ 1.2, 0, 0.5 }, .{ 0, 0, 0 }, 0.5);
-    try items.spawn(testing.allocator, .{ .block = .dirt, .count = 1 }, .{ 5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
+    try items.spawn(testing.allocator, .of(.sand, 10), .{ 1.2, 0, 0.5 }, .{ 0, 0, 0 }, 0.5);
+    try items.spawn(testing.allocator, .of(.dirt, 1), .{ 5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
 
     try testing.expectEqual(0, items.collect(&player, &inv));
     simulate(&items, 0.6);
@@ -260,7 +266,7 @@ test "picked up after the delay, partly when the inventory is nearly full" {
 test "disappear after their lifetime" {
     var items: Items = .{};
     defer items.deinit(testing.allocator);
-    try items.spawn(testing.allocator, .{ .block = .dirt, .count = 1 }, .{ 0.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
+    try items.spawn(testing.allocator, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
     items.items.items[0].age = lifetime - 0.001;
     items.step(TestWorld{}, 1.0 / 60.0);
     try testing.expectEqual(0, items.items.items.len);

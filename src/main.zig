@@ -25,6 +25,7 @@ const Camera = @import("Camera.zig");
 const Settings = @import("Settings.zig");
 const debug_ui = @import("ui.zig").debug_ui;
 const hud = @import("ui.zig").hud;
+const inventory_screen = @import("ui.zig").inventory_screen;
 const Game = @import("game.zig").Game;
 const math = @import("math.zig");
 const vk = VulkanContext.vk;
@@ -240,20 +241,37 @@ pub fn main(init: std.process.Init) !void {
     var place_block = false;
     var pick_block = false;
     var throw_block = false;
+    // mouse position in window pixels, for the inventory screen
+    var mouse = [2]f32{ 0, 0 };
     var last_frame_ns = backend.nanoTime();
     var frame_ms: f32 = 0;
 
     main_loop: while (true) {
         var event: c.SDL_Event = undefined;
         while (c.SDL_PollEvent(&event)) {
-            // while playing, input belongs to the game rather than the UI
-            const over_ui = if (captured) false else try backend.addEvent(&win, event);
+            // while playing or in the inventory, input belongs to the game rather than the UI
+            const in_screen = game.screen != null;
+            const over_ui = if (captured or in_screen) false else try backend.addEvent(&win, event);
             switch (event.type) {
                 c.SDL_EVENT_QUIT => break :main_loop,
                 c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => needs_recreate = true,
                 c.SDL_EVENT_WINDOW_FOCUS_LOST => captured = setCaptured(window, false),
                 c.SDL_EVENT_MOUSE_BUTTON_DOWN => {
-                    if (!captured) {
+                    if (game.screen) |screen| {
+                        const button: ?@import("game.zig").Inventory.Button = switch (event.button.button) {
+                            c.SDL_BUTTON_LEFT => .left,
+                            c.SDL_BUTTON_RIGHT => .right,
+                            else => null,
+                        };
+                        const density = c.SDL_GetWindowPixelDensity(window);
+                        mouse = .{ event.button.x * density, event.button.y * density };
+                        if (button) |b| {
+                            const ext = windowExtent(window);
+                            const layout = inventory_screen.Layout.init(@floatFromInt(ext.width), @floatFromInt(ext.height), screen, game.mode == .creative);
+                            const shift = c.SDL_GetModState() & c.SDL_KMOD_SHIFT != 0;
+                            inventory_screen.click(&game, layout, mouse[0], mouse[1], b, shift);
+                        }
+                    } else if (!captured) {
                         if (!over_ui) captured = setCaptured(window, true);
                     } else if (event.button.button == c.SDL_BUTTON_LEFT) {
                         break_click = true;
@@ -269,14 +287,25 @@ pub fn main(init: std.process.Init) !void {
                 },
                 c.SDL_EVENT_MOUSE_MOTION => if (captured) {
                     camera.look(event.motion.xrel, event.motion.yrel, settings.mouse_sensitivity);
+                } else if (in_screen) {
+                    const density = c.SDL_GetWindowPixelDensity(window);
+                    mouse = .{ event.motion.x * density, event.motion.y * density };
                 },
                 c.SDL_EVENT_MOUSE_WHEEL => if (captured and event.wheel.y != 0) {
                     game.inventory.scroll(if (event.wheel.y < 0) 1 else -1);
                 },
-                c.SDL_EVENT_KEY_DOWN => if (captured and !event.key.repeat) {
+                c.SDL_EVENT_KEY_DOWN => if (in_screen and !event.key.repeat) {
+                    const sc = event.key.scancode;
+                    if (sc == c.SDL_SCANCODE_ESCAPE or sc == c.SDL_SCANCODE_E) {
+                        try game.closeScreen(&player, camera.forward());
+                        captured = setCaptured(window, true);
+                    }
+                } else if (captured and !event.key.repeat) {
                     const sc = event.key.scancode;
                     if (sc == c.SDL_SCANCODE_ESCAPE) {
                         captured = setCaptured(window, false);
+                    } else if (sc == c.SDL_SCANCODE_E) {
+                        game.openScreen(.inventory);
                     } else if (sc == c.SDL_SCANCODE_F) {
                         if (game.mode == .creative) player.setFlying(!player.flying);
                     } else if (sc == c.SDL_SCANCODE_G) {
@@ -364,6 +393,17 @@ pub fn main(init: std.process.Init) !void {
             if (pick_block) game.pick(hit);
         }
         if (throw_block) try game.throwHeld(&player, camera.forward());
+        // a screen just opened (E, or right click on a crafting table) frees the mouse
+        if (game.screen != null and captured) {
+            captured = setCaptured(window, false);
+            break_held = false;
+            var w: c_int = 0;
+            var h: c_int = 0;
+            _ = c.SDL_GetWindowSize(window, &w, &h);
+            _ = c.SDL_WarpMouseInWindow(window, @floatFromInt(@divTrunc(w, 2)), @floatFromInt(@divTrunc(h, 2)));
+            const density = c.SDL_GetWindowPixelDensity(window);
+            mouse = .{ @as(f32, @floatFromInt(@divTrunc(w, 2))) * density, @as(f32, @floatFromInt(@divTrunc(h, 2))) * density };
+        }
         if (changed) target = raycast.cast(&world, camera.position, camera.forward(), reach);
         break_click = false;
         place_block = false;
@@ -416,6 +456,12 @@ pub fn main(init: std.process.Init) !void {
             .max_health = Game.max_health,
             .hurt = game.hurt_timer / Game.hurt_seconds,
         });
+        if (bench == null) if (game.screen) |screen| {
+            const width: f32 = @floatFromInt(swapchain.extent.width);
+            const height: f32 = @floatFromInt(swapchain.extent.height);
+            const layout = inventory_screen.Layout.init(width, height, screen, game.mode == .creative);
+            inventory_screen.build(&batch, width, height, layout, &game, mouse[0], mouse[1]);
+        };
         const hud_range = batch.since(hud_first);
 
         // record
@@ -587,6 +633,9 @@ fn openSavesDir(io: std.Io, gpa: std.mem.Allocator) ?std.Io.Dir {
 /// Writes the edited chunks and the player; failures are logged, not fatal.
 fn saveGame(world: *World, player: *const Player, camera: *const Camera, settings: *const Settings, game: *const Game) void {
     world.saveAll() catch |err| log.err("saving the world failed: {t}", .{err});
+    // what's in an open screen's crafting grid and on the cursor counts as carried
+    var inventory = game.inventory;
+    for (game.craft ++ [1]@import("game.zig").Stack{game.cursor}) |stack| _ = inventory.addStack(stack);
     world.savePlayer(.{
         .position = player.position,
         .yaw = camera.yaw,
@@ -595,7 +644,7 @@ fn saveGame(world: *World, player: *const Player, camera: *const Camera, setting
         .time_of_day = settings.time_of_day,
         .creative = game.mode == .creative,
         .health = game.health,
-        .inventory = game.inventory,
+        .inventory = inventory,
     }) catch |err| log.err("saving the player failed: {t}", .{err});
 }
 
@@ -604,6 +653,9 @@ fn saveGame(world: *World, player: *const Player, camera: *const Camera, setting
 fn restorePlayer(world: *World, player: *Player, camera: *Camera, settings: *Settings, game: *Game) void {
     game.items.items.clearRetainingCapacity();
     game.mining = null;
+    game.screen = null;
+    game.craft = @splat(.{});
+    game.cursor = .{};
     game.hurt_timer = 0;
     const saved = world.savedPlayer() orelse {
         player.* = .init(game.spawn);

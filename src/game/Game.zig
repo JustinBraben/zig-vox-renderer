@@ -1,9 +1,10 @@
-//! Survival and creative rules on top of the world and the player: the hotbar, breaking
-//! and placing blocks, dropped items, health and fall damage.
+//! Survival and creative rules on top of the world and the player: the inventory and
+//! crafting, breaking and placing blocks, tools, dropped items, health and fall damage.
 //!
-//! In survival, blocks take time to break (`BlockId.breakSeconds`) and drop an item,
-//! placing uses up blocks from the hotbar, falls hurt and there is no flying. Creative
-//! breaks blocks at once, never runs out of them and can pick any block it points at.
+//! In survival, blocks take time to break (`breakTime`: the right tool is faster, some
+//! blocks need one) and drop an item, placing uses up blocks from the hotbar, tools wear
+//! out, falls hurt and there is no flying. Creative breaks blocks at once, never runs
+//! out of them and can pick any block it points at.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -13,6 +14,11 @@ const math = @import("../math.zig");
 const Player = @import("../Player.zig");
 const Inventory = @import("Inventory.zig");
 const Items = @import("Items.zig");
+const crafting = @import("crafting.zig");
+const item = @import("item.zig");
+const ItemId = item.ItemId;
+const Stack = item.Stack;
+const Tool = item.Tool;
 
 const Pos = @Vector(3, f64);
 
@@ -40,6 +46,30 @@ pub const Mining = struct {
     progress: f32 = 0,
 };
 
+/// An open inventory screen, and the size of its crafting grid.
+pub const Screen = enum {
+    /// E: the inventory with a 2×2 grid
+    inventory,
+    /// right click on a crafting table: 3×3
+    table,
+
+    pub fn gridWidth(self: Screen) usize {
+        return switch (self) {
+            .inventory => 2,
+            .table => 3,
+        };
+    }
+};
+
+/// A slot of an open screen.
+pub const SlotRef = union(enum) {
+    inventory: usize,
+    craft: usize,
+    result,
+    /// creative's item palette
+    palette: ItemId,
+};
+
 /// What happened in a `step`.
 pub const Events = struct {
     /// blocks picked up
@@ -58,6 +88,11 @@ regen_timer: f32 = 0,
 hurt_timer: f32 = 0,
 /// where the player comes back after dying
 spawn: Pos,
+screen: ?Screen = null,
+/// the crafting grid, row by row, `screen.gridWidth()` wide
+craft: [9]Stack = @splat(.{}),
+/// the stack carried by the mouse in a screen
+cursor: Stack = .{},
 rng: std.Random.DefaultPrng,
 
 pub fn init(allocator: Allocator, spawn: Pos) Game {
@@ -140,20 +175,55 @@ pub fn dig(self: *Game, world: anytype, target: ?raycast.Hit, held: bool, clicke
     if (self.mining) |m| {
         if (std.meta.eql(m.block, b)) mining = m;
     }
-    mining.progress += dt / hit.id.breakSeconds();
+    const tool = self.heldTool();
+    mining.progress += dt / breakTime(hit.id, tool);
     if (mining.progress < 1) {
         self.mining = mining;
         return false;
     }
     self.mining = null;
     try world.setBlock(b[0], b[1], b[2], .air);
-    if (hit.id.drop()) |id| {
+    if (tool != null) self.wearHeld();
+    const drop = if (canHarvest(hit.id, tool)) ItemId.dropOf(hit.id) else null;
+    if (drop) |id| {
         const random = self.rng.random();
         const center: Pos = .{ @as(f64, @floatFromInt(b[0])) + 0.5, @as(f64, @floatFromInt(b[1])) + 0.25, @as(f64, @floatFromInt(b[2])) + 0.5 };
         const velocity: Pos = .{ random.float(f64) * 2 - 1, 3, random.float(f64) * 2 - 1 };
-        try self.items.spawn(self.allocator, .{ .block = id, .count = 1 }, center, velocity, drop_pickup_delay);
+        try self.items.spawn(self.allocator, .of(id, 1), center, velocity, drop_pickup_delay);
     }
     return true;
+}
+
+fn heldTool(self: *const Game) ?Tool {
+    const id = self.inventory.held() orelse return null;
+    return id.tool();
+}
+
+/// One use off the held tool, which breaks when it's worn out.
+fn wearHeld(self: *Game) void {
+    const slot = self.inventory.selectedSlot();
+    slot.durability -|= 1;
+    if (slot.durability == 0) slot.* = .{};
+}
+
+/// Seconds to break `id` in survival holding `tool`: its speed when it's the right
+/// kind, three times as long when the block needs a better tool than that.
+pub fn breakTime(id: BlockId, tool: ?Tool) f32 {
+    var seconds = id.breakSeconds();
+    if (fits(id, tool)) seconds /= tool.?.speed();
+    if (!canHarvest(id, tool)) seconds *= 3;
+    return seconds;
+}
+
+/// Whether breaking `id` with `tool` gives its drop.
+pub fn canHarvest(id: BlockId, tool: ?Tool) bool {
+    const tier = id.minTier();
+    return tier == 0 or (fits(id, tool) and tool.?.tier >= tier);
+}
+
+fn fits(id: BlockId, tool: ?Tool) bool {
+    const t = tool orelse return false;
+    return id.toolKind() == t.kind;
 }
 
 /// The crack stage (0..`Tile.crack_stages`) of the block being broken, if any.
@@ -162,11 +232,16 @@ pub fn crack(self: *const Game) ?struct { block: [3]i32, stage: usize } {
     return .{ .block = m.block, .stage = @intFromFloat(m.progress * 10) };
 }
 
-/// Places the selected block against the face of `hit`, using one up in survival.
-/// Returns whether it was placed. `world.getBlock(x, y, z) ?BlockId` as well.
+/// Right click on `hit`: opens a crafting table, or places the selected block against
+/// the face, using one up in survival. Returns whether a block was placed.
+/// `world.getBlock(x, y, z) ?BlockId` as well.
 pub fn place(self: *Game, world: anytype, player: *const Player, hit: raycast.Hit) !bool {
+    if (hit.id == .crafting_table) {
+        self.openScreen(.table);
+        return false;
+    }
     if (std.meta.eql(hit.normal, .{ 0, 0, 0 })) return false;
-    const id = self.inventory.held() orelse return false;
+    const id = (self.inventory.held() orelse return false).block() orelse return false;
     const p = hit.adjacent();
     if (world.getBlock(p[0], p[1], p[2]) == null) return false;
     if (id.isSolid() and player.intersectsBlock(p[0], p[1], p[2])) return false;
@@ -177,16 +252,109 @@ pub fn place(self: *Game, world: anytype, player: *const Player, hit: raycast.Hi
 
 /// Creative's pick block: the targeted block into the hotbar.
 pub fn pick(self: *Game, hit: raycast.Hit) void {
-    if (self.mode == .creative) self.inventory.pick(hit.id);
+    if (self.mode == .creative) self.inventory.pick(.fromBlock(hit.id));
 }
 
-/// Throws one of the selected block the way the player looks.
+/// Throws one of the selected item the way the player looks.
 pub fn throwHeld(self: *Game, player: *const Player, forward: math.Vec3) !void {
-    const id = (if (self.mode == .survival) self.inventory.takeOne() else self.inventory.held()) orelse return;
+    var one = self.inventory.selectedSlot().*;
+    if (one.count == 0) return;
+    one.count = 1;
+    if (self.mode == .survival) _ = self.inventory.takeOne();
+    try self.throwStack(player, forward, one);
+}
+
+fn throwStack(self: *Game, player: *const Player, forward: math.Vec3, stack: Stack) !void {
     const dir: Pos = @floatCast(forward);
     const from = player.eye(1) - Pos{ 0, 0.3, 0 } + dir * @as(Pos, @splat(0.3));
     const velocity = dir * @as(Pos, @splat(throw_speed)) + Pos{ 0, 1.5, 0 };
-    try self.items.spawn(self.allocator, .{ .block = id, .count = 1 }, from, velocity, throw_pickup_delay);
+    try self.items.spawn(self.allocator, stack, from, velocity, throw_pickup_delay);
+}
+
+pub fn openScreen(self: *Game, screen: Screen) void {
+    self.screen = screen;
+    self.mining = null;
+}
+
+/// Closes the open screen, putting what's in the crafting grid and on the cursor back
+/// in the inventory; what doesn't fit is thrown out in front of the player.
+pub fn closeScreen(self: *Game, player: *const Player, forward: math.Vec3) !void {
+    self.screen = null;
+    for (self.craft ++ [1]Stack{self.cursor}) |stack| {
+        if (stack.count == 0) continue;
+        var left = stack;
+        left.count = self.inventory.addStack(stack);
+        if (left.count > 0) try self.throwStack(player, forward, left);
+    }
+    self.craft = @splat(.{});
+    self.cursor = .{};
+}
+
+/// The open screen's crafting grid.
+pub fn grid(self: *Game) []Stack {
+    const screen = self.screen orelse return self.craft[0..0];
+    const w = screen.gridWidth();
+    return self.craft[0 .. w * w];
+}
+
+/// What the crafting grid makes, if anything.
+pub fn craftResult(self: *Game) ?Stack {
+    const screen = self.screen orelse return null;
+    return crafting.match(self.grid(), screen.gridWidth());
+}
+
+/// A click on a slot of the open screen; `shift` moves stacks straight across
+/// between the hotbar, the backpack and the crafting grid.
+pub fn clickSlot(self: *Game, slot: SlotRef, button: Inventory.Button, shift: bool) void {
+    switch (slot) {
+        .inventory => |i| {
+            if (shift) {
+                self.inventory.quickMove(i);
+            } else {
+                Inventory.click(&self.inventory.slots[i], &self.cursor, button);
+            }
+        },
+        .craft => |i| {
+            const s = &self.grid()[i];
+            if (shift) {
+                s.count = self.inventory.addStack(s.*);
+                if (s.count == 0) s.* = .{};
+            } else {
+                Inventory.click(s, &self.cursor, button);
+            }
+        },
+        .result => self.takeResult(shift),
+        .palette => |id| {
+            if (self.mode != .creative) return;
+            if (shift) {
+                _ = self.inventory.add(id, id.maxStack());
+            } else {
+                self.cursor = .of(id, if (button == .left) id.maxStack() else 1);
+            }
+        },
+    }
+}
+
+/// Takes what the grid crafts onto the cursor, or with `shift` crafts as many as fit
+/// into the inventory.
+fn takeResult(self: *Game, shift: bool) void {
+    if (!shift) {
+        const result = self.craftResult() orelse return;
+        if (self.cursor.count == 0) {
+            self.cursor = result;
+        } else if (self.cursor.stacksWith(result) and self.cursor.roomFor(result.item) >= result.count) {
+            self.cursor.count += result.count;
+        } else return;
+        crafting.consume(self.grid());
+        return;
+    }
+    for (0..Stack.max) |_| {
+        const result = self.craftResult() orelse return;
+        var trial = self.inventory;
+        if (trial.addStack(result) != 0) return;
+        self.inventory = trial;
+        crafting.consume(self.grid());
+    }
 }
 
 /// Stone below y = 0, plus whatever was set.
@@ -227,11 +395,12 @@ test "survival: digging takes the block's time, and its drop is picked up" {
     var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     defer game.deinit();
     var player = Player.init(.{ 0.5, 0, 0.5 });
-    const target = hitAt(.{ 1, -1, 0 }, .stone);
+    try world.setBlock(1, -1, 0, .dirt);
+    const target = hitAt(.{ 1, -1, 0 }, .dirt);
 
-    const steps: usize = @intFromFloat(@ceil(BlockId.stone.breakSeconds() / test_dt));
+    const steps: usize = @intFromFloat(@ceil(breakTime(.dirt, null) / test_dt));
     for (0..steps - 1) |_| try testing.expect(!try game.dig(&world, target, true, false, test_dt));
-    try testing.expectEqual(BlockId.stone, world.getBlock(1, -1, 0).?);
+    try testing.expectEqual(BlockId.dirt, world.getBlock(1, -1, 0).?);
     try testing.expect(try game.dig(&world, target, true, false, 2 * test_dt));
     try testing.expectEqual(BlockId.air, world.getBlock(1, -1, 0).?);
     try testing.expectEqual(null, game.mining);
@@ -240,7 +409,7 @@ test "survival: digging takes the block's time, and its drop is picked up" {
         player.step(&world, .{}, 0, 0, test_dt);
         _ = game.step(&world, &player, test_dt);
     }
-    try testing.expectEqual(BlockId.cobblestone, game.inventory.held().?);
+    try testing.expectEqual(ItemId.dirt, game.inventory.held().?);
     try testing.expectEqual(0, game.items.items.items.len);
 }
 
@@ -282,7 +451,7 @@ test "creative: breaks on click, drops nothing, places without using up" {
 
     const held = game.inventory.held().?;
     try testing.expect(try game.place(&world, &player, hitAt(.{ 3, -1, 2 }, .stone)));
-    try testing.expectEqual(held, world.getBlock(3, 0, 2).?);
+    try testing.expectEqual(held.block().?, world.getBlock(3, 0, 2).?);
     try testing.expectEqual(held, game.inventory.held().?);
 }
 
@@ -342,4 +511,85 @@ test "heals over time in survival" {
     try testing.expectEqual(max_health - 3, game.health);
     for (0..@as(usize, regen_seconds) * 60 + 5) |_| _ = game.step(&world, &player, test_dt);
     try testing.expectEqual(max_health - 2, game.health);
+}
+
+test "tools: the right one is faster, some blocks need one, and they wear out" {
+    const wood = ItemId.wooden_pickaxe.tool().?;
+    const stone = ItemId.stone_pickaxe.tool().?;
+    try testing.expect(breakTime(.stone, wood) < breakTime(.stone, null));
+    try testing.expect(breakTime(.stone, stone) < breakTime(.stone, wood));
+    try testing.expectEqual(breakTime(.dirt, null), breakTime(.dirt, wood));
+    try testing.expect(breakTime(.dirt, ItemId.wooden_shovel.tool().?) < breakTime(.dirt, null));
+    try testing.expect(!canHarvest(.stone, null));
+    try testing.expect(canHarvest(.stone, wood));
+    try testing.expect(!canHarvest(.iron_ore, wood));
+    try testing.expect(canHarvest(.iron_ore, stone));
+    try testing.expect(!canHarvest(.iron_ore, ItemId.iron_axe.tool().?));
+    try testing.expect(canHarvest(.log, null));
+
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.inventory.slots[0] = .of(.wooden_pickaxe, 1);
+    game.inventory.slots[0].durability = 2;
+    try world.setBlock(1, -1, 0, .iron_ore);
+    try testing.expect(try game.dig(&world, hitAt(.{ 1, -1, 0 }, .iron_ore), true, false, 100));
+    try testing.expectEqual(0, game.items.items.items.len);
+    try testing.expectEqual(1, game.inventory.slots[0].durability);
+    try testing.expect(try game.dig(&world, hitAt(.{ 2, -1, 0 }, .stone), true, false, 100));
+    try testing.expectEqual(1, game.items.items.items.len);
+    try testing.expectEqual(Stack{}, game.inventory.slots[0]);
+}
+
+test "crafting: grid to cursor, shift-crafting, and closing gives everything back" {
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    const player = Player.init(.{ 0.5, 0, 0.5 });
+    game.inventory.slots[0] = .of(.log, 3);
+    game.openScreen(.inventory);
+    game.clickSlot(.{ .inventory = 0 }, .left, false);
+    game.clickSlot(.{ .craft = 3 }, .left, false);
+    try testing.expectEqual(Stack.of(.planks, 4), game.craftResult().?);
+    game.clickSlot(.result, .left, false);
+    game.clickSlot(.result, .left, false);
+    try testing.expectEqual(Stack.of(.planks, 8), game.cursor);
+    try testing.expectEqual(Stack.of(.log, 1), game.craft[3]);
+
+    game.clickSlot(.{ .inventory = 5 }, .left, false);
+    game.clickSlot(.result, .left, true);
+    try testing.expectEqual(Stack.of(.planks, 12), game.inventory.slots[5]);
+    try testing.expectEqual(null, game.craftResult());
+
+    // planks in all four slots of the 2×2 grid make a crafting table
+    for (0..4) |i| {
+        game.clickSlot(.{ .inventory = 5 }, .left, false);
+        game.clickSlot(.{ .craft = i }, .right, false);
+        game.clickSlot(.{ .inventory = 5 }, .left, false);
+    }
+    try testing.expectEqual(ItemId.crafting_table, game.craftResult().?.item);
+    game.clickSlot(.{ .inventory = 5 }, .left, false);
+    try testing.expectEqual(Stack.of(.planks, 8), game.cursor);
+
+    try game.closeScreen(&player, .{ 0, 0, 1 });
+    try testing.expectEqual(null, game.screen);
+    try testing.expectEqual(Stack{}, game.cursor);
+    var planks: u32 = 0;
+    for (game.inventory.slots) |slot| {
+        if (slot.item == .planks) planks += slot.count;
+    }
+    try testing.expectEqual(12, planks);
+    try testing.expectEqual(0, game.items.items.items.len);
+}
+
+test "a crafting table opens the 3×3 grid instead of being built on" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    const player = Player.init(.{ 0.5, 0, 0.5 });
+    _ = game.inventory.add(.dirt, 1);
+    try testing.expect(!try game.place(&world, &player, hitAt(.{ 3, -1, 0 }, .crafting_table)));
+    try testing.expectEqual(Screen.table, game.screen.?);
+    try testing.expectEqual(9, game.grid().len);
 }

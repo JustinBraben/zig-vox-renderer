@@ -10,8 +10,9 @@
 //! i32 x, y, z, u32 byte count and the encoded blocks: runs of (u16 length, u8 block).
 //!
 //! player.dat, little endian: "VOXP", u32 version, f64 x, y, z, f32 yaw, pitch,
-//! time of day, u8 flying; since version 2 also u8 creative, health, selected slot and
-//! per hotbar slot u8 block, count.
+//! time of day, u8 flying; since version 2 also u8 creative, health, selected slot,
+//! then per slot: in version 2, u8 block, count for the 9 hotbar slots; since version 3,
+//! u16 item, u8 count, u16 durability for every inventory slot.
 
 const std = @import("std");
 const Io = std.Io;
@@ -30,7 +31,7 @@ pub const region_size = 16;
 const region_magic = "VOXR";
 const player_magic = "VOXP";
 const region_version = 1;
-const player_version = 2;
+const player_version = 3;
 /// Largest file read.
 const max_file_size = 64 * 1024 * 1024;
 
@@ -134,9 +135,11 @@ pub fn flush(self: *Save) !void {
     }
 }
 
+const player_size = player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 5 * Inventory.size;
+
 pub fn writePlayer(self: *Save, player: Player) !void {
     const dir = self.dir orelse return;
-    var data: [player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 2 * Inventory.size]u8 = undefined;
+    var data: [player_size]u8 = undefined;
     var w: Writer = .{ .buf = &data };
     w.bytes(player_magic);
     w.int(u32, player_version);
@@ -149,8 +152,9 @@ pub fn writePlayer(self: *Save, player: Player) !void {
     w.int(u8, player.health);
     w.int(u8, @intCast(player.inventory.selected));
     for (player.inventory.slots) |slot| {
-        w.int(u8, @intFromEnum(slot.block));
+        w.int(u16, @intFromEnum(slot.item));
         w.int(u8, slot.count);
+        w.int(u16, slot.durability);
     }
     std.debug.assert(w.at == data.len);
     try writeAtomically(self.io, dir, "player.dat", &data);
@@ -159,7 +163,7 @@ pub fn writePlayer(self: *Save, player: Player) !void {
 /// The player as last written, or null when there is none (or it can't be read).
 pub fn readPlayer(self: *Save) ?Player {
     const dir = self.dir orelse return null;
-    var buf: [128]u8 = undefined;
+    var buf: [2 * player_size]u8 = undefined;
     const data = dir.readFile(self.io, "player.dat", &buf) catch return null;
     var r: Reader = .{ .data = data };
     const player = readPlayerData(&r) catch {
@@ -184,9 +188,18 @@ fn readPlayerData(r: *Reader) !Player {
     player.creative = try r.int(u8) != 0;
     player.health = try r.int(u8);
     player.inventory.selected = try r.int(u8);
-    for (&player.inventory.slots) |*slot| {
-        slot.block = @enumFromInt(try r.int(u8));
-        slot.count = try r.int(u8);
+    if (v < 3) {
+        // only the hotbar, of blocks; an item id is its block's id
+        for (player.inventory.slots[0..Inventory.hotbar]) |*slot| {
+            slot.item = @enumFromInt(try r.int(u8));
+            slot.count = try r.int(u8);
+        }
+    } else {
+        for (&player.inventory.slots) |*slot| {
+            slot.item = @enumFromInt(try r.int(u16));
+            slot.count = try r.int(u8);
+            slot.durability = try r.int(u16);
+        }
     }
     player.inventory.sanitize();
     return player;
@@ -374,6 +387,9 @@ test "saved chunks and the player come back after reopening" {
     defer testing.allocator.destroy(blocks);
     var player: Player = .{ .position = .{ 1.5, 70, -3.25 }, .yaw = 90, .pitch = -10, .flying = true, .time_of_day = 18.5, .creative = false, .health = 7 };
     _ = player.inventory.add(.cobblestone, 70);
+    player.inventory.slots[20] = .of(.iron_pickaxe, 1);
+    player.inventory.slots[20].durability = 17;
+    _ = player.inventory.add(.coal, 3);
     player.inventory.selected = 4;
     {
         var save = try open(testing.io, testing.allocator, tmp.dir, 42);
@@ -415,4 +431,28 @@ test "a version 1 player loads in creative with full health" {
     try testing.expect(player.flying and player.creative);
     try testing.expectEqual(20, player.health);
     try testing.expectEqual(null, player.inventory.held());
+}
+
+test "a version 2 player keeps its hotbar" {
+    var data: [player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 2 * 9]u8 = undefined;
+    var w: Writer = .{ .buf = &data };
+    w.bytes(player_magic);
+    w.int(u32, 2);
+    for ([3]f64{ 1, 2, 3 }) |v| w.int(u64, @bitCast(v));
+    for ([3]f32{ 10, 20, 6 }) |v| w.int(u32, @bitCast(v));
+    w.int(u8, 0);
+    w.int(u8, 0);
+    w.int(u8, 15);
+    w.int(u8, 2);
+    for (0..9) |i| {
+        w.int(u8, if (i == 2) @intFromEnum(BlockId.iron_ore) else 0);
+        w.int(u8, if (i == 2) 5 else 0);
+    }
+    var r: Reader = .{ .data = &data };
+    const player = try readPlayerData(&r);
+    try testing.expect(!player.creative);
+    try testing.expectEqual(15, player.health);
+    try testing.expectEqual(.iron_ore, player.inventory.held().?);
+    try testing.expectEqual(5, player.inventory.slots[2].count);
+    for (player.inventory.slots[3..]) |slot| try testing.expectEqual(0, slot.count);
 }

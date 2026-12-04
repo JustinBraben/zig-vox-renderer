@@ -24,6 +24,7 @@ pub const BlockId = enum(u8) {
     iron_ore,
     gold_ore,
     crystal_ore,
+    crafting_table,
     _,
 
     /// Every named block except air, in declaration order (the player's block palette).
@@ -80,15 +81,16 @@ pub const BlockId = enum(u8) {
         };
     }
 
-    /// Seconds to break by hand in survival; there are no tools yet, so the hard blocks
-    /// take less than they would bare-handed in other games.
+    /// Seconds to break by hand in survival, when a tool isn't needed (`minTier` 0).
+    /// The right tool divides it by its speed; without a good enough tool, blocks that
+    /// need one take three times as long and drop nothing (game/Game.zig).
     pub fn breakSeconds(self: BlockId) f32 {
         return switch (self) {
             .leaves, .snow => 0.3,
             .glass, .lamp => 0.45,
             .dirt, .sand => 0.75,
             .grass, .gravel, .clay => 0.9,
-            .log, .planks => 2.0,
+            .log, .planks, .crafting_table => 2.0,
             .stone => 2.25,
             .cobblestone => 2.5,
             .deepstone => 3.25,
@@ -101,13 +103,24 @@ pub const BlockId = enum(u8) {
         };
     }
 
-    /// What breaking the block in survival gives, if anything.
-    pub fn drop(self: BlockId) ?BlockId {
+    /// The tool that breaks it faster, if any.
+    pub fn toolKind(self: BlockId) ?ToolKind {
         return switch (self) {
-            .air, .water, .leaves, .glass, .bedrock => null,
-            .grass => .dirt,
-            .stone => .cobblestone,
-            else => self,
+            .stone, .cobblestone, .deepstone, .coal_ore, .iron_ore, .gold_ore, .crystal_ore, .lamp, .glass => .pickaxe,
+            .log, .planks, .crafting_table => .axe,
+            .grass, .dirt, .sand, .gravel, .clay, .snow => .shovel,
+            else => null,
+        };
+    }
+
+    /// Tool tier (1 wood, 2 stone, 3 iron) of the `toolKind` it takes to get anything
+    /// out of the block; 0 when hands will do.
+    pub fn minTier(self: BlockId) u2 {
+        return switch (self) {
+            .stone, .cobblestone, .deepstone, .coal_ore => 1,
+            .iron_ore => 2,
+            .gold_ore, .crystal_ore => 3,
+            else => 0,
         };
     }
 
@@ -154,6 +167,7 @@ pub const BlockId = enum(u8) {
             .iron_ore => all(.iron_ore),
             .gold_ore => all(.gold_ore),
             .crystal_ore => all(.crystal_ore),
+            .crafting_table => sided(.crafting_table_side, .crafting_table_top, .planks),
             _ => null,
         };
     }
@@ -183,6 +197,7 @@ pub const BlockId = enum(u8) {
             .iron_ore => rgb(0xc8, 0x94, 0x6e),
             .gold_ore => rgb(0xf0, 0xc8, 0x3c),
             .crystal_ore => rgb(0x6a, 0xe0, 0xe8),
+            .crafting_table => rgb(0x9a, 0x6e, 0x40),
             _ => rgb(0xff, 0x00, 0xff),
         };
     }
@@ -214,6 +229,8 @@ pub const Tile = enum(u8) {
     iron_ore,
     gold_ore,
     crystal_ore,
+    crafting_table_top,
+    crafting_table_side,
     /// overlay on a block being broken, from just started to almost done
     crack_0,
     crack_1,
@@ -225,6 +242,21 @@ pub const Tile = enum(u8) {
     crack_7,
     crack_8,
     crack_9,
+    // icons of the items that aren't blocks (game/item.zig), on a clear background
+    stick,
+    coal,
+    iron_ingot,
+    gold_ingot,
+    crystal,
+    wooden_pickaxe,
+    stone_pickaxe,
+    iron_pickaxe,
+    wooden_axe,
+    stone_axe,
+    iron_axe,
+    wooden_shovel,
+    stone_shovel,
+    iron_shovel,
 
     pub const count = @typeInfo(Tile).@"enum".fields.len;
     pub const crack_stages = 10;
@@ -235,13 +267,8 @@ pub const Tile = enum(u8) {
     }
 };
 
-/// Some number of one block, as held in an inventory slot; empty when `count` is 0.
-pub const Stack = struct {
-    block: BlockId = .air,
-    count: u8 = 0,
-
-    pub const max = 64;
-};
+/// What a tool is for (game/item.zig has the tools themselves).
+pub const ToolKind = enum { pickaxe, axe, shovel };
 
 fn all(tile: Tile) [6]Tile {
     return @splat(tile);
