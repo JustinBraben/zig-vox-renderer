@@ -25,6 +25,8 @@ pub const BlockId = enum(u8) {
     gold_ore,
     crystal_ore,
     crafting_table,
+    furnace,
+    chest,
     _,
 
     /// Every named block except air, in declaration order (the player's block palette).
@@ -91,8 +93,9 @@ pub const BlockId = enum(u8) {
             .dirt, .sand => 0.75,
             .grass, .gravel, .clay => 0.9,
             .log, .planks, .crafting_table => 2.0,
+            .chest => 2.5,
             .stone => 2.25,
-            .cobblestone => 2.5,
+            .cobblestone, .furnace => 2.5,
             .deepstone => 3.25,
             .coal_ore => 3.0,
             .iron_ore => 3.5,
@@ -106,8 +109,8 @@ pub const BlockId = enum(u8) {
     /// The tool that breaks it faster, if any.
     pub fn toolKind(self: BlockId) ?ToolKind {
         return switch (self) {
-            .stone, .cobblestone, .deepstone, .coal_ore, .iron_ore, .gold_ore, .crystal_ore, .lamp, .glass => .pickaxe,
-            .log, .planks, .crafting_table => .axe,
+            .stone, .cobblestone, .deepstone, .coal_ore, .iron_ore, .gold_ore, .crystal_ore, .lamp, .glass, .furnace => .pickaxe,
+            .log, .planks, .crafting_table, .chest => .axe,
             .grass, .dirt, .sand, .gravel, .clay, .snow => .shovel,
             else => null,
         };
@@ -117,7 +120,7 @@ pub const BlockId = enum(u8) {
     /// out of the block; 0 when hands will do.
     pub fn minTier(self: BlockId) u2 {
         return switch (self) {
-            .stone, .cobblestone, .deepstone, .coal_ore => 1,
+            .stone, .cobblestone, .deepstone, .coal_ore, .furnace => 1,
             .iron_ore => 2,
             .gold_ore, .crystal_ore => 3,
             else => 0,
@@ -168,6 +171,8 @@ pub const BlockId = enum(u8) {
             .gold_ore => all(.gold_ore),
             .crystal_ore => all(.crystal_ore),
             .crafting_table => sided(.crafting_table_side, .crafting_table_top, .planks),
+            .furnace => sided(.furnace_front, .furnace_top, .furnace_top),
+            .chest => sided(.chest_side, .chest_top, .chest_top),
             _ => null,
         };
     }
@@ -198,6 +203,8 @@ pub const BlockId = enum(u8) {
             .gold_ore => rgb(0xf0, 0xc8, 0x3c),
             .crystal_ore => rgb(0x6a, 0xe0, 0xe8),
             .crafting_table => rgb(0x9a, 0x6e, 0x40),
+            .furnace => rgb(0x70, 0x70, 0x72),
+            .chest => rgb(0xa8, 0x7a, 0x44),
             _ => rgb(0xff, 0x00, 0xff),
         };
     }
@@ -231,6 +238,10 @@ pub const Tile = enum(u8) {
     crystal_ore,
     crafting_table_top,
     crafting_table_side,
+    furnace_front,
+    furnace_top,
+    chest_side,
+    chest_top,
     /// overlay on a block being broken, from just started to almost done
     crack_0,
     crack_1,

@@ -8,6 +8,8 @@ pub const item = @import("game/item.zig");
 pub const ItemId = item.ItemId;
 pub const Stack = item.Stack;
 pub const crafting = @import("game/crafting.zig");
+pub const smelting = @import("game/smelting.zig");
+pub const Containers = @import("game/Containers.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

@@ -13,6 +13,8 @@
 //! time of day, u8 flying; since version 2 also u8 creative, health, selected slot,
 //! then per slot: in version 2, u8 block, count for the 9 hotbar slots; since version 3,
 //! u16 item, u8 count, u16 durability for every inventory slot.
+//!
+//! entities.dat holds the chests and furnaces, as game/Containers.zig encodes them.
 
 const std = @import("std");
 const Io = std.Io;
@@ -203,6 +205,25 @@ fn readPlayerData(r: *Reader) !Player {
     }
     player.inventory.sanitize();
     return player;
+}
+
+/// Writes `data` as entities.dat (see game/Containers.zig).
+pub fn writeEntities(self: *Save, data: []const u8) !void {
+    const dir = self.dir orelse return;
+    try writeAtomically(self.io, dir, "entities.dat", data);
+}
+
+/// entities.dat as last written, or null when there is none (or it can't be read).
+/// Free the result with `allocator`.
+pub fn readEntities(self: *Save, allocator: Allocator) ?[]u8 {
+    const dir = self.dir orelse return null;
+    return dir.readFileAlloc(self.io, "entities.dat", allocator, .limited(max_file_size)) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => {
+            log.err("reading entities.dat failed: {t}; chests and furnaces start empty", .{err});
+            return null;
+        },
+    };
 }
 
 /// Reads a region file the first time one of its chunks is asked for.

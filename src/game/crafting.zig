@@ -31,17 +31,20 @@ const shaped = [_]Shaped{
     .{ .rows = &.{ "PP", "PP" }, .key = &.{.{ 'P', .planks }}, .result = .crafting_table },
     // a torch-like lamp, to light up caves
     .{ .rows = &.{ "C", "S" }, .key = &.{ .{ 'C', .coal }, .{ 'S', .stick } }, .result = .lamp, .count = 4 },
+    ring(.cobblestone, .furnace),
+    ring(.planks, .chest),
 } ++ tools(.planks, .wooden_pickaxe, .wooden_axe, .wooden_shovel) ++
     tools(.cobblestone, .stone_pickaxe, .stone_axe, .stone_shovel) ++
     tools(.iron_ingot, .iron_pickaxe, .iron_axe, .iron_shovel);
 
 const shapeless = [_]Shapeless{
     .{ .inputs = &.{.log}, .result = .planks, .count = 4 },
-    // there's no furnace yet: coal smelts ore and sand in the crafting grid
-    .{ .inputs = &.{ .iron_ore, .coal }, .result = .iron_ingot },
-    .{ .inputs = &.{ .gold_ore, .coal }, .result = .gold_ingot },
-    .{ .inputs = &.{ .sand, .coal }, .result = .glass },
 };
+
+/// Eight of `material` around an empty middle.
+fn ring(material: ItemId, result: ItemId) Shaped {
+    return .{ .rows = &.{ "MMM", "M M", "MMM" }, .key = &.{.{ 'M', material }}, .result = result };
+}
 
 fn tools(material: ItemId, pickaxe: ItemId, axe: ItemId, shovel: ItemId) [3]Shaped {
     const key: []const Key = &.{ .{ 'M', material }, .{ 'S', .stick } };
@@ -200,14 +203,26 @@ test "a 2×2 grid can't hold a 3-wide recipe" {
 }
 
 test "shapeless recipes take their inputs in any slots" {
-    const a = testGrid(3, &.{ "   ", " K ", "O  " });
-    try testing.expectEqual(Stack.of(.iron_ingot, 1), match(&a, 3).?);
+    const a = testGrid(3, &.{ "   ", "   ", "  L" });
+    try testing.expectEqual(Stack.of(.planks, 4), match(&a, 3).?);
     const b = testGrid(2, &.{ " L", "  " });
     try testing.expectEqual(Stack.of(.planks, 4), match(&b, 2).?);
-    const extra = testGrid(2, &.{ "OK", "K " });
+    const extra = testGrid(2, &.{ "LL", "  " });
     try testing.expectEqual(null, match(&extra, 2));
+    // smelting takes a furnace now
+    const ore = testGrid(3, &.{ "   ", " K ", "O  " });
+    try testing.expectEqual(null, match(&ore, 3));
     const empty = testGrid(3, &.{});
     try testing.expectEqual(null, match(&empty, 3));
+}
+
+test "rings make a furnace and a chest, and need the middle empty" {
+    const furnace = testGrid(3, &.{ "CCC", "C C", "CCC" });
+    try testing.expectEqual(Stack.of(.furnace, 1), match(&furnace, 3).?);
+    const chest = testGrid(3, &.{ "PPP", "P P", "PPP" });
+    try testing.expectEqual(Stack.of(.chest, 1), match(&chest, 3).?);
+    const full = testGrid(3, &.{ "CCC", "CCC", "CCC" });
+    try testing.expectEqual(null, match(&full, 3));
 }
 
 test "consume takes one of each input" {

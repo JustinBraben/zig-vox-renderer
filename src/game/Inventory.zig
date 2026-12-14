@@ -31,7 +31,7 @@ pub fn addStack(self: *Inventory, stack: Stack) u8 {
 }
 
 /// `addStack` into `slots` only.
-fn addTo(slots: []Stack, stack: Stack) u8 {
+pub fn addTo(slots: []Stack, stack: Stack) u8 {
     var left = stack.count;
     if (left == 0) return 0;
     if (stack.item.maxStack() > 1) {

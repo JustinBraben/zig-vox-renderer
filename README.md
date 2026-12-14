@@ -21,9 +21,9 @@ zig build run
 Click the world to capture the mouse, Esc releases it for the debug UI.
 
 - WASD: move, Space: jump (swim up in water, up while flying), Ctrl: down while flying, Shift: sprint
-- Left mouse: break block (hold in survival), right mouse: place block (or open a crafting table), Q: throw the selected item
+- Left mouse: break block (hold in survival), right mouse: place block (or open a crafting table, chest or furnace), Q: throw the selected item
 - Mouse wheel / 1-9: hotbar slot, middle mouse: pick the targeted block (creative)
-- E: open the inventory (E or Esc closes it). Left click picks up or puts down a stack, right click picks up half or puts down one, shift-click moves a stack between the hotbar and the backpack, or crafts as many as fit
+- E: open the inventory (E or Esc closes it). Left click picks up or puts down a stack, right click picks up half or puts down one, shift-click moves a stack between the hotbar and the backpack (or into an open chest or furnace, and back), or crafts as many as fit
 - G: switch between survival and creative, F: toggle flying (creative)
 
 ## Game modes
@@ -36,7 +36,10 @@ The inventory holds 36 slots: the hotbar and a 27-slot backpack, opened with E. 
 
 - log → 4 planks; two planks stacked → 4 sticks; 2×2 planks → crafting table
 - pickaxe (three of the material over two sticks), axe and shovel in wood (planks), stone (cobblestone) and iron (ingots)
-- iron or gold ore with coal → an ingot, sand with coal → glass (there's no furnace yet); coal over a stick → 4 lamps
+- coal over a stick → 4 lamps
+- eight cobblestone around an empty middle → furnace; eight planks the same way → chest
+
+A chest holds 27 stacks. A furnace smelts what's in its top slot, burning the fuel below it, one item every 5 seconds: iron and gold ore into ingots, sand into glass, cobblestone into stone, logs into coal. Coal burns for 8 items, logs and planks for 1.5, a stick for half of one. Furnaces keep going while you're away, and breaking a chest or furnace drops everything in it.
 
 The right tool breaks blocks faster: a pickaxe for stone and ores, an axe for wood, a shovel for dirt, sand and gravel. Stone and ores need a pickaxe, or they take much longer and drop nothing: coal needs a wooden one, iron a stone one, gold and crystal an iron one. Coal ore drops coal, crystal ore drops crystal. Tools wear out, one use per block broken.
 
@@ -46,7 +49,7 @@ The world goes down to y = -64, where an unbreakable bedrock floor ends it; belo
 
 ## Saves
 
-Edits and the player's position are saved in a `saves/` folder next to the executable (`zig-out/bin/saves`), one `world-<seed>` folder per seed: every 30 seconds, when chunks unload, when switching seeds and on exit. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
+Edits, the player and the contents of chests and furnaces (`entities.dat`) are saved in a `saves/` folder next to the executable (`zig-out/bin/saves`), one `world-<seed>` folder per seed: every 30 seconds, when chunks unload, when switching seeds and on exit. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
 
 ## Benchmark
 

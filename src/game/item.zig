@@ -36,6 +36,8 @@ pub const ItemId = enum(u16) {
     gold_ore,
     crystal_ore,
     crafting_table,
+    furnace,
+    chest,
 
     // items; each has a `Tile` of the same name for its icon
     stick = first_item,

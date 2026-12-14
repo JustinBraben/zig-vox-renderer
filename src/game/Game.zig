@@ -1,5 +1,6 @@
 //! Survival and creative rules on top of the world and the player: the inventory and
-//! crafting, breaking and placing blocks, tools, dropped items, health and fall damage.
+//! crafting, chests and furnaces, breaking and placing blocks, tools, dropped items,
+//! health and fall damage.
 //!
 //! In survival, blocks take time to break (`breakTime`: the right tool is faster, some
 //! blocks need one) and drop an item, placing uses up blocks from the hotbar, tools wear
@@ -15,6 +16,9 @@ const Player = @import("../Player.zig");
 const Inventory = @import("Inventory.zig");
 const Items = @import("Items.zig");
 const crafting = @import("crafting.zig");
+const smelting = @import("smelting.zig");
+const Containers = @import("Containers.zig");
+const Furnace = Containers.Furnace;
 const item = @import("item.zig");
 const ItemId = item.ItemId;
 const Stack = item.Stack;
@@ -52,11 +56,15 @@ pub const Screen = enum {
     inventory,
     /// right click on a crafting table: 3×3
     table,
+    /// right click on a chest or a furnace: its slots instead of a grid
+    chest,
+    furnace,
 
     pub fn gridWidth(self: Screen) usize {
         return switch (self) {
             .inventory => 2,
             .table => 3,
+            .chest, .furnace => 0,
         };
     }
 };
@@ -68,6 +76,8 @@ pub const SlotRef = union(enum) {
     result,
     /// creative's item palette
     palette: ItemId,
+    /// a slot of the open chest, or of the furnace (`Furnace.input`, `fuel`, `output`)
+    container: usize,
 };
 
 /// What happened in a `step`.
@@ -82,6 +92,9 @@ mode: Mode = .survival,
 inventory: Inventory = .{},
 health: u8 = max_health,
 items: Items = .{},
+containers: Containers = .{},
+/// position of the chest or furnace whose screen is open
+container: ?[3]i32 = null,
 mining: ?Mining = null,
 regen_timer: f32 = 0,
 /// counts down from `hurt_seconds` after taking damage
@@ -101,6 +114,7 @@ pub fn init(allocator: Allocator, spawn: Pos) Game {
 
 pub fn deinit(self: *Game) void {
     self.items.deinit(self.allocator);
+    self.containers.deinit(self.allocator);
 }
 
 pub fn setMode(self: *Game, mode: Mode, player: *Player) void {
@@ -120,6 +134,7 @@ pub fn step(self: *Game, world: anytype, player: *Player, dt: f64) Events {
         if (self.mode == .survival and fall > safe_fall) self.hurt(@intFromFloat(@ceil(fall - safe_fall)));
     }
     self.items.step(world, dt);
+    self.containers.step(@floatCast(dt));
     events.picked = self.items.collect(player, &self.inventory);
 
     const seconds: f32 = @floatCast(dt);
@@ -165,6 +180,7 @@ pub fn dig(self: *Game, world: anytype, target: ?raycast.Hit, held: bool, clicke
         self.mining = null;
         if (!clicked) return false;
         try world.setBlock(b[0], b[1], b[2], .air);
+        try self.spillContainer(b);
         return true;
     }
     if (!held) {
@@ -183,15 +199,31 @@ pub fn dig(self: *Game, world: anytype, target: ?raycast.Hit, held: bool, clicke
     }
     self.mining = null;
     try world.setBlock(b[0], b[1], b[2], .air);
+    try self.spillContainer(b);
     if (tool != null) self.wearHeld();
     const drop = if (canHarvest(hit.id, tool)) ItemId.dropOf(hit.id) else null;
-    if (drop) |id| {
-        const random = self.rng.random();
-        const center: Pos = .{ @as(f64, @floatFromInt(b[0])) + 0.5, @as(f64, @floatFromInt(b[1])) + 0.25, @as(f64, @floatFromInt(b[2])) + 0.5 };
-        const velocity: Pos = .{ random.float(f64) * 2 - 1, 3, random.float(f64) * 2 - 1 };
-        try self.items.spawn(self.allocator, .of(id, 1), center, velocity, drop_pickup_delay);
-    }
+    if (drop) |id| try self.dropAt(b, .of(id, 1));
     return true;
+}
+
+/// Pops `stack` out of block `b` as a dropped item.
+fn dropAt(self: *Game, b: [3]i32, stack: Stack) !void {
+    const random = self.rng.random();
+    const center: Pos = .{ @as(f64, @floatFromInt(b[0])) + 0.5, @as(f64, @floatFromInt(b[1])) + 0.25, @as(f64, @floatFromInt(b[2])) + 0.5 };
+    const velocity: Pos = .{ random.float(f64) * 2 - 1, 3, random.float(f64) * 2 - 1 };
+    try self.items.spawn(self.allocator, stack, center, velocity, drop_pickup_delay);
+}
+
+/// The chest or furnace that was at the broken block `b`, if any, goes away and drops
+/// everything it held.
+fn spillContainer(self: *Game, b: [3]i32) !void {
+    var entity = self.containers.remove(b) orelse return;
+    if (self.container) |open| {
+        if (std.meta.eql(open, b)) self.container = null;
+    }
+    for (entity.slots()) |stack| {
+        if (stack.count > 0) try self.dropAt(b, stack);
+    }
 }
 
 fn heldTool(self: *const Game) ?Tool {
@@ -232,12 +264,22 @@ pub fn crack(self: *const Game) ?struct { block: [3]i32, stage: usize } {
     return .{ .block = m.block, .stage = @intFromFloat(m.progress * 10) };
 }
 
-/// Right click on `hit`: opens a crafting table, or places the selected block against
-/// the face, using one up in survival. Returns whether a block was placed.
-/// `world.getBlock(x, y, z) ?BlockId` as well.
+/// Right click on `hit`: opens a crafting table, chest or furnace, or places the
+/// selected block against the face, using one up in survival. Returns whether a block
+/// was placed. `world.getBlock(x, y, z) ?BlockId` as well.
 pub fn place(self: *Game, world: anytype, player: *const Player, hit: raycast.Hit) !bool {
     if (hit.id == .crafting_table) {
         self.openScreen(.table);
+        return false;
+    }
+    if (Containers.Kind.of(hit.id)) |kind| {
+        // one placed before containers had contents (or lost with a damaged save) starts empty
+        _ = try self.containers.getOrCreate(self.allocator, hit.block, hit.id);
+        self.container = hit.block;
+        self.openScreen(switch (kind) {
+            .chest => .chest,
+            .furnace => .furnace,
+        });
         return false;
     }
     if (std.meta.eql(hit.normal, .{ 0, 0, 0 })) return false;
@@ -246,6 +288,7 @@ pub fn place(self: *Game, world: anytype, player: *const Player, hit: raycast.Hi
     if (world.getBlock(p[0], p[1], p[2]) == null) return false;
     if (id.isSolid() and player.intersectsBlock(p[0], p[1], p[2])) return false;
     try world.setBlock(p[0], p[1], p[2], id);
+    if (Containers.Kind.of(id) != null) try self.containers.create(self.allocator, p, id);
     if (self.mode == .survival) _ = self.inventory.takeOne();
     return true;
 }
@@ -288,6 +331,24 @@ pub fn closeScreen(self: *Game, player: *const Player, forward: math.Vec3) !void
     }
     self.craft = @splat(.{});
     self.cursor = .{};
+    self.container = null;
+}
+
+/// The slots of the open chest or furnace; empty when none is open.
+pub fn containerSlots(self: *Game) []Stack {
+    const pos = self.container orelse return &.{};
+    const entity = self.containers.get(pos) orelse return &.{};
+    return entity.slots();
+}
+
+/// The open furnace, if a furnace is open.
+pub fn openFurnace(self: *Game) ?*Furnace {
+    const pos = self.container orelse return null;
+    const entity = self.containers.get(pos) orelse return null;
+    return switch (entity.*) {
+        .furnace => |*f| f,
+        .chest => null,
+    };
 }
 
 /// The open screen's crafting grid.
@@ -309,7 +370,7 @@ pub fn clickSlot(self: *Game, slot: SlotRef, button: Inventory.Button, shift: bo
     switch (slot) {
         .inventory => |i| {
             if (shift) {
-                self.inventory.quickMove(i);
+                if (!self.moveToContainer(i)) self.inventory.quickMove(i);
             } else {
                 Inventory.click(&self.inventory.slots[i], &self.cursor, button);
             }
@@ -324,6 +385,22 @@ pub fn clickSlot(self: *Game, slot: SlotRef, button: Inventory.Button, shift: bo
             }
         },
         .result => self.takeResult(shift),
+        .container => |i| {
+            const slots = self.containerSlots();
+            if (i >= slots.len) return;
+            const s = &slots[i];
+            const is_furnace = self.openFurnace() != null;
+            if (shift) {
+                s.count = self.inventory.addStack(s.*);
+                if (s.count == 0) s.* = .{};
+            } else if (is_furnace and i == Furnace.output) {
+                takeAll(s, &self.cursor);
+            } else if (is_furnace and i == Furnace.fuel and self.cursor.count > 0 and !smelting.isFuel(self.cursor.item)) {
+                return;
+            } else {
+                Inventory.click(s, &self.cursor, button);
+            }
+        },
         .palette => |id| {
             if (self.mode != .creative) return;
             if (shift) {
@@ -333,6 +410,40 @@ pub fn clickSlot(self: *Game, slot: SlotRef, button: Inventory.Button, shift: bo
             }
         },
     }
+}
+
+/// Shift-click on inventory slot `i` with a chest or furnace open: into the chest, or
+/// into the furnace's input if it smelts, else its fuel if it burns. Returns false when
+/// nothing is open or the furnace takes neither, so the stack moves within the inventory.
+fn moveToContainer(self: *Game, i: usize) bool {
+    const slots = self.containerSlots();
+    if (slots.len == 0) return false;
+    const stack = &self.inventory.slots[i];
+    if (stack.count == 0) return true;
+    const to: []Stack = if (self.openFurnace() != null)
+        if (smelting.result(stack.item) != null)
+            slots[Furnace.input..][0..1]
+        else if (smelting.isFuel(stack.item))
+            slots[Furnace.fuel..][0..1]
+        else
+            return false
+    else
+        slots;
+    stack.count = Inventory.addTo(to, stack.*);
+    if (stack.count == 0) stack.* = .{};
+    return true;
+}
+
+/// Picks up all of an output slot, which nothing can be put into: onto an empty
+/// cursor, or onto the same item when all of it fits.
+fn takeAll(slot: *Stack, cursor: *Stack) void {
+    if (slot.count == 0) return;
+    if (cursor.count == 0) {
+        cursor.* = slot.*;
+    } else if (cursor.stacksWith(slot.*) and cursor.roomFor(slot.item) >= slot.count) {
+        cursor.count += slot.count;
+    } else return;
+    slot.* = .{};
 }
 
 /// Takes what the grid crafts onto the cursor, or with `shift` crafts as many as fit
@@ -592,4 +703,83 @@ test "a crafting table opens the 3×3 grid instead of being built on" {
     try testing.expect(!try game.place(&world, &player, hitAt(.{ 3, -1, 0 }, .crafting_table)));
     try testing.expectEqual(Screen.table, game.screen.?);
     try testing.expectEqual(9, game.grid().len);
+}
+
+test "a placed chest opens, holds items, and spills them when broken" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    const player = Player.init(.{ 0.5, 0, 0.5 });
+    game.inventory.slots[0] = .of(.chest, 1);
+    game.inventory.slots[1] = .of(.coal, 20);
+    try testing.expect(try game.place(&world, &player, hitAt(.{ 3, -1, 0 }, .stone)));
+    try testing.expectEqual(BlockId.chest, world.getBlock(3, 0, 0).?);
+    try testing.expect(game.containers.get(.{ 3, 0, 0 }) != null);
+
+    try testing.expect(!try game.place(&world, &player, hitAt(.{ 3, 0, 0 }, .chest)));
+    try testing.expectEqual(Screen.chest, game.screen.?);
+    try testing.expectEqual(0, game.grid().len);
+    try testing.expectEqual(Containers.chest_size, game.containerSlots().len);
+
+    // shift-click in, a click back out
+    game.clickSlot(.{ .inventory = 1 }, .left, true);
+    try testing.expectEqual(Stack{}, game.inventory.slots[1]);
+    try testing.expectEqual(Stack.of(.coal, 20), game.containerSlots()[0]);
+    game.clickSlot(.{ .container = 0 }, .right, false);
+    try testing.expectEqual(Stack.of(.coal, 10), game.cursor);
+    game.clickSlot(.{ .container = 5 }, .left, false);
+    try testing.expectEqual(Stack.of(.coal, 10), game.containerSlots()[5]);
+
+    // closing keeps the contents in the chest
+    try game.closeScreen(&player, .{ 0, 0, 1 });
+    try testing.expectEqual(null, game.container);
+    try testing.expectEqual(0, game.containerSlots().len);
+    try testing.expectEqual(Stack.of(.coal, 10), game.containers.get(.{ 3, 0, 0 }).?.chest[5]);
+
+    // breaking it drops the chest and both stacks
+    try testing.expect(try game.dig(&world, hitAt(.{ 3, 0, 0 }, .chest), true, false, 100));
+    try testing.expectEqual(null, game.containers.get(.{ 3, 0, 0 }));
+    try testing.expectEqual(3, game.items.items.items.len);
+}
+
+test "a furnace takes fuel and smeltables by shift-click, and its output can only be taken" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    var player = Player.init(.{ 0.5, 0, 0.5 });
+    try world.setBlock(2, 0, 0, .furnace);
+    // no entity yet (placed before furnaces had one): opening makes an empty one
+    _ = try game.place(&world, &player, hitAt(.{ 2, 0, 0 }, .furnace));
+    try testing.expectEqual(Screen.furnace, game.screen.?);
+    try testing.expect(game.openFurnace() != null);
+
+    game.inventory.slots[0] = .of(.iron_ore, 2);
+    game.inventory.slots[1] = .of(.coal, 3);
+    game.inventory.slots[2] = .of(.dirt, 5);
+    game.clickSlot(.{ .inventory = 0 }, .left, true);
+    game.clickSlot(.{ .inventory = 1 }, .left, true);
+    // neither smelts nor burns: moves to the backpack as usual
+    game.clickSlot(.{ .inventory = 2 }, .left, true);
+    const slots = game.containerSlots();
+    try testing.expectEqual(Stack.of(.iron_ore, 2), slots[Furnace.input]);
+    try testing.expectEqual(Stack.of(.coal, 3), slots[Furnace.fuel]);
+    try testing.expectEqual(Stack.of(.dirt, 5), game.inventory.slots[Inventory.hotbar]);
+
+    // dirt doesn't go in as fuel, or anywhere into the output
+    game.clickSlot(.{ .inventory = Inventory.hotbar }, .left, false);
+    game.clickSlot(.{ .container = Furnace.fuel }, .left, false);
+    try testing.expectEqual(Stack.of(.coal, 3), slots[Furnace.fuel]);
+    game.clickSlot(.{ .container = Furnace.output }, .left, false);
+    try testing.expectEqual(Stack{}, slots[Furnace.output]);
+    try testing.expectEqual(Stack.of(.dirt, 5), game.cursor);
+    game.clickSlot(.{ .inventory = Inventory.hotbar }, .left, false);
+
+    for (0..@as(usize, 2 * smelting.smelt_seconds) * 60 + 10) |_| _ = game.step(&world, &player, test_dt);
+    try testing.expectEqual(Stack.of(.iron_ingot, 2), slots[Furnace.output]);
+    try testing.expectEqual(Stack.of(.coal, 2), slots[Furnace.fuel]);
+    game.clickSlot(.{ .container = Furnace.output }, .right, false);
+    try testing.expectEqual(Stack.of(.iron_ingot, 2), game.cursor);
+    try testing.expectEqual(Stack{}, slots[Furnace.output]);
 }

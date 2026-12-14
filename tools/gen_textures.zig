@@ -135,6 +135,39 @@ fn texel(tile: Tile, x: i32, y: i32) Rgba {
             if (x >= 9 and x <= 10 and y >= 3 and y <= 4) break :blk handle;
             break :blk p;
         },
+        .furnace_top => blk: {
+            // smooth cut stone with a darker rim
+            const s = stone(x, y, tileSeed(.stone));
+            const edge = x == 0 or y == 0 or x == tile_size - 1 or y == tile_size - 1;
+            break :blk if (edge) scale(s, 0.7) else s;
+        },
+        .furnace_front => blk: {
+            const c = cobblestone(x, y, tileSeed(.cobblestone));
+            // a dark opening with embers along its floor
+            if (x >= 4 and x <= 11 and y >= 7 and y <= 12) {
+                if (x == 4 or x == 11 or y == 7) break :blk scale(c, 0.45);
+                if (y >= 11 and hash(seed, x, y) > 0.4) break :blk shade(rgb(0xe8, 0x70, 0x20), 0.8 + 0.4 * hash(seed +% 1, x, y));
+                break :blk .{ 0x1c, 0x1a, 0x1a, 0xff };
+            }
+            // a lintel over it
+            if (y >= 3 and y <= 4 and x >= 3 and x <= 12) break :blk scale(c, 0.75);
+            break :blk c;
+        },
+        .chest_top => blk: {
+            const p = planks(x, y, tileSeed(.planks));
+            const edge = x == 0 or y == 0 or x == tile_size - 1 or y == tile_size - 1;
+            break :blk if (edge) scale(p, 0.6) else scale(p, 1.05);
+        },
+        .chest_side => blk: {
+            const p = planks(x, y, tileSeed(.planks));
+            const edge = x == 0 or y == 0 or x == tile_size - 1 or y == tile_size - 1;
+            if (edge) break :blk scale(p, 0.6);
+            // the lid's seam, and a metal latch across it
+            if (y == 5) break :blk scale(p, 0.45);
+            const metal: Rgba = .{ 0xb4, 0xb4, 0xba, 0xff };
+            if (x >= 7 and x <= 8 and y >= 4 and y <= 7) break :blk if (y == 7) scale(metal, 0.7) else metal;
+            break :blk p;
+        },
         .stick, .coal, .iron_ingot, .gold_ingot, .crystal, .wooden_pickaxe, .stone_pickaxe, .iron_pickaxe, .wooden_axe, .stone_axe, .iron_axe, .wooden_shovel, .stone_shovel, .iron_shovel => itemTexel(tile, x, y, seed),
         .crack_0, .crack_1, .crack_2, .crack_3, .crack_4, .crack_5, .crack_6, .crack_7, .crack_8, .crack_9 => blk: {
             const stage = @intFromEnum(tile) - @intFromEnum(Tile.crack_0);

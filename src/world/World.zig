@@ -258,6 +258,16 @@ pub fn savePlayer(self: *World, player: Save.Player) !void {
     try self.save.writePlayer(player);
 }
 
+/// The chests and furnaces as saved with the world (game/Containers.zig), if they were.
+/// Free the result with `allocator`.
+pub fn savedEntities(self: *World, allocator: Allocator) ?[]u8 {
+    return self.save.readEntities(allocator);
+}
+
+pub fn saveEntities(self: *World, data: []const u8) !void {
+    try self.save.writeEntities(data);
+}
+
 pub fn startWorkers(self: *World, count: usize) void {
     self.pool.start(count);
     self.stats.workers = @intCast(self.pool.workers);

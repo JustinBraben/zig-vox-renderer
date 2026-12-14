@@ -630,7 +630,8 @@ fn openSavesDir(io: std.Io, gpa: std.mem.Allocator) ?std.Io.Dir {
     return dir;
 }
 
-/// Writes the edited chunks and the player; failures are logged, not fatal.
+/// Writes the edited chunks, the player, and the chests and furnaces; failures are
+/// logged, not fatal.
 fn saveGame(world: *World, player: *const Player, camera: *const Camera, settings: *const Settings, game: *const Game) void {
     world.saveAll() catch |err| log.err("saving the world failed: {t}", .{err});
     // what's in an open screen's crafting grid and on the cursor counts as carried
@@ -646,6 +647,23 @@ fn saveGame(world: *World, player: *const Player, camera: *const Camera, setting
         .health = game.health,
         .inventory = inventory,
     }) catch |err| log.err("saving the player failed: {t}", .{err});
+    var entities: std.ArrayList(u8) = .empty;
+    defer entities.deinit(game.allocator);
+    game.containers.encode(game.allocator, &entities) catch |err| {
+        log.err("saving chests and furnaces failed: {t}", .{err});
+        return;
+    };
+    world.saveEntities(entities.items) catch |err| log.err("saving chests and furnaces failed: {t}", .{err});
+}
+
+/// The world's saved chests and furnaces, or none.
+fn restoreContainers(world: *World, game: *Game) void {
+    game.containers.clear();
+    const data = world.savedEntities(game.allocator) orelse return;
+    defer game.allocator.free(data);
+    game.containers.decode(game.allocator, data) catch |err| {
+        log.err("entities.dat is damaged ({t}); some chests and furnaces start empty", .{err});
+    };
 }
 
 /// Puts the player where the world's save left it, or at the spawn point with an empty
@@ -656,7 +674,9 @@ fn restorePlayer(world: *World, player: *Player, camera: *Camera, settings: *Set
     game.screen = null;
     game.craft = @splat(.{});
     game.cursor = .{};
+    game.container = null;
     game.hurt_timer = 0;
+    restoreContainers(world, game);
     const saved = world.savedPlayer() orelse {
         player.* = .init(game.spawn);
         camera.position = player.eye(1);
