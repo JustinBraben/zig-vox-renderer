@@ -8,6 +8,7 @@ pub const DepthBuffer = @import("gfx/DepthBuffer.zig");
 pub const Buffer = @import("gfx/Buffer.zig");
 pub const MeshArena = @import("gfx/MeshArena.zig");
 pub const Texture = @import("gfx/Texture.zig");
+pub const GpuTimer = @import("gfx/GpuTimer.zig");
 
 pub const pipeline = @import("gfx/pipeline.zig");
 pub const VoxelPipeline = @import("gfx/VoxelPipeline.zig");

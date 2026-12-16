@@ -10,4 +10,5 @@ test {
     _ = @import("gfx.zig").sprites;
     _ = @import("ui.zig").hud;
     _ = @import("ui.zig").inventory_screen;
+    _ = @import("ui/perf_history.zig");
 }

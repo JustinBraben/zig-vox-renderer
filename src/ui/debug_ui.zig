@@ -71,6 +71,7 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
         const full = w.arena_full or l.arena_full;
         dvui.label(@src(), "mesh arena: {d:.1} / {d:.0} MiB{s}", .{ used_mib, cap_mib, if (full) " (FULL)" else "" }, .{});
         _ = dvui.checkbox(@src(), &settings.vsync, "VSync", .{});
+        _ = dvui.checkbox(@src(), &settings.show_perf, "Performance graph", .{});
         _ = dvui.checkbox(@src(), &settings.show_demo, "dvui demo window", .{});
     }
 

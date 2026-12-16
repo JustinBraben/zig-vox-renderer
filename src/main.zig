@@ -15,6 +15,7 @@ const OutlinePipeline = @import("gfx.zig").OutlinePipeline;
 const OverlayPipeline = @import("gfx.zig").OverlayPipeline;
 const sprites = @import("gfx.zig").sprites;
 const Texture = @import("gfx.zig").Texture;
+const GpuTimer = @import("gfx.zig").GpuTimer;
 const Assets = @import("Assets.zig");
 const World = @import("world.zig").World;
 const Lod = @import("world.zig").Lod;
@@ -24,6 +25,7 @@ const Player = @import("Player.zig");
 const Camera = @import("Camera.zig");
 const Settings = @import("Settings.zig");
 const debug_ui = @import("ui.zig").debug_ui;
+const perf = @import("ui.zig").perf;
 const hud = @import("ui.zig").hud;
 const inventory_screen = @import("ui.zig").inventory_screen;
 const Game = @import("game.zig").Game;
@@ -159,6 +161,9 @@ pub fn main(init: std.process.Init) !void {
     var overlay = try OverlayPipeline.init(device, memory, &assets, &voxel, swapchain.surface_format.format, DepthBuffer.format, frames_in_flight);
     defer overlay.deinit();
 
+    var gpu_timer = try GpuTimer.init(&ctx, frames_in_flight);
+    defer gpu_timer.deinit();
+
     var arena = try MeshArena.init(gpa, device, memory, mesh_arena_vertices, frames_in_flight);
     defer arena.deinit();
 
@@ -245,6 +250,9 @@ pub fn main(init: std.process.Init) !void {
     var mouse = [2]f32{ 0, 0 };
     var last_frame_ns = backend.nanoTime();
     var frame_ms: f32 = 0;
+    // the Performance window's graphs
+    var perf_history: perf.History = .{};
+    var phases: perf.PhaseTimer = .init(last_frame_ns);
 
     main_loop: while (true) {
         var event: c.SDL_Event = undefined;
@@ -346,6 +354,7 @@ pub fn main(init: std.process.Init) !void {
         const frame_index: usize = @intCast(frame_counter % frames_in_flight);
         const frame = &frames[frame_index];
         _ = try device.waitForFences(&.{frame.in_flight}, .true, std.math.maxInt(u64));
+        const gpu_times = gpu_timer.collect(frame_index);
         try arena.retire(frame_counter);
 
         const acquired = device.acquireNextImageKHR(swapchain.handle, std.math.maxInt(u64), frame.image_available, .null_handle) catch |err| switch (err) {
@@ -365,6 +374,7 @@ pub fn main(init: std.process.Init) !void {
         const dt_ms: f32 = @floatCast(@as(f64, @floatFromInt(now_ns - last_frame_ns)) / std.time.ns_per_ms);
         frame_ms = if (frame_ms == 0) dt_ms else frame_ms * 0.95 + dt_ms * 0.05;
         last_frame_ns = now_ns;
+        phases.lap(.wait, now_ns);
 
         // player physics at a fixed rate; the camera interpolates between the last two steps
         const input: Player.Input = if (captured) playerInput(&settings) else .{ .fly_speed = settings.move_speed };
@@ -463,12 +473,15 @@ pub fn main(init: std.process.Init) !void {
             inventory_screen.build(&batch, width, height, layout, &game, mouse[0], mouse[1]);
         };
         const hud_range = batch.since(hud_first);
+        phases.lap(.update, backend.nanoTime());
 
         // record
         const cmd = frame.cmd;
         try device.resetCommandBuffer(cmd, .{});
         try device.beginCommandBuffer(cmd, &.{ .flags = .{ .one_time_submit_bit = true } });
+        gpu_timer.begin(cmd, frame_index);
         arena.recordUploads(cmd);
+        gpu_timer.mark(cmd, frame_index, .uploads);
 
         transitionImage(device, cmd, swapchain.images[image_index], .undefined, .color_attachment_optimal);
         depth.transition(cmd);
@@ -507,6 +520,7 @@ pub fn main(init: std.process.Init) !void {
         // near to far, so the chunks fill the depth buffer before the distant terrain
         world.draw(cmd, &voxel, camera.position, frustum, world_config, if (settings.lod_enabled) &lod.columns else null);
         if (settings.lod_enabled) lod.draw(cmd, &voxel, camera.position, frustum);
+        gpu_timer.mark(cmd, frame_index, .world);
         overlay.draw(cmd, &voxel, frame_index, swapchain.extent, .world, items_range);
         if (settings.skybox) sky_pipeline.draw(cmd, &voxel, frame_index, &camera, settings.fov_deg, aspect);
         // blended last, over the sky too
@@ -521,6 +535,9 @@ pub fn main(init: std.process.Init) !void {
         }
         if (captured) outline.drawCrosshair(cmd, swapchain.extent);
         overlay.draw(cmd, &voxel, frame_index, swapchain.extent, .screen, hud_range);
+
+        gpu_timer.mark(cmd, frame_index, .scene);
+        phases.lap(.record, backend.nanoTime());
 
         // dvui draws on top, inside the same rendering scope
         try renderer.beginFrame(cmd, swapchain.extent);
@@ -538,8 +555,11 @@ pub fn main(init: std.process.Init) !void {
                 break :blk world.getLight(p[0], p[1], p[2]);
             } else null,
         });
+        if (bench == null) perf.draw(&perf_history, &settings.show_perf);
         _ = try win.end(.{});
         const recorded = try renderer.endFrame();
+        gpu_timer.mark(cmd, frame_index, .ui);
+        phases.lap(.ui, backend.nanoTime());
 
         device.cmdEndRendering(cmd);
         transitionImage(device, cmd, swapchain.images[image_index], .color_attachment_optimal, .present_src_khr);
@@ -602,6 +622,8 @@ pub fn main(init: std.process.Init) !void {
         }
         if (actions.volume_changed) _ = c.SDL_SetAudioStreamGain(stream, settings.master_volume);
         if (bench) |*b| if (b.frame(&world.stats, &lod.stats, arena.used, dt_ms, now_ns)) break :main_loop;
+        phases.lap(.present, backend.nanoTime());
+        perf_history.push(.{ .frame_ms = dt_ms, .cpu = phases.take(), .gpu = gpu_times });
 
         frame_counter += 1;
     }

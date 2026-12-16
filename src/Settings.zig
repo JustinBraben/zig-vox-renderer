@@ -6,6 +6,8 @@ const Settings = @This();
 
 vsync: bool = true,
 show_demo: bool = false,
+/// the "Performance" window with the frame time graphs
+show_perf: bool = true,
 
 // camera
 fov_deg: f32 = 70,

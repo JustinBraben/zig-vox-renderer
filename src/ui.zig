@@ -4,3 +4,4 @@
 pub const hud = @import("ui/hud.zig");
 pub const inventory_screen = @import("ui/inventory_screen.zig");
 pub const debug_ui = @import("ui/debug_ui.zig");
+pub const perf = @import("ui/perf.zig");

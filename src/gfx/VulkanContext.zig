@@ -36,6 +36,8 @@ memory_properties: vk.PhysicalDeviceMemoryProperties,
 device: vk.DeviceProxy,
 graphics_queue_index: u32,
 present_queue_index: u32,
+/// valid bits of timestamps written on the graphics queue; 0 when it has no timestamps
+timestamp_valid_bits: u32,
 graphics_queue: vk.Queue,
 present_queue: vk.Queue,
 
@@ -64,6 +66,11 @@ pub fn init(allocator: Allocator, window: *c.SDL_Window) !VulkanContext {
     try self.pickPhysicalDevice();
     self.properties = self.instance.getPhysicalDeviceProperties(self.physical_device);
     self.memory_properties = self.instance.getPhysicalDeviceMemoryProperties(self.physical_device);
+    {
+        const families = try self.instance.getPhysicalDeviceQueueFamilyPropertiesAlloc(self.physical_device, allocator);
+        defer allocator.free(families);
+        self.timestamp_valid_bits = families[self.graphics_queue_index].timestamp_valid_bits;
+    }
     log.info("using GPU: {s}", .{std.mem.sliceTo(&self.properties.device_name, 0)});
 
     try self.createLogicalDevice();
