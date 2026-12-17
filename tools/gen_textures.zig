@@ -318,6 +318,78 @@ const sword_mask: Mask = .{
     ".SS.............",
     "................",
 };
+const helmet_mask: Mask = .{
+    "................",
+    "................",
+    "................",
+    "....HHHHHHHH....",
+    "...HHHHHHHHHH...",
+    "..HHHHHHHHHHHH..",
+    "..HHHHHHHHHHHH..",
+    "..HHH......HHH..",
+    "..HHH......HHH..",
+    "..HHH......HHH..",
+    "..HH........HH..",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+};
+const chestplate_mask: Mask = .{
+    "................",
+    "..HHHH....HHHH..",
+    ".HHHHHH..HHHHHH.",
+    ".HHHHHHHHHHHHHH.",
+    ".HHHHHHHHHHHHHH.",
+    "..HHHHHHHHHHHH..",
+    "....HHHHHHHH....",
+    "....HHHHHHHH....",
+    "....HHHHHHHH....",
+    "....HHHHHHHH....",
+    "....HHHHHHHH....",
+    "....HHHHHHHH....",
+    "....HHHHHHHH....",
+    "................",
+    "................",
+    "................",
+};
+const leggings_mask: Mask = .{
+    "................",
+    "................",
+    "....HHHHHHHH....",
+    "....HHHHHHHH....",
+    "....HHHHHHHH....",
+    "....HHH..HHH....",
+    "....HHH..HHH....",
+    "....HHH..HHH....",
+    "....HHH..HHH....",
+    "....HHH..HHH....",
+    "....HHH..HHH....",
+    "....HHH..HHH....",
+    "....HHH..HHH....",
+    "................",
+    "................",
+    "................",
+};
+const boots_mask: Mask = .{
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "...HHH....HHH...",
+    "...HHH....HHH...",
+    "...HHH....HHH...",
+    "...HHH....HHH...",
+    "..HHHH....HHHH..",
+    ".HHHHH....HHHHH.",
+    ".HHHHH....HHHHH.",
+    "................",
+    "................",
+    "................",
+    "................",
+};
 const ingot_mask: Mask = .{
     "................",
     "................",
@@ -396,8 +468,8 @@ const apple_mask: Mask = .{
 const stick_color = rgb(0x8a, 0x64, 0x38);
 const leaf_color = rgb(0x4c, 0x9a, 0x2a);
 
-/// Mask and head color of a tool's icon from its name, "<material>_<kind>"; null when
-/// the name isn't a tool's. Called at compile time.
+/// Mask and color of a tool's or armor's icon from its name, "<material>_<kind>"; null
+/// when the name isn't one. Called at compile time.
 fn toolIcon(name: []const u8) ?struct { *const Mask, u32 } {
     @setEvalBranchQuota(10_000);
     const sep = std.mem.indexOfScalar(u8, name, '_') orelse return null;
@@ -409,6 +481,14 @@ fn toolIcon(name: []const u8) ?struct { *const Mask, u32 } {
         &shovel_mask
     else if (std.mem.eql(u8, name[sep + 1 ..], "sword"))
         &sword_mask
+    else if (std.mem.eql(u8, name[sep + 1 ..], "helmet"))
+        &helmet_mask
+    else if (std.mem.eql(u8, name[sep + 1 ..], "chestplate"))
+        &chestplate_mask
+    else if (std.mem.eql(u8, name[sep + 1 ..], "leggings"))
+        &leggings_mask
+    else if (std.mem.eql(u8, name[sep + 1 ..], "boots"))
+        &boots_mask
     else
         return null;
     const material = name[0..sep];

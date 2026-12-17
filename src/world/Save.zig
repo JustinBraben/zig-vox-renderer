@@ -12,7 +12,8 @@
 //! player.dat, little endian: "VOXP", u32 version, f64 x, y, z, f32 yaw, pitch,
 //! time of day, u8 flying; since version 2 also u8 creative, health, selected slot,
 //! then per slot: in version 2, u8 block, count for the 9 hotbar slots; since version 3,
-//! u16 item, u8 count, u16 durability for every inventory slot; since version 4, u8 hunger.
+//! u16 item, u8 count, u16 durability for every inventory slot; since version 4, u8 hunger;
+//! since version 5, the four armor slots like the inventory's.
 //!
 //! entities.dat holds the chests and furnaces, as game/Containers.zig encodes them,
 //! then the dropped items, as game/Items.zig does.
@@ -34,7 +35,7 @@ pub const region_size = 16;
 const region_magic = "VOXR";
 const player_magic = "VOXP";
 const region_version = 1;
-const player_version = 4;
+const player_version = 5;
 /// Largest file read.
 const max_file_size = 64 * 1024 * 1024;
 
@@ -140,7 +141,7 @@ pub fn flush(self: *Save) !void {
     }
 }
 
-const player_size = player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 5 * Inventory.size + 1;
+const player_size = player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 5 * Inventory.size + 1 + 5 * 4;
 
 pub fn writePlayer(self: *Save, player: Player) !void {
     const dir = self.dir orelse return;
@@ -162,6 +163,11 @@ pub fn writePlayer(self: *Save, player: Player) !void {
         w.int(u16, slot.durability);
     }
     w.int(u8, player.hunger);
+    for (player.inventory.armor) |slot| {
+        w.int(u16, @intFromEnum(slot.item));
+        w.int(u8, slot.count);
+        w.int(u16, slot.durability);
+    }
     std.debug.assert(w.at == data.len);
     try writeAtomically(self.io, dir, "player.dat", &data);
 }
@@ -208,6 +214,13 @@ fn readPlayerData(r: *Reader) !Player {
         }
     }
     if (v >= 4) player.hunger = try r.int(u8);
+    if (v >= 5) {
+        for (&player.inventory.armor) |*slot| {
+            slot.item = @enumFromInt(try r.int(u16));
+            slot.count = try r.int(u8);
+            slot.durability = try r.int(u16);
+        }
+    }
     player.inventory.sanitize();
     return player;
 }
@@ -416,6 +429,8 @@ test "saved chunks and the player come back after reopening" {
     player.inventory.slots[20] = .of(.iron_pickaxe, 1);
     player.inventory.slots[20].durability = 17;
     _ = player.inventory.add(.coal, 3);
+    player.inventory.armor[1] = .of(.iron_chestplate, 1);
+    player.inventory.armor[1].durability = 99;
     player.inventory.selected = 4;
     {
         var save = try open(testing.io, testing.allocator, tmp.dir, 42);

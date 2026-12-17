@@ -1,7 +1,8 @@
 //! The inventory screen (E), the crafting table's, the chest's and the furnace's, built
 //! as sprites over the HUD: the crafting grid and its result (or, in creative, a palette
-//! of every item; or the chest's slots; or the furnace's), the backpack, the hotbar, and
-//! the stack carried by the mouse. Sizes are in HUD units.
+//! of every item; or the chest's slots; or the furnace's), the armor worn (in the
+//! survival inventory), the backpack, the hotbar, and the stack carried by the mouse.
+//! Sizes are in HUD units.
 
 const std = @import("std");
 const sprites = @import("../gfx.zig").sprites;
@@ -58,7 +59,7 @@ pub const Layout = struct {
     /// Top-left of a slot in pixels.
     pub const Entry = struct { ref: SlotRef, x: f32, y: f32 };
 
-    pub const max_entries = Inventory.size + @as(usize, @max(9 + 1, ItemId.all.len, Containers.chest_size));
+    pub const max_entries = Inventory.size + @as(usize, @max(9 + 1, 4 + 1 + 4, ItemId.all.len, Containers.chest_size));
 
     /// Every slot on screen.
     pub fn entries(self: Layout, buf: *[max_entries]Entry) []Entry {
@@ -100,6 +101,13 @@ pub const Layout = struct {
             }
             buf[n] = .{ .ref = .result, .x = gx + (gw + 1) * slot * u, .y = y + slot * u };
             n += 1;
+            // the armor worn, two by two at the left: helmet and chestplate over leggings and boots
+            if (self.screen == .inventory) {
+                for (0..4) |i| {
+                    buf[n] = .{ .ref = .{ .armor = i }, .x = left + @as(f32, @floatFromInt(i % 2)) * slot * u, .y = y + (0.5 + @as(f32, @floatFromInt(i / 2))) * slot * u };
+                    n += 1;
+                }
+            }
             y += 3 * slot * u;
         }
         y += pad * u;
@@ -156,6 +164,7 @@ pub fn build(batch: *Batch, width: f32, height: f32, layout: Layout, game: *Game
             .result => result orelse .{},
             .palette => |id| .of(id, 1),
             .container => |i| if (i < container.len) container[i] else .{},
+            .armor => |i| game.inventory.armor[i],
         };
         hud.slotBox(batch, e.x, e.y, u, true, stack, hover);
         switch (e.ref) {

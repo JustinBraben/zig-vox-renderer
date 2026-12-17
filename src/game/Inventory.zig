@@ -1,6 +1,6 @@
 //! The player's inventory: `size` slots of stacked items. The first `hotbar` of them
 //! are the hotbar, one of which is selected; the rest are the backpack, only reached
-//! through the inventory screen.
+//! through the inventory screen. Armor is worn in four more slots of its own.
 
 const std = @import("std");
 const item = @import("item.zig");
@@ -14,6 +14,8 @@ pub const size = 36;
 pub const hotbar = 9;
 
 slots: [size]Stack = @splat(.{}),
+/// worn armor, by `Armor.Piece`
+armor: [4]Stack = @splat(.{}),
 /// in 0..hotbar
 selected: usize = 0,
 
@@ -108,10 +110,57 @@ fn inHotbar(self: *const Inventory, id: ItemId) bool {
     return false;
 }
 
+/// Total armor points of what's worn.
+pub fn armorPoints(self: *const Inventory) u8 {
+    var points: u8 = 0;
+    for (self.armor) |s| {
+        if (s.count == 0) continue;
+        if (s.item.armor()) |a| points += a.points();
+    }
+    return points;
+}
+
+/// What a hit of `damage` does through the armor worn, each armor point taking 4% off
+/// (rounded, and never below 1); every piece worn takes one use, and breaks when it's
+/// worn out.
+pub fn absorb(self: *Inventory, damage: u32) u32 {
+    if (damage == 0) return 0;
+    const points = self.armorPoints();
+    for (&self.armor) |*s| {
+        if (s.count == 0) continue;
+        s.durability -|= 1;
+        if (s.durability == 0) s.* = .{};
+    }
+    return @max(1, (damage * (25 - @as(u32, points)) + 12) / 25);
+}
+
+/// Whether `stack` may go into armor slot `i`.
+pub fn fitsArmor(stack: Stack, i: usize) bool {
+    const a = stack.item.armor() orelse return false;
+    return stack.count > 0 and @intFromEnum(a.piece) == i;
+}
+
+/// Puts on the armor in inventory slot `i` when its armor slot is empty. Returns
+/// whether it did.
+pub fn wear(self: *Inventory, i: usize) bool {
+    const stack = self.slots[i];
+    const a = stack.item.armor() orelse return false;
+    if (stack.count == 0) return false;
+    const slot = &self.armor[@intFromEnum(a.piece)];
+    if (slot.count > 0) return false;
+    slot.* = stack;
+    self.slots[i] = .{};
+    return true;
+}
+
 /// Empties slots holding something unknown (from a damaged save) and keeps counts,
 /// durability and the selection in range.
 pub fn sanitize(self: *Inventory) void {
     for (&self.slots) |*slot| slot.* = sanitized(slot.*);
+    for (&self.armor, 0..) |*slot, i| {
+        slot.* = sanitized(slot.*);
+        if (slot.count > 0 and !fitsArmor(slot.*, i)) slot.* = .{};
+    }
     self.selected = @min(self.selected, hotbar - 1);
 }
 
@@ -119,8 +168,8 @@ pub fn sanitized(stack: Stack) Stack {
     if (stack.count == 0 or !stack.item.isNamed()) return .{};
     var out = stack;
     out.count = @min(out.count, out.item.maxStack());
-    if (out.item.tool()) |t| {
-        out.durability = std.math.clamp(out.durability, 1, t.durability());
+    if (out.item.maxDurability()) |full| {
+        out.durability = std.math.clamp(out.durability, 1, full);
     } else {
         out.durability = 0;
     }

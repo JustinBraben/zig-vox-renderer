@@ -488,6 +488,7 @@ pub fn main(init: std.process.Init) !void {
             .max_health = Game.max_health,
             .hunger = game.hunger,
             .max_hunger = Game.max_hunger,
+            .armor = game.inventory.armorPoints(),
             .hurt = game.hurt_timer / Game.hurt_seconds,
         });
         if (bench == null) if (game.screen) |screen| {

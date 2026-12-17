@@ -1,5 +1,5 @@
 //! The in-game HUD, built as sprites in window pixels: the hotbar with item icons,
-//! counts and tool wear, hearts and hunger in survival, and a red flash when hurt. Sizes are in HUD units,
+//! counts and tool wear, hearts, hunger and armor in survival, and a red flash when hurt. Sizes are in HUD units,
 //! a whole number of pixels that grows with the window.
 
 const std = @import("std");
@@ -18,6 +18,8 @@ pub const State = struct {
     max_health: u8,
     hunger: u8 = 20,
     max_hunger: u8 = 20,
+    /// armor points worn, 0..25
+    armor: u8 = 0,
     /// 1 right after being hurt, fading to 0
     hurt: f32,
 };
@@ -51,6 +53,7 @@ pub fn build(batch: *Batch, width: f32, height: f32, state: State) void {
     if (state.survival) {
         hearts(batch, x0, y0 - 9 * u, u, state.health, state.max_health);
         food(batch, x0 + hotbar_w * u, y0 - 9 * u, u, state.hunger, state.max_hunger);
+        if (state.armor > 0) shields(batch, x0, y0 - 17 * u, u, state.armor);
     }
 }
 
@@ -69,8 +72,7 @@ pub fn stackIcon(batch: *Batch, stack: Stack, cx: f32, cy: f32, u: f32, counts: 
     itemIcon(batch, stack.item, cx, cy, 7 * u);
     const corner = (slot / 2 - 1) * u;
     if (counts and stack.count > 1) number(batch, stack.count, cx + corner, cy + corner, u);
-    if (stack.item.tool()) |tool| {
-        const full = tool.durability();
+    if (stack.item.maxDurability()) |full| {
         if (stack.durability < full) wearBar(batch, cx - 7 * u, cy + 6 * u, 14 * u, u, @as(f32, @floatFromInt(stack.durability)) / @as(f32, @floatFromInt(full)));
     }
 }
@@ -178,6 +180,32 @@ fn hearts(batch: *Batch, x0: f32, y0: f32, u: f32, health: u8, max_health: u8) v
     }
 }
 
+const shield = [6]*const [7]u8{
+    "XX.X.XX",
+    "XXXXXXX",
+    ".XXXXX.",
+    ".XXXXX.",
+    ".XXXXX.",
+    ".XXXXX.",
+};
+
+/// One chestplate per 2 armor points, left to right over the hearts; an odd point is half
+/// of one. Only as many as there are points for.
+fn shields(batch: *Batch, x0: f32, y0: f32, u: f32, points: u8) void {
+    var i: u8 = 0;
+    while (2 * i < points) : (i += 1) {
+        const sx = x0 + @as(f32, @floatFromInt(i)) * 8 * u;
+        const filled: usize = if (points >= 2 * i + 2) 7 else 4;
+        for (shield, 0..) |row, ry| {
+            for (row, 0..) |ch, rx| {
+                if (ch != 'X') continue;
+                const color = if (rx < filled) (if (rx == 1 and ry == 1) rgba(250, 250, 255, 255) else rgba(190, 196, 206, 255)) else rgba(40, 40, 48, 200);
+                batch.rect(sx + @as(f32, @floatFromInt(rx)) * u, y0 + @as(f32, @floatFromInt(ry)) * u, u, u, no_texture, color);
+            }
+        }
+    }
+}
+
 const apple = [6]*const [7]u8{
     "...S...",
     ".XXSXX.",
@@ -217,6 +245,6 @@ test "everything fits in a frame's batch" {
     inv.slots[0] = .of(.iron_pickaxe, 1);
     inv.slots[0].durability = 3;
     inv.slots[1] = .of(.coal, 12);
-    build(&batch, 1600, 900, .{ .inventory = &inv, .survival = true, .health = 13, .max_health = 20, .hunger = 7, .max_hunger = 20, .hurt = 0.5 });
+    build(&batch, 1600, 900, .{ .inventory = &inv, .survival = true, .health = 13, .max_health = 20, .hunger = 7, .max_hunger = 20, .armor = 15, .hurt = 0.5 });
     try std.testing.expect(batch.len > 0 and batch.len < storage.len);
 }

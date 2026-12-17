@@ -281,6 +281,14 @@ pub const Tile = enum(u8) {
     iron_sword,
     gold_sword,
     crystal_sword,
+    iron_helmet,
+    iron_chestplate,
+    iron_leggings,
+    iron_boots,
+    gold_helmet,
+    gold_chestplate,
+    gold_leggings,
+    gold_boots,
 
     pub const count = @typeInfo(Tile).@"enum".fields.len;
     pub const crack_stages = 10;

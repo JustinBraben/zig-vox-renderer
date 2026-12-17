@@ -23,7 +23,7 @@ Click the world to capture the mouse, Esc releases it for the debug UI.
 - WASD: move, Space: jump (swim up in water, up while flying), Ctrl: down while flying, Shift: sprint
 - Left mouse: break block (hold in survival) or hit a shade, right mouse: place block, eat the food in hand (or open a crafting table, chest or furnace), Q: throw the selected item
 - Mouse wheel / 1-9: hotbar slot, middle mouse: pick the targeted block (creative)
-- E: open the inventory (E or Esc closes it). Left click picks up or puts down a stack, right click picks up half or puts down one, shift-click moves a stack between the hotbar and the backpack (or into an open chest or furnace, and back), or crafts as many as fit
+- E: open the inventory (E or Esc closes it). Left click picks up or puts down a stack, right click picks up half or puts down one, shift-click moves a stack between the hotbar and the backpack (or into an open chest or furnace, and back, or puts armor on and takes it off), or crafts as many as fit
 - G: switch between survival and creative, F: toggle flying (creative)
 
 ## Game modes
@@ -37,6 +37,10 @@ In survival the apples next to the hearts empty slowly as you play: a little sta
 ## Shades
 
 In survival, shades come out wherever it is dark: in caves, and everywhere at night. They wander until you come within about 20 blocks, then walk after you (a little slower than you walk) and hit for a heart and a half, knocking you back. Hit them back with left click: a hand takes 16 hits, an axe a few, a sword fewest (wood and gold 4 damage, stone 5, iron 6, crystal 7). Swords and other tools wear one use per hit. A shade drops up to two coal. Daylight under the open sky burns them away, light from lamps keeps them from spawning, and they vanish once you are far away. In creative they leave you alone. Shades aren't saved.
+
+## Armor
+
+Iron and gold ingots make a helmet (five, as a cap), chestplate (eight, with a gap at the top middle), leggings (seven, as an arch) and boots (four, as two columns). Put armor on in the four slots at the left of the inventory screen, by shift-clicking it, or by right-clicking with it in hand. Each armor point (shown above the hearts) takes 4% off the damage from a shade's hit, never below half a heart: a full iron set has 15 points, a gold one 11. Every hit wears each worn piece by one use; gold lasts half as long as iron. Falls and hunger go straight through armor.
 
 ## Crafting and tools
 

@@ -106,6 +106,8 @@ pub const SlotRef = union(enum) {
     palette: ItemId,
     /// a slot of the open chest, or of the furnace (`Furnace.input`, `fuel`, `output`)
     container: usize,
+    /// an armor slot, by `Armor.Piece`
+    armor: usize,
 };
 
 /// What happened in a `step`.
@@ -208,7 +210,7 @@ pub fn stepMobs(self: *Game, world: anytype, player: *Player, daylight: f32, dt:
     self.attack_timer = @max(self.attack_timer - @as(f32, @floatCast(dt)), 0);
     const ev = try self.mobs.step(self.allocator, world, player, self.mode == .survival, .{ .daylight = daylight }, dt);
     if (ev.damage == 0) return;
-    self.hurt(ev.damage);
+    self.hurt(self.inventory.absorb(ev.damage));
     player.velocity += ev.knock;
     player.on_ground = false;
 }
@@ -397,6 +399,7 @@ pub fn use(self: *Game, world: anytype, player: *const Player, target: ?raycast.
         if (hit.id == .crafting_table or Containers.Kind.of(hit.id) != null) return self.place(world, player, hit);
     }
     if (self.eat()) return false;
+    if (self.inventory.wear(self.inventory.selected)) return false;
     return self.place(world, player, target orelse return false);
 }
 
@@ -506,7 +509,9 @@ pub fn clickSlot(self: *Game, slot: SlotRef, button: Inventory.Button, shift: bo
     switch (slot) {
         .inventory => |i| {
             if (shift) {
-                if (!self.moveToContainer(i)) self.inventory.quickMove(i);
+                if (self.moveToContainer(i)) return;
+                if (self.screen == .inventory and self.inventory.wear(i)) return;
+                self.inventory.quickMove(i);
             } else {
                 Inventory.click(&self.inventory.slots[i], &self.cursor, button);
             }
@@ -521,6 +526,16 @@ pub fn clickSlot(self: *Game, slot: SlotRef, button: Inventory.Button, shift: bo
             }
         },
         .result => self.takeResult(shift),
+        .armor => |i| {
+            const s = &self.inventory.armor[i];
+            if (shift) {
+                s.count = self.inventory.addStack(s.*);
+                if (s.count == 0) s.* = .{};
+            } else if (self.cursor.count == 0 or Inventory.fitsArmor(self.cursor, i)) {
+                // one piece at most: swap with the cursor
+                std.mem.swap(Stack, s, &self.cursor);
+            }
+        },
         .container => |i| {
             const slots = self.containerSlots();
             if (i >= slots.len) return;
@@ -1061,4 +1076,62 @@ test "shades hurt and push the player; swords kill them faster and they drop coa
     }
     try testing.expect(drops > 5 and drops < 40);
     try testing.expectEqual(ItemId.crystal_sword.tool().?.durability() - 60, game.inventory.slots[0].durability);
+}
+
+test "armor goes on by shift-click, right click or the cursor, and softens hits from shades" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    var player = Player.init(.{ 0.5, 0, 0.5 });
+    game.inventory.slots[0] = .of(.iron_helmet, 1);
+    game.inventory.slots[1] = .of(.iron_chestplate, 1);
+    game.inventory.slots[Inventory.hotbar] = .of(.iron_leggings, 1);
+    game.inventory.slots[2] = .of(.coal, 5);
+
+    // right click with armor in hand puts it on
+    _ = try game.use(&world, &player, null);
+    try testing.expectEqual(ItemId.iron_helmet, game.inventory.armor[0].item);
+    try testing.expectEqual(Stack{}, game.inventory.slots[0]);
+
+    game.openScreen(.inventory);
+    game.clickSlot(.{ .inventory = Inventory.hotbar }, .left, true);
+    try testing.expectEqual(ItemId.iron_leggings, game.inventory.armor[2].item);
+    // the wrong piece doesn't go in; the right one does, from the cursor
+    game.clickSlot(.{ .inventory = 2 }, .left, false);
+    game.clickSlot(.{ .armor = 1 }, .left, false);
+    try testing.expectEqual(Stack{}, game.inventory.armor[1]);
+    game.clickSlot(.{ .inventory = 2 }, .left, false);
+    game.clickSlot(.{ .inventory = 1 }, .left, false);
+    game.clickSlot(.{ .armor = 1 }, .left, false);
+    try testing.expectEqual(ItemId.iron_chestplate, game.inventory.armor[1].item);
+    try testing.expectEqual(Stack{}, game.cursor);
+    try testing.expectEqual(13, game.inventory.armorPoints());
+
+    // 3 damage through 13 points: 3 * 12 / 25 = 1.44, so 1
+    try game.closeScreen(&player, .{ 0, 0, 1 });
+    try game.mobs.spawn(testing.allocator, .{ 1.5, 0, 0.5 });
+    try game.stepMobs(&world, &player, 0, test_dt);
+    try testing.expectEqual(max_health - 1, game.health);
+    try testing.expectEqual(ItemId.iron_chestplate.maxDurability().? - 1, game.inventory.armor[1].durability);
+
+    // shift-click takes it off again
+    game.openScreen(.inventory);
+    game.clickSlot(.{ .armor = 0 }, .left, true);
+    try testing.expectEqual(Stack{}, game.inventory.armor[0]);
+    try testing.expectEqual(11, game.inventory.armorPoints());
+}
+
+test "falls go straight through armor" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.inventory.armor[1] = .of(.iron_chestplate, 1);
+    var player = Player.init(.{ 0.5, 10, 0.5 });
+    for (0..120) |_| {
+        player.step(&world, .{}, 0, 0, test_dt);
+        _ = game.step(&world, &player, test_dt);
+    }
+    try testing.expectEqual(max_health - 7, game.health);
 }
