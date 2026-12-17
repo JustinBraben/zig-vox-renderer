@@ -1,13 +1,17 @@
 //! Dropped items: small spinning blocks (or flat icons, for items that aren't blocks)
 //! that fall, slide to a stop and are picked up when the player walks over them.
-//! Stepped at the physics rate; not saved.
+//! Stepped at the physics rate.
+//!
+//! Saved in `entities.dat` after the chests and furnaces, little endian: "VOXI",
+//! u32 version, u32 count, then per item u16 item, u8 count, u16 durability, f64 x, y, z
+//! (position), f64 x, y, z (velocity), f32 age and f32 pickup delay.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Stack = @import("item.zig").Stack;
+const Inventory = @import("Inventory.zig");
 const sprites = @import("../gfx.zig").sprites;
 const Player = @import("../Player.zig");
-const Inventory = @import("Inventory.zig");
 
 const Pos = @Vector(3, f64);
 
@@ -175,6 +179,82 @@ pub fn draw(self: *const Items, batch: *sprites.Batch, camera: Pos, alpha: f64, 
     }
 }
 
+const magic = "VOXI";
+const version = 1;
+
+pub fn encode(self: *const Items, allocator: Allocator, out: *std.ArrayList(u8)) !void {
+    try out.appendSlice(allocator, magic);
+    try appendInt(allocator, out, u32, version);
+    try appendInt(allocator, out, u32, @intCast(self.items.items.len));
+    for (self.items.items) |item| {
+        try appendInt(allocator, out, u16, @intFromEnum(item.stack.item));
+        try appendInt(allocator, out, u8, item.stack.count);
+        try appendInt(allocator, out, u16, item.stack.durability);
+        inline for (0..3) |i| try appendInt(allocator, out, u64, @bitCast(item.position[i]));
+        inline for (0..3) |i| try appendInt(allocator, out, u64, @bitCast(item.velocity[i]));
+        try appendInt(allocator, out, u32, @bitCast(item.age));
+        try appendInt(allocator, out, u32, @bitCast(item.pickup_delay));
+    }
+}
+
+/// Replaces every item with those in `data` (from `encode`). Unknown items and ones with
+/// a position that isn't a number are left out; on error, what was read so far is kept.
+pub fn decode(self: *Items, allocator: Allocator, data: []const u8) !void {
+    self.items.clearRetainingCapacity();
+    var r: Reader = .{ .data = data };
+    if (!std.mem.eql(u8, try r.bytes(magic.len), magic)) return error.BadMagic;
+    if (try r.int(u32) != version) return error.UnsupportedVersion;
+    const count = try r.int(u32);
+    for (0..count) |_| {
+        var stack: Stack = .{ .item = @enumFromInt(try r.int(u16)) };
+        stack.count = try r.int(u8);
+        stack.durability = try r.int(u16);
+        var position: Pos = undefined;
+        var velocity: Pos = undefined;
+        inline for (0..3) |i| position[i] = @bitCast(try r.int(u64));
+        inline for (0..3) |i| velocity[i] = @bitCast(try r.int(u64));
+        const age: f32 = @bitCast(try r.int(u32));
+        const delay: f32 = @bitCast(try r.int(u32));
+        stack = Inventory.sanitized(stack);
+        if (stack.count == 0) continue;
+        var finite = std.math.isFinite(age) and std.math.isFinite(delay);
+        inline for (0..3) |i| finite = finite and std.math.isFinite(position[i]) and std.math.isFinite(velocity[i]);
+        if (!finite) continue;
+        try self.items.append(allocator, .{
+            .stack = stack,
+            .position = position,
+            .prev_position = position,
+            .velocity = velocity,
+            .age = std.math.clamp(age, 0, lifetime),
+            .pickup_delay = std.math.clamp(delay, 0, max_pickup_delay),
+        });
+    }
+}
+
+/// longest pickup delay a saved item keeps
+const max_pickup_delay = 5;
+
+fn appendInt(allocator: Allocator, out: *std.ArrayList(u8), comptime T: type, value: T) !void {
+    var buf: [@sizeOf(T)]u8 = undefined;
+    std.mem.writeInt(T, &buf, value, .little);
+    try out.appendSlice(allocator, &buf);
+}
+
+const Reader = struct {
+    data: []const u8,
+    at: usize = 0,
+
+    fn bytes(r: *Reader, n: usize) ![]const u8 {
+        if (r.data.len - r.at < n) return error.EndOfData;
+        defer r.at += n;
+        return r.data[r.at..][0..n];
+    }
+
+    fn int(r: *Reader, comptime T: type) !T {
+        return std.mem.readInt(T, (try r.bytes(@sizeOf(T)))[0..@sizeOf(T)], .little);
+    }
+};
+
 fn floorInt(v: f64) i32 {
     return @intFromFloat(@floor(v));
 }
@@ -270,4 +350,25 @@ test "disappear after their lifetime" {
     items.items.items[0].age = lifetime - 0.001;
     items.step(TestWorld{}, 1.0 / 60.0);
     try testing.expectEqual(0, items.items.items.len);
+}
+
+test "survive encoding, leaving out unknown items" {
+    var items: Items = .{};
+    defer items.deinit(testing.allocator);
+    try items.spawn(testing.allocator, .of(.coal, 7), .{ 1.5, 64, -3.25 }, .{ 0.5, 2, 0 }, 0.25);
+    try items.spawn(testing.allocator, .{ .item = .iron_pickaxe, .count = 1, .durability = 33 }, .{ -100, 3, 8 }, .{ 0, 0, 0 }, 1.5);
+    try items.spawn(testing.allocator, .{ .item = @enumFromInt(4000), .count = 1 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, 0);
+    items.items.items[0].age = 12;
+
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(testing.allocator);
+    try items.encode(testing.allocator, &data);
+    var loaded: Items = .{};
+    defer loaded.deinit(testing.allocator);
+    try loaded.decode(testing.allocator, data.items);
+    try testing.expectEqual(2, loaded.items.items.len);
+    try testing.expectEqualDeep(items.items.items[0..2], loaded.items.items);
+
+    try testing.expectError(error.EndOfData, loaded.decode(testing.allocator, data.items[0 .. data.items.len - 3]));
+    try testing.expectError(error.BadMagic, loaded.decode(testing.allocator, "nope"));
 }

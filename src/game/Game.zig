@@ -167,6 +167,23 @@ fn respawn(self: *Game, player: *Player) void {
     self.mining = null;
 }
 
+/// The chests, furnaces and dropped items, as saved in `entities.dat`: the containers
+/// (Containers.zig), then the items (Items.zig).
+pub fn encodeEntities(self: *const Game, out: *std.ArrayList(u8)) !void {
+    try self.containers.encode(self.allocator, out);
+    try self.items.encode(self.allocator, out);
+}
+
+/// Replaces the containers and dropped items with those in `data` (from
+/// `encodeEntities`). Files saved before items were have no items. On error, what was
+/// read so far is kept.
+pub fn decodeEntities(self: *Game, data: []const u8) !void {
+    self.items.items.clearRetainingCapacity();
+    const used = try self.containers.decode(self.allocator, data);
+    if (used == data.len) return;
+    try self.items.decode(self.allocator, data[used..]);
+}
+
 /// Breaks the block at `target`: in survival over time while `held` (returning to 0
 /// when the target changes or the button is let go), in creative at once when
 /// `clicked`. Returns whether it broke. `world.setBlock(x, y, z, BlockId) !void`.
@@ -782,4 +799,29 @@ test "a furnace takes fuel and smeltables by shift-click, and its output can onl
     game.clickSlot(.{ .container = Furnace.output }, .right, false);
     try testing.expectEqual(Stack.of(.iron_ingot, 2), game.cursor);
     try testing.expectEqual(Stack{}, slots[Furnace.output]);
+}
+
+test "chests, furnaces and dropped items survive saving" {
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    (try game.containers.getOrCreate(testing.allocator, .{ 4, 5, 6 }, .chest)).chest[3] = .of(.coal, 9);
+    try game.items.spawn(testing.allocator, .of(.dirt, 2), .{ 1, 2, 3 }, .{ 0, 0, 0 }, 0);
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(testing.allocator);
+    try game.encodeEntities(&data);
+
+    var loaded = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer loaded.deinit();
+    try loaded.decodeEntities(data.items);
+    try testing.expectEqual(Stack.of(.coal, 9), loaded.containers.get(.{ 4, 5, 6 }).?.chest[3]);
+    try testing.expectEqual(1, loaded.items.items.items.len);
+    try testing.expectEqual(Stack.of(.dirt, 2), loaded.items.items.items[0].stack);
+
+    // a file from before dropped items were saved has only the containers
+    var old: std.ArrayList(u8) = .empty;
+    defer old.deinit(testing.allocator);
+    try game.containers.encode(testing.allocator, &old);
+    try loaded.decodeEntities(old.items);
+    try testing.expectEqual(0, loaded.items.items.items.len);
+    try testing.expect(loaded.containers.get(.{ 4, 5, 6 }) != null);
 }

@@ -14,7 +14,8 @@
 //! then per slot: in version 2, u8 block, count for the 9 hotbar slots; since version 3,
 //! u16 item, u8 count, u16 durability for every inventory slot.
 //!
-//! entities.dat holds the chests and furnaces, as game/Containers.zig encodes them.
+//! entities.dat holds the chests and furnaces, as game/Containers.zig encodes them,
+//! then the dropped items, as game/Items.zig does.
 
 const std = @import("std");
 const Io = std.Io;
@@ -220,7 +221,7 @@ pub fn readEntities(self: *Save, allocator: Allocator) ?[]u8 {
     return dir.readFileAlloc(self.io, "entities.dat", allocator, .limited(max_file_size)) catch |err| switch (err) {
         error.FileNotFound => null,
         else => {
-            log.err("reading entities.dat failed: {t}; chests and furnaces start empty", .{err});
+            log.err("reading entities.dat failed: {t}; chests, furnaces and dropped items are lost", .{err});
             return null;
         },
     };

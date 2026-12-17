@@ -652,7 +652,7 @@ fn openSavesDir(io: std.Io, gpa: std.mem.Allocator) ?std.Io.Dir {
     return dir;
 }
 
-/// Writes the edited chunks, the player, and the chests and furnaces; failures are
+/// Writes the edited chunks, the player, and the chests, furnaces and dropped items; failures are
 /// logged, not fatal.
 fn saveGame(world: *World, player: *const Player, camera: *const Camera, settings: *const Settings, game: *const Game) void {
     world.saveAll() catch |err| log.err("saving the world failed: {t}", .{err});
@@ -671,34 +671,34 @@ fn saveGame(world: *World, player: *const Player, camera: *const Camera, setting
     }) catch |err| log.err("saving the player failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
     defer entities.deinit(game.allocator);
-    game.containers.encode(game.allocator, &entities) catch |err| {
-        log.err("saving chests and furnaces failed: {t}", .{err});
+    game.encodeEntities(&entities) catch |err| {
+        log.err("saving chests, furnaces and dropped items failed: {t}", .{err});
         return;
     };
-    world.saveEntities(entities.items) catch |err| log.err("saving chests and furnaces failed: {t}", .{err});
+    world.saveEntities(entities.items) catch |err| log.err("saving chests, furnaces and dropped items failed: {t}", .{err});
 }
 
-/// The world's saved chests and furnaces, or none.
-fn restoreContainers(world: *World, game: *Game) void {
+/// The world's saved chests, furnaces and dropped items, or none.
+fn restoreEntities(world: *World, game: *Game) void {
     game.containers.clear();
+    game.items.items.clearRetainingCapacity();
     const data = world.savedEntities(game.allocator) orelse return;
     defer game.allocator.free(data);
-    game.containers.decode(game.allocator, data) catch |err| {
-        log.err("entities.dat is damaged ({t}); some chests and furnaces start empty", .{err});
+    game.decodeEntities(data) catch |err| {
+        log.err("entities.dat is damaged ({t}); some chests, furnaces or dropped items are lost", .{err});
     };
 }
 
 /// Puts the player where the world's save left it, or at the spawn point with an empty
 /// hotbar in a new world (keeping the game mode).
 fn restorePlayer(world: *World, player: *Player, camera: *Camera, settings: *Settings, game: *Game) void {
-    game.items.items.clearRetainingCapacity();
     game.mining = null;
     game.screen = null;
     game.craft = @splat(.{});
     game.cursor = .{};
     game.container = null;
     game.hurt_timer = 0;
-    restoreContainers(world, game);
+    restoreEntities(world, game);
     const saved = world.savedPlayer() orelse {
         player.* = .init(game.spawn);
         camera.position = player.eye(1);
