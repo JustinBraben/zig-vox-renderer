@@ -91,6 +91,7 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
             if (dvui.radio(@src(), game.mode == .creative, "Creative", .{})) game.setMode(.creative, player);
         }
         if (game.mode == .survival) dvui.label(@src(), "health {d} / {d}", .{ game.health, Game.max_health }, .{});
+        if (game.mode == .survival) dvui.label(@src(), "hunger {d} / {d}", .{ game.hunger, Game.max_hunger }, .{});
         const p = player.position;
         const v = player.velocity;
         dvui.label(@src(), "feet {d:.2} {d:.2} {d:.2}", .{ p[0], p[1], p[2] }, .{});

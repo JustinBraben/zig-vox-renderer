@@ -12,7 +12,7 @@
 //! player.dat, little endian: "VOXP", u32 version, f64 x, y, z, f32 yaw, pitch,
 //! time of day, u8 flying; since version 2 also u8 creative, health, selected slot,
 //! then per slot: in version 2, u8 block, count for the 9 hotbar slots; since version 3,
-//! u16 item, u8 count, u16 durability for every inventory slot.
+//! u16 item, u8 count, u16 durability for every inventory slot; since version 4, u8 hunger.
 //!
 //! entities.dat holds the chests and furnaces, as game/Containers.zig encodes them,
 //! then the dropped items, as game/Items.zig does.
@@ -34,7 +34,7 @@ pub const region_size = 16;
 const region_magic = "VOXR";
 const player_magic = "VOXP";
 const region_version = 1;
-const player_version = 3;
+const player_version = 4;
 /// Largest file read.
 const max_file_size = 64 * 1024 * 1024;
 
@@ -56,6 +56,8 @@ pub const Player = struct {
     creative: bool = true,
     health: u8 = 20,
     inventory: Inventory = .{},
+    /// saves from before hunger start full
+    hunger: u8 = 20,
 };
 
 io: Io,
@@ -138,7 +140,7 @@ pub fn flush(self: *Save) !void {
     }
 }
 
-const player_size = player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 5 * Inventory.size;
+const player_size = player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 5 * Inventory.size + 1;
 
 pub fn writePlayer(self: *Save, player: Player) !void {
     const dir = self.dir orelse return;
@@ -159,6 +161,7 @@ pub fn writePlayer(self: *Save, player: Player) !void {
         w.int(u8, slot.count);
         w.int(u16, slot.durability);
     }
+    w.int(u8, player.hunger);
     std.debug.assert(w.at == data.len);
     try writeAtomically(self.io, dir, "player.dat", &data);
 }
@@ -204,6 +207,7 @@ fn readPlayerData(r: *Reader) !Player {
             slot.durability = try r.int(u16);
         }
     }
+    if (v >= 4) player.hunger = try r.int(u8);
     player.inventory.sanitize();
     return player;
 }
@@ -407,7 +411,7 @@ test "saved chunks and the player come back after reopening" {
     defer tmp.cleanup();
     const blocks = try testBlocks();
     defer testing.allocator.destroy(blocks);
-    var player: Player = .{ .position = .{ 1.5, 70, -3.25 }, .yaw = 90, .pitch = -10, .flying = true, .time_of_day = 18.5, .creative = false, .health = 7 };
+    var player: Player = .{ .position = .{ 1.5, 70, -3.25 }, .yaw = 90, .pitch = -10, .flying = true, .time_of_day = 18.5, .creative = false, .health = 7, .hunger = 11 };
     _ = player.inventory.add(.cobblestone, 70);
     player.inventory.slots[20] = .of(.iron_pickaxe, 1);
     player.inventory.slots[20].durability = 17;

@@ -60,6 +60,8 @@ pub const ItemId = enum(u16) {
     crystal_pickaxe,
     crystal_axe,
     crystal_shovel,
+    apple,
+    golden_apple,
     _,
 
     comptime {
@@ -120,6 +122,15 @@ pub const ItemId = enum(u16) {
         return if (self.tool() != null) 1 else Stack.max;
     }
 
+    /// What eating one does, for food.
+    pub fn food(self: ItemId) ?Food {
+        return switch (self) {
+            .apple => .{ .hunger = 4 },
+            .golden_apple => .{ .hunger = 10, .health = 8 },
+            else => null,
+        };
+    }
+
     pub fn tool(self: ItemId) ?Tool {
         const i = itemIndex(self) orelse return null;
         return item_info[i].tool;
@@ -136,6 +147,13 @@ pub const ItemId = enum(u16) {
         if (v < first_item or v - first_item >= item_info.len) return null;
         return v - first_item;
     }
+};
+
+pub const Food = struct {
+    /// hunger points it fills
+    hunger: u8,
+    /// health it gives back at once
+    health: u8 = 0,
 };
 
 /// What a tool is made of, which decides how fast it works, what it can harvest and
@@ -274,6 +292,8 @@ test "blocks and items" {
     try testing.expectEqual(null, ItemId.dirt.icon());
     try testing.expect(!@as(ItemId, @enumFromInt(5000)).isNamed());
     try testing.expectEqual(null, @as(ItemId, @enumFromInt(5000)).tool());
+    try testing.expectEqual(4, ItemId.apple.food().?.hunger);
+    try testing.expectEqual(null, ItemId.coal.food());
 }
 
 test "tools" {

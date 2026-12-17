@@ -21,14 +21,18 @@ zig build run
 Click the world to capture the mouse, Esc releases it for the debug UI.
 
 - WASD: move, Space: jump (swim up in water, up while flying), Ctrl: down while flying, Shift: sprint
-- Left mouse: break block (hold in survival), right mouse: place block (or open a crafting table, chest or furnace), Q: throw the selected item
+- Left mouse: break block (hold in survival), right mouse: place block, eat the food in hand (or open a crafting table, chest or furnace), Q: throw the selected item
 - Mouse wheel / 1-9: hotbar slot, middle mouse: pick the targeted block (creative)
 - E: open the inventory (E or Esc closes it). Left click picks up or puts down a stack, right click picks up half or puts down one, shift-click moves a stack between the hotbar and the backpack (or into an open chest or furnace, and back), or crafts as many as fit
 - G: switch between survival and creative, F: toggle flying (creative)
 
 ## Game modes
 
-New worlds start in **survival**: blocks take time to break and drop an item to pick up, placing uses blocks from the hotbar, falls of more than 3 blocks hurt, and health comes back slowly. Dying returns you to the spawn point with your hotbar. **Creative** breaks blocks at once, never runs out of them, and lets you fly; the Player section of the debug UI can put any block in the selected slot. Worlds saved before game modes existed load in creative.
+New worlds start in **survival**: blocks take time to break and drop an item to pick up, placing uses blocks from the hotbar, falls of more than 3 blocks hurt, and health comes back slowly while you're well fed. Dying returns you to the spawn point with your hotbar. **Creative** breaks blocks at once, never runs out of them, and lets you fly; the Player section of the debug UI can put any block in the selected slot. Worlds saved before game modes existed load in creative.
+
+## Hunger and food
+
+In survival the apples next to the hearts empty slowly as you play: a little standing still, more walking, much more sprinting, breaking blocks and healing. Health only comes back with at least 8 apples, at 3 or fewer you can't sprint, and an empty bar hurts down to half a heart. Right-click with food in hand to eat it. Leaves sometimes drop an apple (4 hunger) when broken; eight gold ingots around an apple make a golden apple, which fills 10 hunger and heals 4 hearts at once.
 
 ## Crafting and tools
 

@@ -355,7 +355,28 @@ const gem_mask: Mask = .{
     "................",
 };
 
+/// the stem in stick color, the leaf in green ('L')
+const apple_mask: Mask = .{
+    "................",
+    "........S.LL....",
+    "........SLLL....",
+    ".......S.LL.....",
+    "....HHHSHHH.....",
+    "...HHHHHHHHHH...",
+    "..HHHHHHHHHHHH..",
+    "..HHHHHHHHHHHH..",
+    "..HHHHHHHHHHHH..",
+    "..HHHHHHHHHHHH..",
+    "..HHHHHHHHHHHH..",
+    "...HHHHHHHHHH...",
+    "...HHHHHHHHHH...",
+    "....HHHH.HHH....",
+    "................",
+    "................",
+};
+
 const stick_color = rgb(0x8a, 0x64, 0x38);
+const leaf_color = rgb(0x4c, 0x9a, 0x2a);
 
 /// Mask and head color of a tool's icon from its name, "<material>_<kind>"; null when
 /// the name isn't a tool's. Called at compile time.
@@ -394,6 +415,8 @@ fn itemTexel(tile: Tile, x: i32, y: i32, seed: u32) Rgba {
         .iron_ingot => .{ &ingot_mask, rgb(0xd8, 0xd8, 0xdc) },
         .gold_ingot => .{ &ingot_mask, rgb(0xf4, 0xcc, 0x40) },
         .crystal => .{ &gem_mask, BlockId.crystal_ore.color() },
+        .apple => .{ &apple_mask, rgb(0xd0, 0x28, 0x28) },
+        .golden_apple => .{ &apple_mask, rgb(0xf4, 0xcc, 0x40) },
         // block tiles never get here; magenta if one does
         inline else => |t| comptime toolIcon(@tagName(t)) orelse .{ &lump_mask, rgb(0xff, 0x00, 0xff) },
     };
@@ -405,7 +428,11 @@ fn itemTexel(tile: Tile, x: i32, y: i32, seed: u32) Rgba {
     }.f;
     const c = at(mask, x, y);
     if (c == '.') return .{ 0, 0, 0, 0 };
-    const base = if (c == 'S') stick_color else material;
+    const base = switch (c) {
+        'S' => stick_color,
+        'L' => leaf_color,
+        else => material,
+    };
     var f: f32 = 0.92 + 0.12 * hash(seed, x, y);
     const rim = at(mask, x + 1, y) == '.' or at(mask, x, y + 1) == '.' or at(mask, x + 1, y + 1) == '.';
     const lit = at(mask, x - 1, y) == '.' or at(mask, x, y - 1) == '.';

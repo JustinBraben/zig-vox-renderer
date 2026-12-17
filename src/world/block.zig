@@ -274,6 +274,8 @@ pub const Tile = enum(u8) {
     crystal_pickaxe,
     crystal_axe,
     crystal_shovel,
+    apple,
+    golden_apple,
 
     pub const count = @typeInfo(Tile).@"enum".fields.len;
     pub const crack_stages = 10;

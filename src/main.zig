@@ -377,7 +377,8 @@ pub fn main(init: std.process.Init) !void {
         phases.lap(.wait, now_ns);
 
         // player physics at a fixed rate; the camera interpolates between the last two steps
-        const input: Player.Input = if (captured) playerInput(&settings) else .{ .fly_speed = settings.move_speed };
+        var input: Player.Input = if (captured) playerInput(&settings) else .{ .fly_speed = settings.move_speed };
+        input.sprint = input.sprint and game.canSprint();
         physics_time += @min(dt_ms / 1000, 0.25);
         if (settings.day_cycle) {
             const hours = @min(dt_ms, 250) / 1000 / (settings.day_minutes * 60) * 24;
@@ -398,8 +399,8 @@ pub fn main(init: std.process.Init) !void {
             _ = c.SDL_PutAudioStreamData(stream, wave_sound, @intCast(wave_soundlen));
             _ = c.SDL_ResumeAudioDevice(c.SDL_GetAudioStreamDevice(stream));
         }
+        if (place_block and !changed) changed = try game.use(&world, &player, target);
         if (target) |hit| {
-            if (place_block and !changed) changed = try game.place(&world, &player, hit);
             if (pick_block) game.pick(hit);
         }
         if (throw_block) try game.throwHeld(&player, camera.forward());
@@ -464,6 +465,8 @@ pub fn main(init: std.process.Init) !void {
             .survival = game.mode == .survival,
             .health = game.health,
             .max_health = Game.max_health,
+            .hunger = game.hunger,
+            .max_hunger = Game.max_hunger,
             .hurt = game.hurt_timer / Game.hurt_seconds,
         });
         if (bench == null) if (game.screen) |screen| {
@@ -667,6 +670,7 @@ fn saveGame(world: *World, player: *const Player, camera: *const Camera, setting
         .time_of_day = settings.time_of_day,
         .creative = game.mode == .creative,
         .health = game.health,
+        .hunger = game.hunger,
         .inventory = inventory,
     }) catch |err| log.err("saving the player failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
@@ -703,6 +707,8 @@ fn restorePlayer(world: *World, player: *Player, camera: *Camera, settings: *Set
         player.* = .init(game.spawn);
         camera.position = player.eye(1);
         game.health = Game.max_health;
+        game.hunger = Game.max_hunger;
+        game.exhaustion = 0;
         game.inventory = .{};
         game.setMode(game.mode, player);
         return;
@@ -713,6 +719,8 @@ fn restorePlayer(world: *World, player: *Player, camera: *Camera, settings: *Set
     camera.position = player.eye(1);
     settings.time_of_day = saved.time_of_day;
     game.health = if (saved.health == 0) Game.max_health else @min(saved.health, Game.max_health);
+    game.hunger = @min(saved.hunger, Game.max_hunger);
+    game.exhaustion = 0;
     game.inventory = saved.inventory;
     game.setMode(if (saved.creative) .creative else .survival, player);
     if (game.mode == .creative) player.setFlying(saved.flying);

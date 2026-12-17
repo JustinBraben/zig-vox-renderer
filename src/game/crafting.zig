@@ -33,6 +33,7 @@ const shaped = [_]Shaped{
     .{ .rows = &.{ "C", "S" }, .key = &.{ .{ 'C', .coal }, .{ 'S', .stick } }, .result = .lamp, .count = 4 },
     ring(.cobblestone, .furnace),
     ring(.planks, .chest),
+    .{ .rows = &.{ "GGG", "GAG", "GGG" }, .key = &.{ .{ 'G', .gold_ingot }, .{ 'A', .apple } }, .result = .golden_apple },
 } ++ tools(.planks, .wooden_pickaxe, .wooden_axe, .wooden_shovel) ++
     tools(.cobblestone, .stone_pickaxe, .stone_axe, .stone_shovel) ++
     tools(.iron_ingot, .iron_pickaxe, .iron_axe, .iron_shovel) ++
@@ -168,6 +169,7 @@ fn testGrid(comptime width: usize, rows: []const []const u8) [width * width]Stac
                 'D' => .dirt,
                 'G' => .gold_ingot,
                 'X' => .crystal,
+                'A' => .apple,
                 else => unreachable,
             };
             out[y * width + x] = .of(id, 3);
@@ -204,6 +206,11 @@ test "gold and crystal make tools" {
     try testing.expectEqual(ItemId.gold_pickaxe, match(&gold, 3).?.item);
     const shovel = testGrid(3, &.{ " X ", " S ", " S " });
     try testing.expectEqual(ItemId.crystal_shovel, match(&shovel, 3).?.item);
+}
+
+test "eight gold ingots around an apple make a golden apple" {
+    const g = testGrid(3, &.{ "GGG", "GAG", "GGG" });
+    try testing.expectEqual(Stack.of(.golden_apple, 1), match(&g, 3).?);
 }
 
 test "a 2×2 grid can't hold a 3-wide recipe" {
