@@ -42,6 +42,8 @@ const mesh_arena_vertices = 64 * 1024 * 1024;
 const physics_dt = 1.0 / 60.0;
 /// how far away blocks can be broken or placed
 const reach = 5;
+/// how far away shades can be hit
+const attack_reach = 3.5;
 
 const Frame = struct {
     cmd: vk.CommandBuffer,
@@ -387,12 +389,24 @@ pub fn main(init: std.process.Init) !void {
         while (physics_time >= physics_dt) : (physics_time -= physics_dt) {
             player.step(&world, input, camera.yaw, camera.pitch, physics_dt);
             _ = game.step(&world, &player, physics_dt);
+            try game.stepMobs(&world, &player, settings.daylight(), physics_dt);
         }
         camera.position = player.eye(physics_time / physics_dt);
         if (!captured) break_held = false;
 
         // block interaction
         target = raycast.cast(&world, camera.position, camera.forward(), reach);
+        // a shade in front of the block is hit instead, and keeps the block from being dug
+        if (game.mobs.raycast(camera.position, camera.forward(), reach)) |mob| {
+            if (target == null or mob.distance < target.?.distance) {
+                target = null;
+                if (break_click and mob.distance <= attack_reach) {
+                    try game.attack(mob.index, camera.forward());
+                    _ = c.SDL_PutAudioStreamData(stream, wave_sound, @intCast(wave_soundlen));
+                    _ = c.SDL_ResumeAudioDevice(c.SDL_GetAudioStreamDevice(stream));
+                }
+            }
+        }
         var changed = false;
         if (try game.dig(&world, target, break_held, break_click, @min(dt_ms, 250) / 1000)) {
             changed = true;
@@ -415,7 +429,12 @@ pub fn main(init: std.process.Init) !void {
             const density = c.SDL_GetWindowPixelDensity(window);
             mouse = .{ @as(f32, @floatFromInt(@divTrunc(w, 2))) * density, @as(f32, @floatFromInt(@divTrunc(h, 2))) * density };
         }
-        if (changed) target = raycast.cast(&world, camera.position, camera.forward(), reach);
+        if (changed) {
+            target = raycast.cast(&world, camera.position, camera.forward(), reach);
+            if (game.mobs.raycast(camera.position, camera.forward(), reach)) |mob| {
+                if (target != null and mob.distance < target.?.distance) target = null;
+            }
+        }
         break_click = false;
         place_block = false;
         pick_block = false;
@@ -447,9 +466,11 @@ pub fn main(init: std.process.Init) !void {
         const underwater = world.isWater(eye_block[0], eye_block[1], eye_block[2]);
         voxel.setScene(frame_index, sceneUniforms(&settings, view_proj, underwater));
 
-        // overlays: dropped items, the crack on the block being broken, the HUD
+        // overlays: dropped items and shades, the crack on the block being broken, the HUD
         var batch = overlay.batch(frame_index);
-        game.items.draw(&batch, camera.position, physics_time / physics_dt, ItemLight{ .world = &world, .daylight = settings.daylight() });
+        const item_light: ItemLight = .{ .world = &world, .daylight = settings.daylight() };
+        game.items.draw(&batch, camera.position, physics_time / physics_dt, item_light);
+        game.mobs.draw(&batch, camera.position, physics_time / physics_dt, item_light);
         const items_range = batch.since(0);
         const crack_first = batch.len;
         if (game.crack()) |crack| {
@@ -697,6 +718,7 @@ fn restoreEntities(world: *World, game: *Game) void {
 /// hotbar in a new world (keeping the game mode).
 fn restorePlayer(world: *World, player: *Player, camera: *Camera, settings: *Settings, game: *Game) void {
     game.mining = null;
+    game.mobs.clear();
     game.screen = null;
     game.craft = @splat(.{});
     game.cursor = .{};

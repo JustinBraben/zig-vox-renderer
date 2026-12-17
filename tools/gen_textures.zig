@@ -300,6 +300,24 @@ const shovel_mask: Mask = .{
     "................",
     "................",
 };
+const sword_mask: Mask = .{
+    "................",
+    ".............HH.",
+    "............HHH.",
+    "...........HHH..",
+    "..........HHH...",
+    ".........HHH....",
+    "........HHH.....",
+    "...S...HHH......",
+    "...SS.HHH.......",
+    "....SHHH........",
+    ".....SH.........",
+    "....SSSS........",
+    "...SS..SS.......",
+    "..SS............",
+    ".SS.............",
+    "................",
+};
 const ingot_mask: Mask = .{
     "................",
     "................",
@@ -381,6 +399,7 @@ const leaf_color = rgb(0x4c, 0x9a, 0x2a);
 /// Mask and head color of a tool's icon from its name, "<material>_<kind>"; null when
 /// the name isn't a tool's. Called at compile time.
 fn toolIcon(name: []const u8) ?struct { *const Mask, u32 } {
+    @setEvalBranchQuota(10_000);
     const sep = std.mem.indexOfScalar(u8, name, '_') orelse return null;
     const mask: *const Mask = if (std.mem.eql(u8, name[sep + 1 ..], "pickaxe"))
         &pickaxe_mask
@@ -388,6 +407,8 @@ fn toolIcon(name: []const u8) ?struct { *const Mask, u32 } {
         &axe_mask
     else if (std.mem.eql(u8, name[sep + 1 ..], "shovel"))
         &shovel_mask
+    else if (std.mem.eql(u8, name[sep + 1 ..], "sword"))
+        &sword_mask
     else
         return null;
     const material = name[0..sep];

@@ -62,6 +62,11 @@ pub const ItemId = enum(u16) {
     crystal_shovel,
     apple,
     golden_apple,
+    wooden_sword,
+    stone_sword,
+    iron_sword,
+    gold_sword,
+    crystal_sword,
     _,
 
     comptime {
@@ -215,7 +220,25 @@ pub const Tool = struct {
     pub fn durability(self: Tool) u16 {
         return self.material.durability();
     }
+
+    /// Damage of a hit with it: most with a sword, a little less with an axe.
+    pub fn attack(self: Tool) u8 {
+        const sword: u8 = switch (self.material) {
+            .wooden, .gold => 4,
+            .stone => 5,
+            .iron => 6,
+            .crystal => 7,
+        };
+        return switch (self.kind) {
+            .sword => sword,
+            .axe => sword - 1,
+            .pickaxe, .shovel => 2,
+        };
+    }
 };
+
+/// Damage of a hit with an empty hand or something that isn't a tool.
+pub const hand_attack = 1;
 
 const ItemInfo = struct {
     icon: Tile,
@@ -307,6 +330,9 @@ test "tools" {
     try testing.expect(gold.durability() < ItemId.wooden_pickaxe.tool().?.durability());
     try testing.expectEqual(3, crystal.tier());
     try testing.expect(crystal.durability() > ItemId.iron_pickaxe.tool().?.durability());
+    try testing.expectEqual(Tool{ .kind = .sword, .material = .iron }, ItemId.iron_sword.tool().?);
+    try testing.expect(ItemId.iron_sword.tool().?.attack() > ItemId.iron_axe.tool().?.attack());
+    try testing.expect(ItemId.wooden_sword.tool().?.attack() > hand_attack);
     try testing.expectEqual(null, ItemId.iron_ingot.tool());
     try testing.expectEqual(1, ItemId.iron_axe.maxStack());
     try testing.expectEqual(64, ItemId.stick.maxStack());

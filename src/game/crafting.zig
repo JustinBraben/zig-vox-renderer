@@ -34,11 +34,11 @@ const shaped = [_]Shaped{
     ring(.cobblestone, .furnace),
     ring(.planks, .chest),
     .{ .rows = &.{ "GGG", "GAG", "GGG" }, .key = &.{ .{ 'G', .gold_ingot }, .{ 'A', .apple } }, .result = .golden_apple },
-} ++ tools(.planks, .wooden_pickaxe, .wooden_axe, .wooden_shovel) ++
-    tools(.cobblestone, .stone_pickaxe, .stone_axe, .stone_shovel) ++
-    tools(.iron_ingot, .iron_pickaxe, .iron_axe, .iron_shovel) ++
-    tools(.gold_ingot, .gold_pickaxe, .gold_axe, .gold_shovel) ++
-    tools(.crystal, .crystal_pickaxe, .crystal_axe, .crystal_shovel);
+} ++ tools(.planks, .wooden_pickaxe, .wooden_axe, .wooden_shovel, .wooden_sword) ++
+    tools(.cobblestone, .stone_pickaxe, .stone_axe, .stone_shovel, .stone_sword) ++
+    tools(.iron_ingot, .iron_pickaxe, .iron_axe, .iron_shovel, .iron_sword) ++
+    tools(.gold_ingot, .gold_pickaxe, .gold_axe, .gold_shovel, .gold_sword) ++
+    tools(.crystal, .crystal_pickaxe, .crystal_axe, .crystal_shovel, .crystal_sword);
 
 const shapeless = [_]Shapeless{
     .{ .inputs = &.{.log}, .result = .planks, .count = 4 },
@@ -49,12 +49,13 @@ fn ring(material: ItemId, result: ItemId) Shaped {
     return .{ .rows = &.{ "MMM", "M M", "MMM" }, .key = &.{.{ 'M', material }}, .result = result };
 }
 
-fn tools(material: ItemId, pickaxe: ItemId, axe: ItemId, shovel: ItemId) [3]Shaped {
+fn tools(material: ItemId, pickaxe: ItemId, axe: ItemId, shovel: ItemId, sword: ItemId) [4]Shaped {
     const key: []const Key = &.{ .{ 'M', material }, .{ 'S', .stick } };
     return .{
         .{ .rows = &.{ "MMM", " S ", " S " }, .key = key, .result = pickaxe },
         .{ .rows = &.{ "MM", "MS", " S" }, .key = key, .result = axe },
         .{ .rows = &.{ "M", "S", "S" }, .key = key, .result = shovel },
+        .{ .rows = &.{ "M", "M", "S" }, .key = key, .result = sword },
     };
 }
 
@@ -206,6 +207,8 @@ test "gold and crystal make tools" {
     try testing.expectEqual(ItemId.gold_pickaxe, match(&gold, 3).?.item);
     const shovel = testGrid(3, &.{ " X ", " S ", " S " });
     try testing.expectEqual(ItemId.crystal_shovel, match(&shovel, 3).?.item);
+    const sword = testGrid(3, &.{ "  I", "  I", "  S" });
+    try testing.expectEqual(ItemId.iron_sword, match(&sword, 3).?.item);
 }
 
 test "eight gold ingots around an apple make a golden apple" {

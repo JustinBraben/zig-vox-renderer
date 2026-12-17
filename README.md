@@ -21,7 +21,7 @@ zig build run
 Click the world to capture the mouse, Esc releases it for the debug UI.
 
 - WASD: move, Space: jump (swim up in water, up while flying), Ctrl: down while flying, Shift: sprint
-- Left mouse: break block (hold in survival), right mouse: place block, eat the food in hand (or open a crafting table, chest or furnace), Q: throw the selected item
+- Left mouse: break block (hold in survival) or hit a shade, right mouse: place block, eat the food in hand (or open a crafting table, chest or furnace), Q: throw the selected item
 - Mouse wheel / 1-9: hotbar slot, middle mouse: pick the targeted block (creative)
 - E: open the inventory (E or Esc closes it). Left click picks up or puts down a stack, right click picks up half or puts down one, shift-click moves a stack between the hotbar and the backpack (or into an open chest or furnace, and back), or crafts as many as fit
 - G: switch between survival and creative, F: toggle flying (creative)
@@ -34,12 +34,16 @@ New worlds start in **survival**: blocks take time to break and drop an item to 
 
 In survival the apples next to the hearts empty slowly as you play: a little standing still, more walking, much more sprinting, breaking blocks and healing. Health only comes back with at least 8 apples, at 3 or fewer you can't sprint, and an empty bar hurts down to half a heart. Right-click with food in hand to eat it. Leaves sometimes drop an apple (4 hunger) when broken; eight gold ingots around an apple make a golden apple, which fills 10 hunger and heals 4 hearts at once.
 
+## Shades
+
+In survival, shades come out wherever it is dark: in caves, and everywhere at night. They wander until you come within about 20 blocks, then walk after you (a little slower than you walk) and hit for a heart and a half, knocking you back. Hit them back with left click: a hand takes 16 hits, an axe a few, a sword fewest (wood and gold 4 damage, stone 5, iron 6, crystal 7). Swords and other tools wear one use per hit. A shade drops up to two coal. Daylight under the open sky burns them away, light from lamps keeps them from spawning, and they vanish once you are far away. In creative they leave you alone. Shades aren't saved.
+
 ## Crafting and tools
 
 The inventory holds 36 slots: the hotbar and a 27-slot backpack, opened with E. The inventory screen has a 2×2 crafting grid; a crafting table (four planks) gives a 3×3 one when right-clicked. In creative the inventory screen shows every item instead, and clicking one takes a stack.
 
 - log → 4 planks; two planks stacked → 4 sticks; 2×2 planks → crafting table
-- pickaxe (three of the material over two sticks), axe and shovel in wood (planks), stone (cobblestone), iron (ingots), gold (ingots) and crystal
+- pickaxe (three of the material over two sticks), axe, shovel and sword (two of the material over a stick) in wood (planks), stone (cobblestone), iron (ingots), gold (ingots) and crystal
 - coal over a stick → 4 lamps
 - eight cobblestone around an empty middle → furnace; eight planks the same way → chest
 
