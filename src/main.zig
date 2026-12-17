@@ -17,6 +17,7 @@ const sprites = @import("gfx.zig").sprites;
 const Texture = @import("gfx.zig").Texture;
 const GpuTimer = @import("gfx.zig").GpuTimer;
 const Assets = @import("Assets.zig");
+const Sounds = @import("Sounds.zig");
 const World = @import("world.zig").World;
 const Lod = @import("world.zig").Lod;
 const Tile = @import("world.zig").block.Tile;
@@ -106,6 +107,8 @@ pub fn main(init: std.process.Init) !void {
     };
     defer c.SDL_DestroyAudioStream(stream);
     _ = c.SDL_SetAudioStreamGain(stream, settings.master_volume);
+    var sounds = Sounds.init(gpa, settings.master_volume);
+    defer sounds.deinit();
 
     var bench: ?Bench = null;
     for (try init.minimal.args.toSlice(init.arena.allocator())) |arg| {
@@ -386,11 +389,18 @@ pub fn main(init: std.process.Init) !void {
             const hours = @min(dt_ms, 250) / 1000 / (settings.day_minutes * 60) * 24;
             settings.time_of_day = @mod(settings.time_of_day + hours, 24);
         }
+        const health_before = game.health;
+        var picked = false;
+        var died = false;
         while (physics_time >= physics_dt) : (physics_time -= physics_dt) {
             player.step(&world, input, camera.yaw, camera.pitch, physics_dt);
-            _ = game.step(&world, &player, physics_dt);
+            const events = game.step(&world, &player, physics_dt);
+            picked = picked or events.picked > 0;
+            died = died or events.died;
             try game.stepMobs(&world, &player, settings.daylight(), physics_dt);
         }
+        if (picked) sounds.play(.pickup);
+        if (died or game.health < health_before) sounds.play(.hurt);
         camera.position = player.eye(physics_time / physics_dt);
         if (!captured) break_held = false;
 
@@ -400,10 +410,9 @@ pub fn main(init: std.process.Init) !void {
         if (game.mobs.raycast(camera.position, camera.forward(), reach)) |mob| {
             if (target == null or mob.distance < target.?.distance) {
                 target = null;
-                if (break_click and mob.distance <= attack_reach) {
+                if (break_click and mob.distance <= attack_reach and game.attack_timer == 0) {
                     try game.attack(mob.index, camera.forward());
-                    _ = c.SDL_PutAudioStreamData(stream, wave_sound, @intCast(wave_soundlen));
-                    _ = c.SDL_ResumeAudioDevice(c.SDL_GetAudioStreamDevice(stream));
+                    sounds.play(.hit);
                 }
             }
         }
@@ -413,7 +422,12 @@ pub fn main(init: std.process.Init) !void {
             _ = c.SDL_PutAudioStreamData(stream, wave_sound, @intCast(wave_soundlen));
             _ = c.SDL_ResumeAudioDevice(c.SDL_GetAudioStreamDevice(stream));
         }
-        if (place_block and !changed) changed = try game.use(&world, &player, target);
+        if (place_block and !changed) {
+            const fed = .{ game.hunger, game.health };
+            changed = try game.use(&world, &player, target);
+            if (changed) sounds.play(.place);
+            if (game.hunger > fed[0] or game.health > fed[1]) sounds.play(.eat);
+        }
         if (target) |hit| {
             if (pick_block) game.pick(hit);
         }
@@ -645,7 +659,10 @@ pub fn main(init: std.process.Init) !void {
             saveGame(&world, &player, &camera, &settings, &game);
             last_save_ns = now_ns;
         }
-        if (actions.volume_changed) _ = c.SDL_SetAudioStreamGain(stream, settings.master_volume);
+        if (actions.volume_changed) {
+            _ = c.SDL_SetAudioStreamGain(stream, settings.master_volume);
+            sounds.setGain(settings.master_volume);
+        }
         if (bench) |*b| if (b.frame(&world.stats, &lod.stats, arena.used, dt_ms, now_ns)) break :main_loop;
         phases.lap(.present, backend.nanoTime());
         perf_history.push(.{ .frame_ms = dt_ms, .cpu = phases.take(), .gpu = gpu_times });
