@@ -5,6 +5,7 @@
 test {
     _ = @import("math.zig");
     _ = @import("Player.zig");
+    _ = @import("synth.zig");
     _ = @import("world.zig");
     _ = @import("game.zig");
     _ = @import("gfx.zig").sprites;

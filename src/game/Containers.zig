@@ -187,9 +187,9 @@ pub fn encode(self: *const Containers, allocator: Allocator, out: *std.ArrayList
     }
 }
 
-/// Replaces every container with those in `data` (from `encode`). On error, what was
-/// read so far is kept.
-pub fn decode(self: *Containers, allocator: Allocator, data: []const u8) !void {
+/// Replaces every container with those in `data` (from `encode`), returning how many
+/// bytes of `data` they took. On error, what was read so far is kept.
+pub fn decode(self: *Containers, allocator: Allocator, data: []const u8) !usize {
     self.clear();
     var r: Reader = .{ .data = data };
     if (!std.mem.eql(u8, try r.bytes(magic.len), magic)) return error.BadMagic;
@@ -217,6 +217,7 @@ pub fn decode(self: *Containers, allocator: Allocator, data: []const u8) !void {
         }
         try self.map.put(allocator, pos, e);
     }
+    return r.at;
 }
 
 fn appendInt(allocator: Allocator, out: *std.ArrayList(u8), comptime T: type, value: T) !void {
@@ -318,7 +319,7 @@ test "containers are created, replaced, removed, and survive encoding" {
 
     var loaded: Containers = .{};
     defer loaded.deinit(testing.allocator);
-    try loaded.decode(testing.allocator, data.items);
+    try testing.expectEqual(data.items.len, try loaded.decode(testing.allocator, data.items));
     try testing.expectEqual(2, loaded.map.count());
     try testing.expectEqualDeep(c.get(.{ 1, -2, 3 }).?.*, loaded.get(.{ 1, -2, 3 }).?.*);
     const f = loaded.get(.{ -100, 64, 7 }).?.furnace;
@@ -345,7 +346,7 @@ test "unknown items in a saved container are dropped" {
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
     try c.encode(testing.allocator, &data);
-    try c.decode(testing.allocator, data.items);
+    _ = try c.decode(testing.allocator, data.items);
     try testing.expectEqual(Stack{}, c.get(.{ 0, 0, 0 }).?.chest[0]);
     try testing.expectEqual(Stack.of(.dirt, 64), c.get(.{ 0, 0, 0 }).?.chest[1]);
 }

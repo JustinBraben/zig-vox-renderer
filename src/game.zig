@@ -1,9 +1,10 @@
 //! Gameplay rules on top of the world: creative/survival, digging and placing,
-//! the inventory, items and crafting, and dropped items.
+//! the inventory, items and crafting, dropped items and the shades.
 
 pub const Game = @import("game/Game.zig");
 pub const Inventory = @import("game/Inventory.zig");
 pub const Items = @import("game/Items.zig");
+pub const Mobs = @import("game/Mobs.zig");
 pub const item = @import("game/item.zig");
 pub const ItemId = item.ItemId;
 pub const Stack = item.Stack;

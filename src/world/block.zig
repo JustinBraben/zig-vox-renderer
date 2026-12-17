@@ -268,6 +268,27 @@ pub const Tile = enum(u8) {
     wooden_shovel,
     stone_shovel,
     iron_shovel,
+    gold_pickaxe,
+    gold_axe,
+    gold_shovel,
+    crystal_pickaxe,
+    crystal_axe,
+    crystal_shovel,
+    apple,
+    golden_apple,
+    wooden_sword,
+    stone_sword,
+    iron_sword,
+    gold_sword,
+    crystal_sword,
+    iron_helmet,
+    iron_chestplate,
+    iron_leggings,
+    iron_boots,
+    gold_helmet,
+    gold_chestplate,
+    gold_leggings,
+    gold_boots,
 
     pub const count = @typeInfo(Tile).@"enum".fields.len;
     pub const crack_stages = 10;
@@ -279,7 +300,8 @@ pub const Tile = enum(u8) {
 };
 
 /// What a tool is for (game/item.zig has the tools themselves).
-pub const ToolKind = enum { pickaxe, axe, shovel };
+/// Swords break nothing faster; they are for fighting.
+pub const ToolKind = enum { pickaxe, axe, shovel, sword };
 
 fn all(tile: Tile) [6]Tile {
     return @splat(tile);

@@ -21,27 +21,39 @@ zig build run
 Click the world to capture the mouse, Esc releases it for the debug UI.
 
 - WASD: move, Space: jump (swim up in water, up while flying), Ctrl: down while flying, Shift: sprint
-- Left mouse: break block (hold in survival), right mouse: place block (or open a crafting table, chest or furnace), Q: throw the selected item
+- Left mouse: break block (hold in survival) or hit a shade, right mouse: place block, eat the food in hand (or open a crafting table, chest or furnace), Q: throw the selected item
 - Mouse wheel / 1-9: hotbar slot, middle mouse: pick the targeted block (creative)
-- E: open the inventory (E or Esc closes it). Left click picks up or puts down a stack, right click picks up half or puts down one, shift-click moves a stack between the hotbar and the backpack (or into an open chest or furnace, and back), or crafts as many as fit
+- E: open the inventory (E or Esc closes it). Left click picks up or puts down a stack, right click picks up half or puts down one, shift-click moves a stack between the hotbar and the backpack (or into an open chest or furnace, and back, or puts armor on and takes it off), or crafts as many as fit
 - G: switch between survival and creative, F: toggle flying (creative)
 
 ## Game modes
 
-New worlds start in **survival**: blocks take time to break and drop an item to pick up, placing uses blocks from the hotbar, falls of more than 3 blocks hurt, and health comes back slowly. Dying returns you to the spawn point with your hotbar. **Creative** breaks blocks at once, never runs out of them, and lets you fly; the Player section of the debug UI can put any block in the selected slot. Worlds saved before game modes existed load in creative. Dropped items aren't saved.
+New worlds start in **survival**: blocks take time to break and drop an item to pick up, placing uses blocks from the hotbar, falls of more than 3 blocks hurt, and health comes back slowly while you're well fed. Dying returns you to the spawn point with your hotbar. **Creative** breaks blocks at once, never runs out of them, and lets you fly; the Player section of the debug UI can put any block in the selected slot. Worlds saved before game modes existed load in creative.
+
+## Hunger and food
+
+In survival the apples next to the hearts empty slowly as you play: a little standing still, more walking, much more sprinting, breaking blocks and healing. Health only comes back with at least 8 apples, at 3 or fewer you can't sprint, and an empty bar hurts down to half a heart. Right-click with food in hand to eat it. Leaves sometimes drop an apple (4 hunger) when broken; eight gold ingots around an apple make a golden apple, which fills 10 hunger and heals 4 hearts at once.
+
+## Shades
+
+In survival, shades come out wherever it is dark: in caves, and everywhere at night. They wander until you come within about 20 blocks, then walk after you (a little slower than you walk) and hit for a heart and a half, knocking you back. Hit them back with left click: a hand takes 16 hits, an axe a few, a sword fewest (wood and gold 4 damage, stone 5, iron 6, crystal 7). Swords and other tools wear one use per hit. A shade drops up to two coal. Daylight under the open sky burns them away, light from lamps keeps them from spawning, and they vanish once you are far away. In creative they leave you alone. Shades aren't saved.
+
+## Armor
+
+Iron and gold ingots make a helmet (five, as a cap), chestplate (eight, with a gap at the top middle), leggings (seven, as an arch) and boots (four, as two columns). Put armor on in the four slots at the left of the inventory screen, by shift-clicking it, or by right-clicking with it in hand. Each armor point (shown above the hearts) takes 4% off the damage from a shade's hit, never below half a heart: a full iron set has 15 points, a gold one 11. Every hit wears each worn piece by one use; gold lasts half as long as iron. Falls and hunger go straight through armor.
 
 ## Crafting and tools
 
 The inventory holds 36 slots: the hotbar and a 27-slot backpack, opened with E. The inventory screen has a 2×2 crafting grid; a crafting table (four planks) gives a 3×3 one when right-clicked. In creative the inventory screen shows every item instead, and clicking one takes a stack.
 
 - log → 4 planks; two planks stacked → 4 sticks; 2×2 planks → crafting table
-- pickaxe (three of the material over two sticks), axe and shovel in wood (planks), stone (cobblestone) and iron (ingots)
+- pickaxe (three of the material over two sticks), axe, shovel and sword (two of the material over a stick) in wood (planks), stone (cobblestone), iron (ingots), gold (ingots) and crystal
 - coal over a stick → 4 lamps
 - eight cobblestone around an empty middle → furnace; eight planks the same way → chest
 
 A chest holds 27 stacks. A furnace smelts what's in its top slot, burning the fuel below it, one item every 5 seconds: iron and gold ore into ingots, sand into glass, cobblestone into stone, logs into coal. Coal burns for 8 items, logs and planks for 1.5, a stick for half of one. Furnaces keep going while you're away, and breaking a chest or furnace drops everything in it.
 
-The right tool breaks blocks faster: a pickaxe for stone and ores, an axe for wood, a shovel for dirt, sand and gravel. Stone and ores need a pickaxe, or they take much longer and drop nothing: coal needs a wooden one, iron a stone one, gold and crystal an iron one. Coal ore drops coal, crystal ore drops crystal. Tools wear out, one use per block broken.
+The right tool breaks blocks faster: a pickaxe for stone and ores, an axe for wood, a shovel for dirt, sand and gravel. Stone and ores need a pickaxe, or they take much longer and drop nothing: coal needs a wooden one, iron a stone one, gold and crystal an iron one. Coal ore drops coal, crystal ore drops crystal. Tools wear out, one use per block broken. Gold tools are the fastest but wear out sooner than wooden ones, and dig like stone ones; crystal tools are almost as fast, dig everything and last four times as long as iron.
 
 ## Caves
 
@@ -49,7 +61,7 @@ The world goes down to y = -64, where an unbreakable bedrock floor ends it; belo
 
 ## Saves
 
-Edits, the player and the contents of chests and furnaces (`entities.dat`) are saved in a `saves/` folder next to the executable (`zig-out/bin/saves`), one `world-<seed>` folder per seed: every 30 seconds, when chunks unload, when switching seeds and on exit. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
+Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`) are saved in a `saves/` folder next to the executable (`zig-out/bin/saves`), one `world-<seed>` folder per seed: every 30 seconds, when chunks unload, when switching seeds and on exit. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
 
 ## Benchmark
 
@@ -58,3 +70,5 @@ Run `zig build run -- --bench[=render_distance]` to measure world loading and fr
 Shaders and textures are loaded at startup from an `assets/` folder next to the executable. `zig build` installs it to `zig-out/bin/assets` (compiled shaders in `shaders/`, a copy of `assets/textures` in `textures/`), so keep that folder with the executable when moving it.
 
 The block atlas `assets/textures/blocks.png` is generated procedurally by `tools/gen_textures.zig`; run `zig build textures` to regenerate it after changing the generator.
+
+The sound effects for placing blocks, picking items up, hitting, getting hurt and eating are synthesized at startup by `src/synth.zig`; only the block-breaking sound is a file.

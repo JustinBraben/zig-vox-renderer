@@ -33,9 +33,13 @@ const shaped = [_]Shaped{
     .{ .rows = &.{ "C", "S" }, .key = &.{ .{ 'C', .coal }, .{ 'S', .stick } }, .result = .lamp, .count = 4 },
     ring(.cobblestone, .furnace),
     ring(.planks, .chest),
-} ++ tools(.planks, .wooden_pickaxe, .wooden_axe, .wooden_shovel) ++
-    tools(.cobblestone, .stone_pickaxe, .stone_axe, .stone_shovel) ++
-    tools(.iron_ingot, .iron_pickaxe, .iron_axe, .iron_shovel);
+    .{ .rows = &.{ "GGG", "GAG", "GGG" }, .key = &.{ .{ 'G', .gold_ingot }, .{ 'A', .apple } }, .result = .golden_apple },
+} ++ armor(.iron_ingot, .iron_helmet, .iron_chestplate, .iron_leggings, .iron_boots) ++
+    armor(.gold_ingot, .gold_helmet, .gold_chestplate, .gold_leggings, .gold_boots) ++ tools(.planks, .wooden_pickaxe, .wooden_axe, .wooden_shovel, .wooden_sword) ++
+    tools(.cobblestone, .stone_pickaxe, .stone_axe, .stone_shovel, .stone_sword) ++
+    tools(.iron_ingot, .iron_pickaxe, .iron_axe, .iron_shovel, .iron_sword) ++
+    tools(.gold_ingot, .gold_pickaxe, .gold_axe, .gold_shovel, .gold_sword) ++
+    tools(.crystal, .crystal_pickaxe, .crystal_axe, .crystal_shovel, .crystal_sword);
 
 const shapeless = [_]Shapeless{
     .{ .inputs = &.{.log}, .result = .planks, .count = 4 },
@@ -46,12 +50,23 @@ fn ring(material: ItemId, result: ItemId) Shaped {
     return .{ .rows = &.{ "MMM", "M M", "MMM" }, .key = &.{.{ 'M', material }}, .result = result };
 }
 
-fn tools(material: ItemId, pickaxe: ItemId, axe: ItemId, shovel: ItemId) [3]Shaped {
+fn armor(material: ItemId, helmet: ItemId, chestplate: ItemId, leggings: ItemId, boots: ItemId) [4]Shaped {
+    const key: []const Key = &.{.{ 'M', material }};
+    return .{
+        .{ .rows = &.{ "MMM", "M M" }, .key = key, .result = helmet },
+        .{ .rows = &.{ "M M", "MMM", "MMM" }, .key = key, .result = chestplate },
+        .{ .rows = &.{ "MMM", "M M", "M M" }, .key = key, .result = leggings },
+        .{ .rows = &.{ "M M", "M M" }, .key = key, .result = boots },
+    };
+}
+
+fn tools(material: ItemId, pickaxe: ItemId, axe: ItemId, shovel: ItemId, sword: ItemId) [4]Shaped {
     const key: []const Key = &.{ .{ 'M', material }, .{ 'S', .stick } };
     return .{
         .{ .rows = &.{ "MMM", " S ", " S " }, .key = key, .result = pickaxe },
         .{ .rows = &.{ "MM", "MS", " S" }, .key = key, .result = axe },
         .{ .rows = &.{ "M", "S", "S" }, .key = key, .result = shovel },
+        .{ .rows = &.{ "M", "M", "S" }, .key = key, .result = sword },
     };
 }
 
@@ -164,6 +179,9 @@ fn testGrid(comptime width: usize, rows: []const []const u8) [width * width]Stac
                 'K' => .coal,
                 'O' => .iron_ore,
                 'D' => .dirt,
+                'G' => .gold_ingot,
+                'X' => .crystal,
+                'A' => .apple,
                 else => unreachable,
             };
             out[y * width + x] = .of(id, 3);
@@ -193,6 +211,31 @@ test "tools need the right shape, and mirrored works" {
     try testing.expectEqual(null, match(&wrong, 3));
     const mixed = testGrid(3, &.{ "CPC", " S ", " S " });
     try testing.expectEqual(null, match(&mixed, 3));
+}
+
+test "gold and crystal make tools" {
+    const gold = testGrid(3, &.{ "GGG", " S ", " S " });
+    try testing.expectEqual(ItemId.gold_pickaxe, match(&gold, 3).?.item);
+    const shovel = testGrid(3, &.{ " X ", " S ", " S " });
+    try testing.expectEqual(ItemId.crystal_shovel, match(&shovel, 3).?.item);
+    const sword = testGrid(3, &.{ "  I", "  I", "  S" });
+    try testing.expectEqual(ItemId.iron_sword, match(&sword, 3).?.item);
+}
+
+test "eight gold ingots around an apple make a golden apple" {
+    const g = testGrid(3, &.{ "GGG", "GAG", "GGG" });
+    try testing.expectEqual(Stack.of(.golden_apple, 1), match(&g, 3).?);
+}
+
+test "ingots make armor" {
+    const helmet = testGrid(3, &.{ "   ", "III", "I I" });
+    try testing.expectEqual(ItemId.iron_helmet, match(&helmet, 3).?.item);
+    const chest = testGrid(3, &.{ "G G", "GGG", "GGG" });
+    try testing.expectEqual(ItemId.gold_chestplate, match(&chest, 3).?.item);
+    const legs = testGrid(3, &.{ "III", "I I", "I I" });
+    try testing.expectEqual(ItemId.iron_leggings, match(&legs, 3).?.item);
+    const boots3 = testGrid(3, &.{ "G G", "G G", "   " });
+    try testing.expectEqual(ItemId.gold_boots, match(&boots3, 3).?.item);
 }
 
 test "a 2×2 grid can't hold a 3-wide recipe" {

@@ -54,6 +54,27 @@ pub const ItemId = enum(u16) {
     wooden_shovel,
     stone_shovel,
     iron_shovel,
+    gold_pickaxe,
+    gold_axe,
+    gold_shovel,
+    crystal_pickaxe,
+    crystal_axe,
+    crystal_shovel,
+    apple,
+    golden_apple,
+    wooden_sword,
+    stone_sword,
+    iron_sword,
+    gold_sword,
+    crystal_sword,
+    iron_helmet,
+    iron_chestplate,
+    iron_leggings,
+    iron_boots,
+    gold_helmet,
+    gold_chestplate,
+    gold_leggings,
+    gold_boots,
     _,
 
     comptime {
@@ -111,7 +132,28 @@ pub const ItemId = enum(u16) {
 
     /// Most of it a slot holds.
     pub fn maxStack(self: ItemId) u8 {
-        return if (self.tool() != null) 1 else Stack.max;
+        return if (self.maxDurability() != null) 1 else Stack.max;
+    }
+
+    /// Uses a new one has, for a tool or armor; null for everything else.
+    pub fn maxDurability(self: ItemId) ?u16 {
+        if (self.tool()) |t| return t.durability();
+        if (self.armor()) |a| return a.durability();
+        return null;
+    }
+
+    pub fn armor(self: ItemId) ?Armor {
+        const i = itemIndex(self) orelse return null;
+        return item_info[i].armor;
+    }
+
+    /// What eating one does, for food.
+    pub fn food(self: ItemId) ?Food {
+        return switch (self) {
+            .apple => .{ .hunger = 4 },
+            .golden_apple => .{ .hunger = 10, .health = 8 },
+            else => null,
+        };
     }
 
     pub fn tool(self: ItemId) ?Tool {
@@ -132,35 +174,96 @@ pub const ItemId = enum(u16) {
     }
 };
 
-pub const Tool = struct {
-    kind: block.ToolKind,
+pub const Food = struct {
+    /// hunger points it fills
+    hunger: u8,
+    /// health it gives back at once
+    health: u8 = 0,
+};
+
+/// What a tool is made of, which decides how fast it works, what it can harvest and
+/// how long it lasts.
+pub const Material = enum {
+    wooden,
+    stone,
+    iron,
+    /// fast but soon worn out
+    gold,
+    /// the best and longest lasting, from the rare crystal near the bedrock
+    crystal,
+
     /// 1 wood, 2 stone, 3 iron (`BlockId.minTier`)
-    tier: u2,
+    pub fn tier(self: Material) u2 {
+        return switch (self) {
+            .wooden => 1,
+            .stone, .gold => 2,
+            .iron, .crystal => 3,
+        };
+    }
 
     /// How many times faster than by hand it breaks the blocks it's made for.
-    pub fn speed(self: Tool) f32 {
-        return switch (self.tier) {
-            0 => 1,
-            1 => 2,
-            2 => 4,
-            3 => 6,
+    pub fn speed(self: Material) f32 {
+        return switch (self) {
+            .wooden => 2,
+            .stone => 4,
+            .iron => 6,
+            .gold => 10,
+            .crystal => 8,
         };
     }
 
     /// Blocks it breaks before wearing out.
-    pub fn durability(self: Tool) u16 {
-        return switch (self.tier) {
-            0 => 0,
-            1 => 60,
-            2 => 132,
-            3 => 250,
+    pub fn durability(self: Material) u16 {
+        return switch (self) {
+            .wooden => 60,
+            .stone => 132,
+            .iron => 250,
+            .gold => 40,
+            .crystal => 1000,
         };
     }
 };
 
+pub const Tool = struct {
+    kind: block.ToolKind,
+    material: Material,
+
+    /// 1 wood, 2 stone, 3 iron (`BlockId.minTier`)
+    pub fn tier(self: Tool) u2 {
+        return self.material.tier();
+    }
+
+    pub fn speed(self: Tool) f32 {
+        return self.material.speed();
+    }
+
+    pub fn durability(self: Tool) u16 {
+        return self.material.durability();
+    }
+
+    /// Damage of a hit with it: most with a sword, a little less with an axe.
+    pub fn attack(self: Tool) u8 {
+        const sword: u8 = switch (self.material) {
+            .wooden, .gold => 4,
+            .stone => 5,
+            .iron => 6,
+            .crystal => 7,
+        };
+        return switch (self.kind) {
+            .sword => sword,
+            .axe => sword - 1,
+            .pickaxe, .shovel => 2,
+        };
+    }
+};
+
+/// Damage of a hit with an empty hand or something that isn't a tool.
+pub const hand_attack = 1;
+
 const ItemInfo = struct {
     icon: Tile,
     tool: ?Tool,
+    armor: ?Armor,
 };
 
 /// Per item from `first_item` on, in value order.
@@ -174,7 +277,7 @@ const item_info = blk: {
     var info: [count]ItemInfo = undefined;
     for (fields) |field| {
         if (field.value < first_item) continue;
-        info[field.value - first_item] = .{ .icon = @field(Tile, field.name), .tool = parseTool(field.name) };
+        info[field.value - first_item] = .{ .icon = @field(Tile, field.name), .tool = parseTool(field.name), .armor = parseArmor(field.name) };
     }
     break :blk info;
 };
@@ -183,16 +286,51 @@ const item_info = blk: {
 fn parseTool(comptime name: []const u8) ?Tool {
     const sep = std.mem.indexOfScalar(u8, name, '_') orelse return null;
     const kind = std.meta.stringToEnum(block.ToolKind, name[sep + 1 ..]) orelse return null;
-    const tier: u2 = if (std.mem.eql(u8, name[0..sep], "wooden"))
-        1
-    else if (std.mem.eql(u8, name[0..sep], "stone"))
-        2
-    else if (std.mem.eql(u8, name[0..sep], "iron"))
-        3
-    else
+    const material = std.meta.stringToEnum(Material, name[0..sep]) orelse
         @compileError("unknown tool material in " ++ name);
-    return .{ .kind = kind, .tier = tier };
+    return .{ .kind = kind, .material = material };
 }
+
+/// "<material>_<piece>", e.g. iron_helmet.
+fn parseArmor(comptime name: []const u8) ?Armor {
+    const sep = std.mem.indexOfScalar(u8, name, '_') orelse return null;
+    const piece = std.meta.stringToEnum(Armor.Piece, name[sep + 1 ..]) orelse return null;
+    const material = std.meta.stringToEnum(ArmorMaterial, name[0..sep]) orelse
+        @compileError("unknown armor material in " ++ name);
+    return .{ .piece = piece, .material = material };
+}
+
+pub const ArmorMaterial = enum { iron, gold };
+
+/// A piece of armor: worn in its own slot, it takes some of the damage from hits.
+pub const Armor = struct {
+    piece: Piece,
+    material: ArmorMaterial,
+
+    /// in slot order
+    pub const Piece = enum { helmet, chestplate, leggings, boots };
+
+    /// Armor points; each takes 4% off the damage from a hit (Inventory.zig).
+    pub fn points(self: Armor) u8 {
+        const iron = [4]u8{ 2, 6, 5, 2 };
+        const gold = [4]u8{ 2, 5, 3, 1 };
+        const i = @intFromEnum(self.piece);
+        return switch (self.material) {
+            .iron => iron[i],
+            .gold => gold[i],
+        };
+    }
+
+    /// Hits it takes before wearing out.
+    pub fn durability(self: Armor) u16 {
+        const iron = [4]u16{ 165, 240, 225, 195 };
+        const i = @intFromEnum(self.piece);
+        return switch (self.material) {
+            .iron => iron[i],
+            .gold => iron[i] / 2,
+        };
+    }
+};
 
 /// Some number of one item, as held in an inventory slot or lying on the ground; empty
 /// when `count` is 0.
@@ -205,9 +343,9 @@ pub const Stack = struct {
     pub const max = 64;
     pub const empty: Stack = .{};
 
-    /// `count` of `item`, a tool at full durability.
+    /// `count` of `item`, a tool or armor at full durability.
     pub fn of(item: ItemId, count: u8) Stack {
-        const durability: u16 = if (item.tool()) |t| t.durability() else 0;
+        const durability: u16 = item.maxDurability() orelse 0;
         return .{ .item = item, .count = count, .durability = durability };
     }
 
@@ -239,11 +377,39 @@ test "blocks and items" {
     try testing.expectEqual(null, ItemId.dirt.icon());
     try testing.expect(!@as(ItemId, @enumFromInt(5000)).isNamed());
     try testing.expectEqual(null, @as(ItemId, @enumFromInt(5000)).tool());
+    try testing.expectEqual(4, ItemId.apple.food().?.hunger);
+    try testing.expectEqual(null, ItemId.coal.food());
 }
 
 test "tools" {
-    try testing.expectEqual(Tool{ .kind = .pickaxe, .tier = 2 }, ItemId.stone_pickaxe.tool().?);
-    try testing.expectEqual(Tool{ .kind = .shovel, .tier = 1 }, ItemId.wooden_shovel.tool().?);
+    try testing.expectEqual(Tool{ .kind = .pickaxe, .material = .stone }, ItemId.stone_pickaxe.tool().?);
+    try testing.expectEqual(2, ItemId.stone_pickaxe.tool().?.tier());
+    try testing.expectEqual(Tool{ .kind = .shovel, .material = .wooden }, ItemId.wooden_shovel.tool().?);
+    // gold is fast and fragile, crystal the best
+    const gold = ItemId.gold_pickaxe.tool().?;
+    const crystal = ItemId.crystal_pickaxe.tool().?;
+    try testing.expect(gold.speed() > ItemId.iron_pickaxe.tool().?.speed());
+    try testing.expect(gold.durability() < ItemId.wooden_pickaxe.tool().?.durability());
+    try testing.expectEqual(3, crystal.tier());
+    try testing.expect(crystal.durability() > ItemId.iron_pickaxe.tool().?.durability());
+    try testing.expectEqual(Tool{ .kind = .sword, .material = .iron }, ItemId.iron_sword.tool().?);
+    try testing.expect(ItemId.iron_sword.tool().?.attack() > ItemId.iron_axe.tool().?.attack());
+    try testing.expect(ItemId.wooden_sword.tool().?.attack() > hand_attack);
+}
+
+test "armor" {
+    try testing.expectEqual(Armor{ .piece = .chestplate, .material = .iron }, ItemId.iron_chestplate.armor().?);
+    try testing.expectEqual(null, ItemId.iron_chestplate.tool());
+    try testing.expectEqual(null, ItemId.iron_sword.armor());
+    try testing.expectEqual(1, ItemId.gold_boots.maxStack());
+    try testing.expectEqual(240, Stack.of(.iron_chestplate, 1).durability);
+    try testing.expect(ItemId.gold_helmet.maxDurability().? < ItemId.iron_helmet.maxDurability().?);
+    var iron: u8 = 0;
+    var gold: u8 = 0;
+    for ([_]ItemId{ .iron_helmet, .iron_chestplate, .iron_leggings, .iron_boots }) |id| iron += id.armor().?.points();
+    for ([_]ItemId{ .gold_helmet, .gold_chestplate, .gold_leggings, .gold_boots }) |id| gold += id.armor().?.points();
+    try testing.expectEqual(15, iron);
+    try testing.expectEqual(11, gold);
     try testing.expectEqual(null, ItemId.iron_ingot.tool());
     try testing.expectEqual(1, ItemId.iron_axe.maxStack());
     try testing.expectEqual(64, ItemId.stick.maxStack());

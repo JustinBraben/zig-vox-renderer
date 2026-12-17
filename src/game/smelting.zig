@@ -24,7 +24,7 @@ pub fn fuelSeconds(id: ItemId) f32 {
         .coal => 40,
         .log, .planks, .crafting_table, .chest => 7.5,
         .stick => 2.5,
-        .wooden_pickaxe, .wooden_axe, .wooden_shovel => 5,
+        .wooden_pickaxe, .wooden_axe, .wooden_shovel, .wooden_sword => 5,
         else => 0,
     };
 }

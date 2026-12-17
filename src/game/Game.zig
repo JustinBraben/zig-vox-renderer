@@ -1,6 +1,10 @@
 //! Survival and creative rules on top of the world and the player: the inventory and
 //! crafting, chests and furnaces, breaking and placing blocks, tools, dropped items,
-//! health and fall damage.
+//! health and fall damage, hunger and food.
+//!
+//! Hunger drains slowly while playing survival, faster when walking and much faster
+//! sprinting, digging and healing. Health only comes back with a nearly full stomach;
+//! an empty one hurts, down to half a heart, and stops sprinting long before that.
 //!
 //! In survival, blocks take time to break (`breakTime`: the right tool is faster, some
 //! blocks need one) and drop an item, placing uses up blocks from the hotbar, tools wear
@@ -15,6 +19,7 @@ const math = @import("../math.zig");
 const Player = @import("../Player.zig");
 const Inventory = @import("Inventory.zig");
 const Items = @import("Items.zig");
+const Mobs = @import("Mobs.zig");
 const crafting = @import("crafting.zig");
 const smelting = @import("smelting.zig");
 const Containers = @import("Containers.zig");
@@ -35,6 +40,29 @@ pub const max_health = 20;
 const safe_fall = 3;
 /// seconds per health point regained
 const regen_seconds = 4;
+
+pub const max_hunger = 20;
+/// health only comes back with at least this much hunger
+const regen_hunger = 16;
+/// at or below this the player is too hungry to sprint
+pub const sprint_hunger = 6;
+/// seconds per health point lost starving, which stops at 1 health
+const starve_seconds = 4;
+/// exhaustion that costs one hunger point
+const exhaustion_per_point = 4.0;
+/// exhaustion per second, per block walked or sprinted, per block broken and per
+/// health point regained
+const exhaustion_idle = 0.02;
+const exhaustion_walk = 0.02;
+const exhaustion_sprint = 0.1;
+const exhaustion_dig = 0.025;
+const exhaustion_heal = 2.0;
+/// one in this many leaves broken in survival drops an apple
+const apple_odds = 12;
+/// seconds between the player's hits
+const attack_cooldown = 0.3;
+/// most coal a shade drops
+const shade_coal = 2;
 /// seconds the screen flashes red after being hurt
 pub const hurt_seconds = 0.5;
 /// seconds before a broken block's drop can be picked up
@@ -78,6 +106,8 @@ pub const SlotRef = union(enum) {
     palette: ItemId,
     /// a slot of the open chest, or of the furnace (`Furnace.input`, `fuel`, `output`)
     container: usize,
+    /// an armor slot, by `Armor.Piece`
+    armor: usize,
 };
 
 /// What happened in a `step`.
@@ -91,7 +121,13 @@ allocator: Allocator,
 mode: Mode = .survival,
 inventory: Inventory = .{},
 health: u8 = max_health,
+hunger: u8 = max_hunger,
+/// builds up with effort; every `exhaustion_per_point` costs a hunger point
+exhaustion: f32 = 0,
 items: Items = .{},
+mobs: Mobs = .{},
+/// counts down after the player hits something
+attack_timer: f32 = 0,
 containers: Containers = .{},
 /// position of the chest or furnace whose screen is open
 container: ?[3]i32 = null,
@@ -114,6 +150,7 @@ pub fn init(allocator: Allocator, spawn: Pos) Game {
 
 pub fn deinit(self: *Game) void {
     self.items.deinit(self.allocator);
+    self.mobs.deinit(self.allocator);
     self.containers.deinit(self.allocator);
 }
 
@@ -139,19 +176,88 @@ pub fn step(self: *Game, world: anytype, player: *Player, dt: f64) Events {
 
     const seconds: f32 = @floatCast(dt);
     self.hurt_timer = @max(self.hurt_timer - seconds, 0);
+    if (self.mode == .survival and !player.flying) {
+        const d = player.position - player.prev_position;
+        const moved: f32 = @floatCast(@sqrt(d[0] * d[0] + d[2] * d[2]));
+        const sprinting = moved / seconds > (Player.walk_speed + Player.sprint_speed) / 2.0;
+        self.exhaust(seconds * exhaustion_idle + moved * @as(f32, if (sprinting) exhaustion_sprint else exhaustion_walk));
+    }
     if (self.health == 0) {
         self.respawn(player);
         events.died = true;
-    } else if (self.health < max_health and self.mode == .survival) {
+    } else if (self.mode != .survival) {
+        self.regen_timer = 0;
+    } else if (self.health < max_health and self.hunger >= regen_hunger) {
         self.regen_timer += seconds;
         if (self.regen_timer >= regen_seconds) {
             self.health += 1;
             self.regen_timer = 0;
+            self.exhaust(exhaustion_heal);
         }
+    } else if (self.hunger == 0 and self.health > 1) {
+        self.regen_timer += seconds;
+        // hurt() starts the timer over
+        if (self.regen_timer >= starve_seconds) self.hurt(1);
     } else {
         self.regen_timer = 0;
     }
     return events;
+}
+
+/// One fixed step of the shades (Mobs.zig), after the player's: they spawn, chase and
+/// hit in survival. `world` as for `Mobs.step`; `daylight` 0 at night to 1 by day.
+pub fn stepMobs(self: *Game, world: anytype, player: *Player, daylight: f32, dt: f64) !void {
+    self.attack_timer = @max(self.attack_timer - @as(f32, @floatCast(dt)), 0);
+    const ev = try self.mobs.step(self.allocator, world, player, self.mode == .survival, .{ .daylight = daylight }, dt);
+    if (ev.damage == 0) return;
+    self.hurt(self.inventory.absorb(ev.damage));
+    player.velocity += ev.knock;
+    player.on_ground = false;
+}
+
+/// The player hits shade `index` with the held item, the way it looks (`forward`):
+/// harder with a sword, which wears like a tool does. A shade killed drops some coal.
+pub fn attack(self: *Game, index: usize, forward: math.Vec3) !void {
+    if (self.attack_timer > 0) return;
+    self.attack_timer = attack_cooldown;
+    self.mining = null;
+    const tool = self.heldTool();
+    const damage: u8 = if (self.mode == .creative) Mobs.max_health else if (tool) |t| t.attack() else item.hand_attack;
+    if (tool != null and self.mode == .survival) self.wearHeld();
+    self.exhaust(exhaustion_dig);
+    const at = self.mobs.hit(index, damage, forward) orelse return;
+    const coal = self.rng.random().uintAtMost(u8, shade_coal);
+    if (coal == 0) return;
+    const random = self.rng.random();
+    try self.items.spawn(self.allocator, .of(.coal, coal), at + Pos{ 0, 1, 0 }, .{ random.float(f64) * 2 - 1, 3, random.float(f64) * 2 - 1 }, drop_pickup_delay);
+}
+
+/// Adds `amount` of exhaustion, taking a hunger point for every `exhaustion_per_point`.
+fn exhaust(self: *Game, amount: f32) void {
+    self.exhaustion += amount;
+    while (self.exhaustion >= exhaustion_per_point) {
+        self.exhaustion -= exhaustion_per_point;
+        self.hunger -|= 1;
+    }
+}
+
+/// Whether the player may sprint: always in creative, in survival unless too hungry.
+pub fn canSprint(self: *const Game) bool {
+    return self.mode == .creative or self.hunger > sprint_hunger;
+}
+
+/// Eats one of the held food in survival, if it would fill some hunger or give back
+/// some health. Returns whether it did.
+pub fn eat(self: *Game) bool {
+    if (self.mode != .survival) return false;
+    const id = self.inventory.held() orelse return false;
+    const food = id.food() orelse return false;
+    const heals = food.health > 0 and self.health < max_health;
+    if (self.hunger >= max_hunger and !heals) return false;
+    self.hunger = @min(max_hunger, self.hunger + food.hunger);
+    self.health = @min(max_health, self.health + food.health);
+    _ = self.inventory.takeOne();
+    return true;
 }
 
 pub fn hurt(self: *Game, amount: u32) void {
@@ -164,7 +270,26 @@ pub fn hurt(self: *Game, amount: u32) void {
 fn respawn(self: *Game, player: *Player) void {
     player.* = .init(self.spawn);
     self.health = max_health;
+    self.hunger = max_hunger;
+    self.exhaustion = 0;
     self.mining = null;
+}
+
+/// The chests, furnaces and dropped items, as saved in `entities.dat`: the containers
+/// (Containers.zig), then the items (Items.zig).
+pub fn encodeEntities(self: *const Game, out: *std.ArrayList(u8)) !void {
+    try self.containers.encode(self.allocator, out);
+    try self.items.encode(self.allocator, out);
+}
+
+/// Replaces the containers and dropped items with those in `data` (from
+/// `encodeEntities`). Files saved before items were have no items. On error, what was
+/// read so far is kept.
+pub fn decodeEntities(self: *Game, data: []const u8) !void {
+    self.items.items.clearRetainingCapacity();
+    const used = try self.containers.decode(self.allocator, data);
+    if (used == data.len) return;
+    try self.items.decode(self.allocator, data[used..]);
 }
 
 /// Breaks the block at `target`: in survival over time while `held` (returning to 0
@@ -201,8 +326,10 @@ pub fn dig(self: *Game, world: anytype, target: ?raycast.Hit, held: bool, clicke
     try world.setBlock(b[0], b[1], b[2], .air);
     try self.spillContainer(b);
     if (tool != null) self.wearHeld();
+    self.exhaust(exhaustion_dig);
     const drop = if (canHarvest(hit.id, tool)) ItemId.dropOf(hit.id) else null;
     if (drop) |id| try self.dropAt(b, .of(id, 1));
+    if (hit.id == .leaves and self.rng.random().uintLessThan(u32, apple_odds) == 0) try self.dropAt(b, .of(.apple, 1));
     return true;
 }
 
@@ -250,7 +377,7 @@ pub fn breakTime(id: BlockId, tool: ?Tool) f32 {
 /// Whether breaking `id` with `tool` gives its drop.
 pub fn canHarvest(id: BlockId, tool: ?Tool) bool {
     const tier = id.minTier();
-    return tier == 0 or (fits(id, tool) and tool.?.tier >= tier);
+    return tier == 0 or (fits(id, tool) and tool.?.tier() >= tier);
 }
 
 fn fits(id: BlockId, tool: ?Tool) bool {
@@ -262,6 +389,18 @@ fn fits(id: BlockId, tool: ?Tool) bool {
 pub fn crack(self: *const Game) ?struct { block: [3]i32, stage: usize } {
     const m = self.mining orelse return null;
     return .{ .block = m.block, .stage = @intFromFloat(m.progress * 10) };
+}
+
+/// Right click, at `target` if anything: opens a crafting table, chest or furnace,
+/// eats the held food, or places the held block (see `place`). Returns whether a block
+/// was placed.
+pub fn use(self: *Game, world: anytype, player: *const Player, target: ?raycast.Hit) !bool {
+    if (target) |hit| {
+        if (hit.id == .crafting_table or Containers.Kind.of(hit.id) != null) return self.place(world, player, hit);
+    }
+    if (self.eat()) return false;
+    if (self.inventory.wear(self.inventory.selected)) return false;
+    return self.place(world, player, target orelse return false);
 }
 
 /// Right click on `hit`: opens a crafting table, chest or furnace, or places the
@@ -370,7 +509,9 @@ pub fn clickSlot(self: *Game, slot: SlotRef, button: Inventory.Button, shift: bo
     switch (slot) {
         .inventory => |i| {
             if (shift) {
-                if (!self.moveToContainer(i)) self.inventory.quickMove(i);
+                if (self.moveToContainer(i)) return;
+                if (self.screen == .inventory and self.inventory.wear(i)) return;
+                self.inventory.quickMove(i);
             } else {
                 Inventory.click(&self.inventory.slots[i], &self.cursor, button);
             }
@@ -385,6 +526,16 @@ pub fn clickSlot(self: *Game, slot: SlotRef, button: Inventory.Button, shift: bo
             }
         },
         .result => self.takeResult(shift),
+        .armor => |i| {
+            const s = &self.inventory.armor[i];
+            if (shift) {
+                s.count = self.inventory.addStack(s.*);
+                if (s.count == 0) s.* = .{};
+            } else if (self.cursor.count == 0 or Inventory.fitsArmor(self.cursor, i)) {
+                // one piece at most: swap with the cursor
+                std.mem.swap(Stack, s, &self.cursor);
+            }
+        },
         .container => |i| {
             const slots = self.containerSlots();
             if (i >= slots.len) return;
@@ -490,6 +641,11 @@ const TestWorld = struct {
 
     pub fn isWater(self: *const TestWorld, x: i32, y: i32, z: i32) bool {
         return self.getBlock(x, y, z).? == .water;
+    }
+
+    /// dark everywhere
+    pub fn getLight(_: *const TestWorld, _: i32, _: i32, _: i32) ?u8 {
+        return 0;
     }
 };
 
@@ -782,4 +938,200 @@ test "a furnace takes fuel and smeltables by shift-click, and its output can onl
     game.clickSlot(.{ .container = Furnace.output }, .right, false);
     try testing.expectEqual(Stack.of(.iron_ingot, 2), game.cursor);
     try testing.expectEqual(Stack{}, slots[Furnace.output]);
+}
+
+test "chests, furnaces and dropped items survive saving" {
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    (try game.containers.getOrCreate(testing.allocator, .{ 4, 5, 6 }, .chest)).chest[3] = .of(.coal, 9);
+    try game.items.spawn(testing.allocator, .of(.dirt, 2), .{ 1, 2, 3 }, .{ 0, 0, 0 }, 0);
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(testing.allocator);
+    try game.encodeEntities(&data);
+
+    var loaded = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer loaded.deinit();
+    try loaded.decodeEntities(data.items);
+    try testing.expectEqual(Stack.of(.coal, 9), loaded.containers.get(.{ 4, 5, 6 }).?.chest[3]);
+    try testing.expectEqual(1, loaded.items.items.items.len);
+    try testing.expectEqual(Stack.of(.dirt, 2), loaded.items.items.items[0].stack);
+
+    // a file from before dropped items were saved has only the containers
+    var old: std.ArrayList(u8) = .empty;
+    defer old.deinit(testing.allocator);
+    try game.containers.encode(testing.allocator, &old);
+    try loaded.decodeEntities(old.items);
+    try testing.expectEqual(0, loaded.items.items.items.len);
+    try testing.expect(loaded.containers.get(.{ 4, 5, 6 }) != null);
+}
+
+test "hunger drains with effort, and only a full stomach heals" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    var player = Player.init(.{ 0.5, 0, 0.5 });
+
+    // standing still for a minute costs less than a point; sprinting for one costs many
+    for (0..60 * 60) |_| _ = game.step(&world, &player, test_dt);
+    try testing.expectEqual(max_hunger, game.hunger);
+    for (0..60 * 60) |_| {
+        player.step(&world, .{ .forward = 1, .sprint = true }, 0, 0, test_dt);
+        _ = game.step(&world, &player, test_dt);
+    }
+    try testing.expect(game.hunger < max_hunger - 5);
+
+    // too hungry to heal or sprint; starving hurts down to 1 health
+    game.hunger = regen_hunger - 1;
+    game.hurt(4);
+    for (0..@as(usize, regen_seconds) * 60 * 3) |_| _ = game.step(&world, &player, test_dt);
+    try testing.expectEqual(max_health - 4, game.health);
+    game.hunger = sprint_hunger;
+    try testing.expect(!game.canSprint());
+    game.hunger = 0;
+    for (0..60 * 60 * 2) |_| _ = game.step(&world, &player, test_dt);
+    try testing.expectEqual(1, game.health);
+
+    // healing costs hunger
+    game.hunger = max_hunger;
+    for (0..@as(usize, regen_seconds) * 60 * 4 + 5) |_| _ = game.step(&world, &player, test_dt);
+    try testing.expectEqual(5, game.health);
+    try testing.expect(game.hunger < max_hunger);
+}
+
+test "eating fills hunger and uses up the food; a golden apple heals" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    const player = Player.init(.{ 0.5, 0, 0.5 });
+    game.inventory.slots[0] = .of(.apple, 2);
+    // not hungry: nothing happens
+    try testing.expect(!try game.use(&world, &player, null));
+    try testing.expectEqual(2, game.inventory.slots[0].count);
+
+    game.hunger = 10;
+    _ = try game.use(&world, &player, hitAt(.{ 3, -1, 0 }, .stone));
+    try testing.expectEqual(14, game.hunger);
+    try testing.expectEqual(1, game.inventory.slots[0].count);
+    try testing.expectEqual(BlockId.air, world.getBlock(3, 0, 0).?);
+
+    game.inventory.slots[0] = .of(.golden_apple, 1);
+    game.hunger = max_hunger;
+    game.hurt(10);
+    try testing.expect(game.eat());
+    try testing.expectEqual(max_health - 2, game.health);
+    try testing.expectEqual(null, game.inventory.held());
+}
+
+test "leaves sometimes drop an apple" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    for (0..200) |i| {
+        const x: i32 = @intCast(i);
+        try world.setBlock(x, 5, 0, .leaves);
+        try testing.expect(try game.dig(&world, hitAt(.{ x, 5, 0 }, .leaves), true, false, 100));
+    }
+    const apples = game.items.items.items.len;
+    try testing.expect(apples > 200 / apple_odds / 3 and apples < 200 / apple_odds * 3);
+    for (game.items.items.items) |it| try testing.expectEqual(ItemId.apple, it.stack.item);
+}
+
+test "shades hurt and push the player; swords kill them faster and they drop coal" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    var player = Player.init(.{ 0.5, 0, 0.5 });
+    try game.mobs.spawn(testing.allocator, .{ 1.5, 0, 0.5 });
+    try game.stepMobs(&world, &player, 1, test_dt);
+    try testing.expectEqual(max_health - Mobs.attack_damage, game.health);
+    try testing.expect(player.velocity[0] < 0);
+
+    // by hand it takes a hit per health point; a crystal sword three
+    var hits: usize = 0;
+    while (game.mobs.mobs.items.len > 0) : (hits += 1) {
+        try game.attack(0, .{ 1, 0, 0 });
+        game.attack_timer = 0;
+    }
+    try testing.expectEqual(Mobs.max_health, hits);
+
+    game.inventory.slots[0] = .of(.crystal_sword, 1);
+    game.items.items.clearRetainingCapacity();
+    var drops: usize = 0;
+    for (0..20) |_| {
+        try game.mobs.spawn(testing.allocator, .{ 1.5, 0, 0.5 });
+        hits = 0;
+        while (game.mobs.mobs.items.len > 0) : (hits += 1) {
+            try game.attack(0, .{ 1, 0, 0 });
+            game.attack_timer = 0;
+        }
+        try testing.expectEqual(3, hits);
+    }
+    for (game.items.items.items) |it| {
+        try testing.expectEqual(ItemId.coal, it.stack.item);
+        drops += it.stack.count;
+    }
+    try testing.expect(drops > 5 and drops < 40);
+    try testing.expectEqual(ItemId.crystal_sword.tool().?.durability() - 60, game.inventory.slots[0].durability);
+}
+
+test "armor goes on by shift-click, right click or the cursor, and softens hits from shades" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    var player = Player.init(.{ 0.5, 0, 0.5 });
+    game.inventory.slots[0] = .of(.iron_helmet, 1);
+    game.inventory.slots[1] = .of(.iron_chestplate, 1);
+    game.inventory.slots[Inventory.hotbar] = .of(.iron_leggings, 1);
+    game.inventory.slots[2] = .of(.coal, 5);
+
+    // right click with armor in hand puts it on
+    _ = try game.use(&world, &player, null);
+    try testing.expectEqual(ItemId.iron_helmet, game.inventory.armor[0].item);
+    try testing.expectEqual(Stack{}, game.inventory.slots[0]);
+
+    game.openScreen(.inventory);
+    game.clickSlot(.{ .inventory = Inventory.hotbar }, .left, true);
+    try testing.expectEqual(ItemId.iron_leggings, game.inventory.armor[2].item);
+    // the wrong piece doesn't go in; the right one does, from the cursor
+    game.clickSlot(.{ .inventory = 2 }, .left, false);
+    game.clickSlot(.{ .armor = 1 }, .left, false);
+    try testing.expectEqual(Stack{}, game.inventory.armor[1]);
+    game.clickSlot(.{ .inventory = 2 }, .left, false);
+    game.clickSlot(.{ .inventory = 1 }, .left, false);
+    game.clickSlot(.{ .armor = 1 }, .left, false);
+    try testing.expectEqual(ItemId.iron_chestplate, game.inventory.armor[1].item);
+    try testing.expectEqual(Stack{}, game.cursor);
+    try testing.expectEqual(13, game.inventory.armorPoints());
+
+    // 3 damage through 13 points: 3 * 12 / 25 = 1.44, so 1
+    try game.closeScreen(&player, .{ 0, 0, 1 });
+    try game.mobs.spawn(testing.allocator, .{ 1.5, 0, 0.5 });
+    try game.stepMobs(&world, &player, 0, test_dt);
+    try testing.expectEqual(max_health - 1, game.health);
+    try testing.expectEqual(ItemId.iron_chestplate.maxDurability().? - 1, game.inventory.armor[1].durability);
+
+    // shift-click takes it off again
+    game.openScreen(.inventory);
+    game.clickSlot(.{ .armor = 0 }, .left, true);
+    try testing.expectEqual(Stack{}, game.inventory.armor[0]);
+    try testing.expectEqual(11, game.inventory.armorPoints());
+}
+
+test "falls go straight through armor" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.inventory.armor[1] = .of(.iron_chestplate, 1);
+    var player = Player.init(.{ 0.5, 10, 0.5 });
+    for (0..120) |_| {
+        player.step(&world, .{}, 0, 0, test_dt);
+        _ = game.step(&world, &player, test_dt);
+    }
+    try testing.expectEqual(max_health - 7, game.health);
 }

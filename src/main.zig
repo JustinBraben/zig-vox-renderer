@@ -17,6 +17,7 @@ const sprites = @import("gfx.zig").sprites;
 const Texture = @import("gfx.zig").Texture;
 const GpuTimer = @import("gfx.zig").GpuTimer;
 const Assets = @import("Assets.zig");
+const Sounds = @import("Sounds.zig");
 const World = @import("world.zig").World;
 const Lod = @import("world.zig").Lod;
 const Tile = @import("world.zig").block.Tile;
@@ -42,6 +43,8 @@ const mesh_arena_vertices = 64 * 1024 * 1024;
 const physics_dt = 1.0 / 60.0;
 /// how far away blocks can be broken or placed
 const reach = 5;
+/// how far away shades can be hit
+const attack_reach = 3.5;
 
 const Frame = struct {
     cmd: vk.CommandBuffer,
@@ -104,6 +107,8 @@ pub fn main(init: std.process.Init) !void {
     };
     defer c.SDL_DestroyAudioStream(stream);
     _ = c.SDL_SetAudioStreamGain(stream, settings.master_volume);
+    var sounds = Sounds.init(gpa, settings.master_volume);
+    defer sounds.deinit();
 
     var bench: ?Bench = null;
     for (try init.minimal.args.toSlice(init.arena.allocator())) |arg| {
@@ -377,29 +382,53 @@ pub fn main(init: std.process.Init) !void {
         phases.lap(.wait, now_ns);
 
         // player physics at a fixed rate; the camera interpolates between the last two steps
-        const input: Player.Input = if (captured) playerInput(&settings) else .{ .fly_speed = settings.move_speed };
+        var input: Player.Input = if (captured) playerInput(&settings) else .{ .fly_speed = settings.move_speed };
+        input.sprint = input.sprint and game.canSprint();
         physics_time += @min(dt_ms / 1000, 0.25);
         if (settings.day_cycle) {
             const hours = @min(dt_ms, 250) / 1000 / (settings.day_minutes * 60) * 24;
             settings.time_of_day = @mod(settings.time_of_day + hours, 24);
         }
+        const health_before = game.health;
+        var picked = false;
+        var died = false;
         while (physics_time >= physics_dt) : (physics_time -= physics_dt) {
             player.step(&world, input, camera.yaw, camera.pitch, physics_dt);
-            _ = game.step(&world, &player, physics_dt);
+            const events = game.step(&world, &player, physics_dt);
+            picked = picked or events.picked > 0;
+            died = died or events.died;
+            try game.stepMobs(&world, &player, settings.daylight(), physics_dt);
         }
+        if (picked) sounds.play(.pickup);
+        if (died or game.health < health_before) sounds.play(.hurt);
         camera.position = player.eye(physics_time / physics_dt);
         if (!captured) break_held = false;
 
         // block interaction
         target = raycast.cast(&world, camera.position, camera.forward(), reach);
+        // a shade in front of the block is hit instead, and keeps the block from being dug
+        if (game.mobs.raycast(camera.position, camera.forward(), reach)) |mob| {
+            if (target == null or mob.distance < target.?.distance) {
+                target = null;
+                if (break_click and mob.distance <= attack_reach and game.attack_timer == 0) {
+                    try game.attack(mob.index, camera.forward());
+                    sounds.play(.hit);
+                }
+            }
+        }
         var changed = false;
         if (try game.dig(&world, target, break_held, break_click, @min(dt_ms, 250) / 1000)) {
             changed = true;
             _ = c.SDL_PutAudioStreamData(stream, wave_sound, @intCast(wave_soundlen));
             _ = c.SDL_ResumeAudioDevice(c.SDL_GetAudioStreamDevice(stream));
         }
+        if (place_block and !changed) {
+            const fed = .{ game.hunger, game.health };
+            changed = try game.use(&world, &player, target);
+            if (changed) sounds.play(.place);
+            if (game.hunger > fed[0] or game.health > fed[1]) sounds.play(.eat);
+        }
         if (target) |hit| {
-            if (place_block and !changed) changed = try game.place(&world, &player, hit);
             if (pick_block) game.pick(hit);
         }
         if (throw_block) try game.throwHeld(&player, camera.forward());
@@ -414,7 +443,12 @@ pub fn main(init: std.process.Init) !void {
             const density = c.SDL_GetWindowPixelDensity(window);
             mouse = .{ @as(f32, @floatFromInt(@divTrunc(w, 2))) * density, @as(f32, @floatFromInt(@divTrunc(h, 2))) * density };
         }
-        if (changed) target = raycast.cast(&world, camera.position, camera.forward(), reach);
+        if (changed) {
+            target = raycast.cast(&world, camera.position, camera.forward(), reach);
+            if (game.mobs.raycast(camera.position, camera.forward(), reach)) |mob| {
+                if (target != null and mob.distance < target.?.distance) target = null;
+            }
+        }
         break_click = false;
         place_block = false;
         pick_block = false;
@@ -446,9 +480,11 @@ pub fn main(init: std.process.Init) !void {
         const underwater = world.isWater(eye_block[0], eye_block[1], eye_block[2]);
         voxel.setScene(frame_index, sceneUniforms(&settings, view_proj, underwater));
 
-        // overlays: dropped items, the crack on the block being broken, the HUD
+        // overlays: dropped items and shades, the crack on the block being broken, the HUD
         var batch = overlay.batch(frame_index);
-        game.items.draw(&batch, camera.position, physics_time / physics_dt, ItemLight{ .world = &world, .daylight = settings.daylight() });
+        const item_light: ItemLight = .{ .world = &world, .daylight = settings.daylight() };
+        game.items.draw(&batch, camera.position, physics_time / physics_dt, item_light);
+        game.mobs.draw(&batch, camera.position, physics_time / physics_dt, item_light);
         const items_range = batch.since(0);
         const crack_first = batch.len;
         if (game.crack()) |crack| {
@@ -464,6 +500,9 @@ pub fn main(init: std.process.Init) !void {
             .survival = game.mode == .survival,
             .health = game.health,
             .max_health = Game.max_health,
+            .hunger = game.hunger,
+            .max_hunger = Game.max_hunger,
+            .armor = game.inventory.armorPoints(),
             .hurt = game.hurt_timer / Game.hurt_seconds,
         });
         if (bench == null) if (game.screen) |screen| {
@@ -620,7 +659,10 @@ pub fn main(init: std.process.Init) !void {
             saveGame(&world, &player, &camera, &settings, &game);
             last_save_ns = now_ns;
         }
-        if (actions.volume_changed) _ = c.SDL_SetAudioStreamGain(stream, settings.master_volume);
+        if (actions.volume_changed) {
+            _ = c.SDL_SetAudioStreamGain(stream, settings.master_volume);
+            sounds.setGain(settings.master_volume);
+        }
         if (bench) |*b| if (b.frame(&world.stats, &lod.stats, arena.used, dt_ms, now_ns)) break :main_loop;
         phases.lap(.present, backend.nanoTime());
         perf_history.push(.{ .frame_ms = dt_ms, .cpu = phases.take(), .gpu = gpu_times });
@@ -652,7 +694,7 @@ fn openSavesDir(io: std.Io, gpa: std.mem.Allocator) ?std.Io.Dir {
     return dir;
 }
 
-/// Writes the edited chunks, the player, and the chests and furnaces; failures are
+/// Writes the edited chunks, the player, and the chests, furnaces and dropped items; failures are
 /// logged, not fatal.
 fn saveGame(world: *World, player: *const Player, camera: *const Camera, settings: *const Settings, game: *const Game) void {
     world.saveAll() catch |err| log.err("saving the world failed: {t}", .{err});
@@ -667,42 +709,46 @@ fn saveGame(world: *World, player: *const Player, camera: *const Camera, setting
         .time_of_day = settings.time_of_day,
         .creative = game.mode == .creative,
         .health = game.health,
+        .hunger = game.hunger,
         .inventory = inventory,
     }) catch |err| log.err("saving the player failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
     defer entities.deinit(game.allocator);
-    game.containers.encode(game.allocator, &entities) catch |err| {
-        log.err("saving chests and furnaces failed: {t}", .{err});
+    game.encodeEntities(&entities) catch |err| {
+        log.err("saving chests, furnaces and dropped items failed: {t}", .{err});
         return;
     };
-    world.saveEntities(entities.items) catch |err| log.err("saving chests and furnaces failed: {t}", .{err});
+    world.saveEntities(entities.items) catch |err| log.err("saving chests, furnaces and dropped items failed: {t}", .{err});
 }
 
-/// The world's saved chests and furnaces, or none.
-fn restoreContainers(world: *World, game: *Game) void {
+/// The world's saved chests, furnaces and dropped items, or none.
+fn restoreEntities(world: *World, game: *Game) void {
     game.containers.clear();
+    game.items.items.clearRetainingCapacity();
     const data = world.savedEntities(game.allocator) orelse return;
     defer game.allocator.free(data);
-    game.containers.decode(game.allocator, data) catch |err| {
-        log.err("entities.dat is damaged ({t}); some chests and furnaces start empty", .{err});
+    game.decodeEntities(data) catch |err| {
+        log.err("entities.dat is damaged ({t}); some chests, furnaces or dropped items are lost", .{err});
     };
 }
 
 /// Puts the player where the world's save left it, or at the spawn point with an empty
 /// hotbar in a new world (keeping the game mode).
 fn restorePlayer(world: *World, player: *Player, camera: *Camera, settings: *Settings, game: *Game) void {
-    game.items.items.clearRetainingCapacity();
     game.mining = null;
+    game.mobs.clear();
     game.screen = null;
     game.craft = @splat(.{});
     game.cursor = .{};
     game.container = null;
     game.hurt_timer = 0;
-    restoreContainers(world, game);
+    restoreEntities(world, game);
     const saved = world.savedPlayer() orelse {
         player.* = .init(game.spawn);
         camera.position = player.eye(1);
         game.health = Game.max_health;
+        game.hunger = Game.max_hunger;
+        game.exhaustion = 0;
         game.inventory = .{};
         game.setMode(game.mode, player);
         return;
@@ -713,6 +759,8 @@ fn restorePlayer(world: *World, player: *Player, camera: *Camera, settings: *Set
     camera.position = player.eye(1);
     settings.time_of_day = saved.time_of_day;
     game.health = if (saved.health == 0) Game.max_health else @min(saved.health, Game.max_health);
+    game.hunger = @min(saved.hunger, Game.max_hunger);
+    game.exhaustion = 0;
     game.inventory = saved.inventory;
     game.setMode(if (saved.creative) .creative else .survival, player);
     if (game.mode == .creative) player.setFlying(saved.flying);

@@ -57,13 +57,19 @@ pub const Batch = struct {
     /// vertical axis. `layers` and `colors` are per face in mesher order (+X, -X, +Y,
     /// -Y, +Z, -Z), textured the way the chunk meshes are.
     pub fn cube(self: *Batch, center: [3]f32, half: f32, yaw: f32, layers: [6]u32, colors: [6]u32) void {
+        self.box(center, @splat(half), yaw, layers, colors);
+    }
+
+    /// A box `2 * half` in size around `center`, otherwise as `cube`; before turning,
+    /// its local +X and +Z are the world's.
+    pub fn box(self: *Batch, center: [3]f32, half: [3]f32, yaw: f32, layers: [6]u32, colors: [6]u32) void {
         const s = @sin(yaw);
         const c = @cos(yaw);
         var corners: [8][3]f32 = undefined;
         for (&corners, 0..) |*corner, i| {
-            const x = if (i & 1 != 0) half else -half;
-            const y = if (i & 2 != 0) half else -half;
-            const z = if (i & 4 != 0) half else -half;
+            const x = if (i & 1 != 0) half[0] else -half[0];
+            const y = if (i & 2 != 0) half[1] else -half[1];
+            const z = if (i & 4 != 0) half[2] else -half[2];
             corner.* = .{ center[0] + x * c - z * s, center[1] + y, center[2] + x * s + z * c };
         }
         for (cube_faces, layers, colors) |face, layer, color| {
