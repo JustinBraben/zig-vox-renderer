@@ -268,6 +268,12 @@ pub const Tile = enum(u8) {
     wooden_shovel,
     stone_shovel,
     iron_shovel,
+    gold_pickaxe,
+    gold_axe,
+    gold_shovel,
+    crystal_pickaxe,
+    crystal_axe,
+    crystal_shovel,
 
     pub const count = @typeInfo(Tile).@"enum".fields.len;
     pub const crack_stages = 10;

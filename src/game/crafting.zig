@@ -35,7 +35,9 @@ const shaped = [_]Shaped{
     ring(.planks, .chest),
 } ++ tools(.planks, .wooden_pickaxe, .wooden_axe, .wooden_shovel) ++
     tools(.cobblestone, .stone_pickaxe, .stone_axe, .stone_shovel) ++
-    tools(.iron_ingot, .iron_pickaxe, .iron_axe, .iron_shovel);
+    tools(.iron_ingot, .iron_pickaxe, .iron_axe, .iron_shovel) ++
+    tools(.gold_ingot, .gold_pickaxe, .gold_axe, .gold_shovel) ++
+    tools(.crystal, .crystal_pickaxe, .crystal_axe, .crystal_shovel);
 
 const shapeless = [_]Shapeless{
     .{ .inputs = &.{.log}, .result = .planks, .count = 4 },
@@ -164,6 +166,8 @@ fn testGrid(comptime width: usize, rows: []const []const u8) [width * width]Stac
                 'K' => .coal,
                 'O' => .iron_ore,
                 'D' => .dirt,
+                'G' => .gold_ingot,
+                'X' => .crystal,
                 else => unreachable,
             };
             out[y * width + x] = .of(id, 3);
@@ -193,6 +197,13 @@ test "tools need the right shape, and mirrored works" {
     try testing.expectEqual(null, match(&wrong, 3));
     const mixed = testGrid(3, &.{ "CPC", " S ", " S " });
     try testing.expectEqual(null, match(&mixed, 3));
+}
+
+test "gold and crystal make tools" {
+    const gold = testGrid(3, &.{ "GGG", " S ", " S " });
+    try testing.expectEqual(ItemId.gold_pickaxe, match(&gold, 3).?.item);
+    const shovel = testGrid(3, &.{ " X ", " S ", " S " });
+    try testing.expectEqual(ItemId.crystal_shovel, match(&shovel, 3).?.item);
 }
 
 test "a 2×2 grid can't hold a 3-wide recipe" {

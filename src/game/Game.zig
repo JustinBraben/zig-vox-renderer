@@ -250,7 +250,7 @@ pub fn breakTime(id: BlockId, tool: ?Tool) f32 {
 /// Whether breaking `id` with `tool` gives its drop.
 pub fn canHarvest(id: BlockId, tool: ?Tool) bool {
     const tier = id.minTier();
-    return tier == 0 or (fits(id, tool) and tool.?.tier >= tier);
+    return tier == 0 or (fits(id, tool) and tool.?.tier() >= tier);
 }
 
 fn fits(id: BlockId, tool: ?Tool) bool {

@@ -54,6 +54,12 @@ pub const ItemId = enum(u16) {
     wooden_shovel,
     stone_shovel,
     iron_shovel,
+    gold_pickaxe,
+    gold_axe,
+    gold_shovel,
+    crystal_pickaxe,
+    crystal_axe,
+    crystal_shovel,
     _,
 
     comptime {
@@ -132,29 +138,64 @@ pub const ItemId = enum(u16) {
     }
 };
 
-pub const Tool = struct {
-    kind: block.ToolKind,
+/// What a tool is made of, which decides how fast it works, what it can harvest and
+/// how long it lasts.
+pub const Material = enum {
+    wooden,
+    stone,
+    iron,
+    /// fast but soon worn out
+    gold,
+    /// the best and longest lasting, from the rare crystal near the bedrock
+    crystal,
+
     /// 1 wood, 2 stone, 3 iron (`BlockId.minTier`)
-    tier: u2,
+    pub fn tier(self: Material) u2 {
+        return switch (self) {
+            .wooden => 1,
+            .stone, .gold => 2,
+            .iron, .crystal => 3,
+        };
+    }
 
     /// How many times faster than by hand it breaks the blocks it's made for.
-    pub fn speed(self: Tool) f32 {
-        return switch (self.tier) {
-            0 => 1,
-            1 => 2,
-            2 => 4,
-            3 => 6,
+    pub fn speed(self: Material) f32 {
+        return switch (self) {
+            .wooden => 2,
+            .stone => 4,
+            .iron => 6,
+            .gold => 10,
+            .crystal => 8,
         };
     }
 
     /// Blocks it breaks before wearing out.
-    pub fn durability(self: Tool) u16 {
-        return switch (self.tier) {
-            0 => 0,
-            1 => 60,
-            2 => 132,
-            3 => 250,
+    pub fn durability(self: Material) u16 {
+        return switch (self) {
+            .wooden => 60,
+            .stone => 132,
+            .iron => 250,
+            .gold => 40,
+            .crystal => 1000,
         };
+    }
+};
+
+pub const Tool = struct {
+    kind: block.ToolKind,
+    material: Material,
+
+    /// 1 wood, 2 stone, 3 iron (`BlockId.minTier`)
+    pub fn tier(self: Tool) u2 {
+        return self.material.tier();
+    }
+
+    pub fn speed(self: Tool) f32 {
+        return self.material.speed();
+    }
+
+    pub fn durability(self: Tool) u16 {
+        return self.material.durability();
     }
 };
 
@@ -183,15 +224,9 @@ const item_info = blk: {
 fn parseTool(comptime name: []const u8) ?Tool {
     const sep = std.mem.indexOfScalar(u8, name, '_') orelse return null;
     const kind = std.meta.stringToEnum(block.ToolKind, name[sep + 1 ..]) orelse return null;
-    const tier: u2 = if (std.mem.eql(u8, name[0..sep], "wooden"))
-        1
-    else if (std.mem.eql(u8, name[0..sep], "stone"))
-        2
-    else if (std.mem.eql(u8, name[0..sep], "iron"))
-        3
-    else
+    const material = std.meta.stringToEnum(Material, name[0..sep]) orelse
         @compileError("unknown tool material in " ++ name);
-    return .{ .kind = kind, .tier = tier };
+    return .{ .kind = kind, .material = material };
 }
 
 /// Some number of one item, as held in an inventory slot or lying on the ground; empty
@@ -242,8 +277,16 @@ test "blocks and items" {
 }
 
 test "tools" {
-    try testing.expectEqual(Tool{ .kind = .pickaxe, .tier = 2 }, ItemId.stone_pickaxe.tool().?);
-    try testing.expectEqual(Tool{ .kind = .shovel, .tier = 1 }, ItemId.wooden_shovel.tool().?);
+    try testing.expectEqual(Tool{ .kind = .pickaxe, .material = .stone }, ItemId.stone_pickaxe.tool().?);
+    try testing.expectEqual(2, ItemId.stone_pickaxe.tool().?.tier());
+    try testing.expectEqual(Tool{ .kind = .shovel, .material = .wooden }, ItemId.wooden_shovel.tool().?);
+    // gold is fast and fragile, crystal the best
+    const gold = ItemId.gold_pickaxe.tool().?;
+    const crystal = ItemId.crystal_pickaxe.tool().?;
+    try testing.expect(gold.speed() > ItemId.iron_pickaxe.tool().?.speed());
+    try testing.expect(gold.durability() < ItemId.wooden_pickaxe.tool().?.durability());
+    try testing.expectEqual(3, crystal.tier());
+    try testing.expect(crystal.durability() > ItemId.iron_pickaxe.tool().?.durability());
     try testing.expectEqual(null, ItemId.iron_ingot.tool());
     try testing.expectEqual(1, ItemId.iron_axe.maxStack());
     try testing.expectEqual(64, ItemId.stick.maxStack());

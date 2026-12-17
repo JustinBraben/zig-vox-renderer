@@ -168,7 +168,8 @@ fn texel(tile: Tile, x: i32, y: i32) Rgba {
             if (x >= 7 and x <= 8 and y >= 4 and y <= 7) break :blk if (y == 7) scale(metal, 0.7) else metal;
             break :blk p;
         },
-        .stick, .coal, .iron_ingot, .gold_ingot, .crystal, .wooden_pickaxe, .stone_pickaxe, .iron_pickaxe, .wooden_axe, .stone_axe, .iron_axe, .wooden_shovel, .stone_shovel, .iron_shovel => itemTexel(tile, x, y, seed),
+        // the icons of items that aren't blocks, from `crystal` on
+        else => itemTexel(tile, x, y, seed),
         .crack_0, .crack_1, .crack_2, .crack_3, .crack_4, .crack_5, .crack_6, .crack_7, .crack_8, .crack_9 => blk: {
             const stage = @intFromEnum(tile) - @intFromEnum(Tile.crack_0);
             const appears = crackMap()[@intCast(y)][@intCast(x)];
@@ -356,6 +357,34 @@ const gem_mask: Mask = .{
 
 const stick_color = rgb(0x8a, 0x64, 0x38);
 
+/// Mask and head color of a tool's icon from its name, "<material>_<kind>"; null when
+/// the name isn't a tool's. Called at compile time.
+fn toolIcon(name: []const u8) ?struct { *const Mask, u32 } {
+    const sep = std.mem.indexOfScalar(u8, name, '_') orelse return null;
+    const mask: *const Mask = if (std.mem.eql(u8, name[sep + 1 ..], "pickaxe"))
+        &pickaxe_mask
+    else if (std.mem.eql(u8, name[sep + 1 ..], "axe"))
+        &axe_mask
+    else if (std.mem.eql(u8, name[sep + 1 ..], "shovel"))
+        &shovel_mask
+    else
+        return null;
+    const material = name[0..sep];
+    const color: u32 = if (std.mem.eql(u8, material, "wooden"))
+        BlockId.planks.color()
+    else if (std.mem.eql(u8, material, "stone"))
+        rgb(0x8c, 0x8c, 0x90)
+    else if (std.mem.eql(u8, material, "iron"))
+        rgb(0xdc, 0xdc, 0xe0)
+    else if (std.mem.eql(u8, material, "gold"))
+        rgb(0xf4, 0xcc, 0x40)
+    else if (std.mem.eql(u8, material, "crystal"))
+        BlockId.crystal_ore.color()
+    else
+        @panic("unknown tool material");
+    return .{ mask, color };
+}
+
 /// An item icon on a clear background: its mask filled with the material color, with
 /// a dark rim and light up-left edges so it reads at small sizes.
 fn itemTexel(tile: Tile, x: i32, y: i32, seed: u32) Rgba {
@@ -365,16 +394,8 @@ fn itemTexel(tile: Tile, x: i32, y: i32, seed: u32) Rgba {
         .iron_ingot => .{ &ingot_mask, rgb(0xd8, 0xd8, 0xdc) },
         .gold_ingot => .{ &ingot_mask, rgb(0xf4, 0xcc, 0x40) },
         .crystal => .{ &gem_mask, BlockId.crystal_ore.color() },
-        .wooden_pickaxe => .{ &pickaxe_mask, BlockId.planks.color() },
-        .stone_pickaxe => .{ &pickaxe_mask, rgb(0x8c, 0x8c, 0x90) },
-        .iron_pickaxe => .{ &pickaxe_mask, rgb(0xdc, 0xdc, 0xe0) },
-        .wooden_axe => .{ &axe_mask, BlockId.planks.color() },
-        .stone_axe => .{ &axe_mask, rgb(0x8c, 0x8c, 0x90) },
-        .iron_axe => .{ &axe_mask, rgb(0xdc, 0xdc, 0xe0) },
-        .wooden_shovel => .{ &shovel_mask, BlockId.planks.color() },
-        .stone_shovel => .{ &shovel_mask, rgb(0x8c, 0x8c, 0x90) },
-        .iron_shovel => .{ &shovel_mask, rgb(0xdc, 0xdc, 0xe0) },
-        else => unreachable,
+        // block tiles never get here; magenta if one does
+        inline else => |t| comptime toolIcon(@tagName(t)) orelse .{ &lump_mask, rgb(0xff, 0x00, 0xff) },
     };
     const at = struct {
         fn f(m: *const Mask, px: i32, py: i32) u8 {

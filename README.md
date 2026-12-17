@@ -35,13 +35,13 @@ New worlds start in **survival**: blocks take time to break and drop an item to 
 The inventory holds 36 slots: the hotbar and a 27-slot backpack, opened with E. The inventory screen has a 2×2 crafting grid; a crafting table (four planks) gives a 3×3 one when right-clicked. In creative the inventory screen shows every item instead, and clicking one takes a stack.
 
 - log → 4 planks; two planks stacked → 4 sticks; 2×2 planks → crafting table
-- pickaxe (three of the material over two sticks), axe and shovel in wood (planks), stone (cobblestone) and iron (ingots)
+- pickaxe (three of the material over two sticks), axe and shovel in wood (planks), stone (cobblestone), iron (ingots), gold (ingots) and crystal
 - coal over a stick → 4 lamps
 - eight cobblestone around an empty middle → furnace; eight planks the same way → chest
 
 A chest holds 27 stacks. A furnace smelts what's in its top slot, burning the fuel below it, one item every 5 seconds: iron and gold ore into ingots, sand into glass, cobblestone into stone, logs into coal. Coal burns for 8 items, logs and planks for 1.5, a stick for half of one. Furnaces keep going while you're away, and breaking a chest or furnace drops everything in it.
 
-The right tool breaks blocks faster: a pickaxe for stone and ores, an axe for wood, a shovel for dirt, sand and gravel. Stone and ores need a pickaxe, or they take much longer and drop nothing: coal needs a wooden one, iron a stone one, gold and crystal an iron one. Coal ore drops coal, crystal ore drops crystal. Tools wear out, one use per block broken.
+The right tool breaks blocks faster: a pickaxe for stone and ores, an axe for wood, a shovel for dirt, sand and gravel. Stone and ores need a pickaxe, or they take much longer and drop nothing: coal needs a wooden one, iron a stone one, gold and crystal an iron one. Coal ore drops coal, crystal ore drops crystal. Tools wear out, one use per block broken. Gold tools are the fastest but wear out sooner than wooden ones, and dig like stone ones; crystal tools are almost as fast, dig everything and last four times as long as iron.
 
 ## Caves
 
