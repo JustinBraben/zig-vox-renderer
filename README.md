@@ -20,13 +20,32 @@ The game starts on a title screen over the world you played last. Pick one of yo
 
 ## Controls
 
-Esc opens the pause menu: back to the game, the settings and debug windows (the mouse stays free for them; click the world to play again, or Esc for the menu), save and quit to the title screen, or quit. The game is paused while the menu is open, and when the window loses focus.
+| Key | Action |
+| --- | --- |
+| W A S D | Move |
+| Space | Jump; swim up in water; fly up |
+| Ctrl | Fly down |
+| Shift | Sprint |
+| Left mouse | Break a block (hold in survival) or hit a shade |
+| Right mouse | Place a block, eat the food in hand, or open a crafting table, chest or furnace |
+| Middle mouse | Pick the targeted block (creative) |
+| Mouse wheel / 1-9 | Choose a hotbar slot |
+| Q | Throw the selected item |
+| E | Open the inventory (E or Esc closes it) |
+| G | Switch between survival and creative |
+| F | Toggle flying (creative) |
+| P | Toggle peaceful (no shades) |
+| Esc | Open the pause menu |
 
-- WASD: move, Space: jump (swim up in water, up while flying), Ctrl: down while flying, Shift: sprint
-- Left mouse: break block (hold in survival) or hit a shade, right mouse: place block, eat the food in hand (or open a crafting table, chest or furnace), Q: throw the selected item
-- Mouse wheel / 1-9: hotbar slot, middle mouse: pick the targeted block (creative)
-- E: open the inventory (E or Esc closes it). Left click picks up or puts down a stack, right click picks up half or puts down one, shift-click moves a stack between the hotbar and the backpack (or into an open chest or furnace, and back, or puts armor on and takes it off), or crafts as many as fit
-- G: switch between survival and creative, F: toggle flying (creative)
+In the inventory and other screens:
+
+| Mouse | Action |
+| --- | --- |
+| Left click | Pick up or put down a stack |
+| Right click | Pick up half a stack, or put down one |
+| Shift-click | Move a stack between the hotbar and the backpack (or into an open chest or furnace, and back); put armor on or take it off; craft as many as fit |
+
+The pause menu has: back to the game, the settings and debug windows (the mouse stays free for them; click the world to play again, or Esc for the menu), save and quit to the title screen, and quit. The game is paused while the menu is open, and when the window loses focus.
 
 ## Game modes
 
@@ -38,7 +57,7 @@ In survival the apples next to the hearts empty slowly as you play: a little sta
 
 ## Shades
 
-In survival, shades come out wherever it is dark: in caves, and everywhere at night. They wander until you come within about 20 blocks, then walk after you (a little slower than you walk) and hit for a heart and a half, knocking you back. Hit them back with left click: a hand takes 16 hits, an axe a few, a sword fewest (wood and gold 4 damage, stone 5, iron 6, crystal 7). Swords and other tools wear one use per hit. A shade drops up to two coal. Daylight under the open sky burns them away, light from lamps keeps them from spawning, and they vanish once you are far away. In creative they leave you alone. Shades aren't saved.
+In survival, shades come out wherever it is dark: in caves, and everywhere at night. They wander until you come within about 20 blocks, then walk after you (a little slower than you walk) and hit for a heart and a half, knocking you back. Hit them back with left click: a hand takes 16 hits, an axe a few, a sword fewest (wood and gold 4 damage, stone 5, iron 6, crystal 7). Swords and other tools wear one use per hit. A shade drops up to two coal. Daylight under the open sky burns them away, light from lamps keeps them from spawning, and they vanish once you are far away. In creative they leave you alone. **Peaceful** (P, or the checkbox in the pause menu) keeps survival as it is but without shades: turning it on clears away any around and no more spawn until you turn it off. It lasts until you quit and isn't saved with the world. Shades aren't saved.
 
 ## Armor
 

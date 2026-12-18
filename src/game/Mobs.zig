@@ -98,6 +98,12 @@ pub fn count(registry: *const Registry) usize {
     return registry.len(Shade);
 }
 
+/// Removes every shade.
+pub fn clear(registry: *Registry) void {
+    var it = registry.view(.{ Body, Shade });
+    while (it.next()) |e| registry.destroy(e);
+}
+
 /// Advances every shade one fixed step around `player`; with `hostile` (survival) they
 /// spawn, chase and hit, otherwise they only wander. `world.isSolid`, `world.isWater`
 /// as for the player, and `world.getLight(x, y, z) ?u8` (sky light in the high 4 bits,

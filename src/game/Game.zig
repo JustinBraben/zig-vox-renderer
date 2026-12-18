@@ -123,6 +123,8 @@ pub const Events = struct {
 
 allocator: Allocator,
 mode: Mode = .survival,
+/// no shades: none spawn and any around are gone (survival is otherwise unchanged)
+peaceful: bool = false,
 inventory: Inventory = .{},
 health: u8 = max_health,
 hunger: u8 = max_hunger,
@@ -167,6 +169,12 @@ pub fn setMode(self: *Game, mode: Mode, player: *Player) void {
     }
 }
 
+/// Turns peaceful on or off; turning it on clears away the shades.
+pub fn setPeaceful(self: *Game, peaceful: bool) void {
+    self.peaceful = peaceful;
+    if (peaceful) Mobs.clear(&self.registry);
+}
+
 /// One fixed step, after the player's: fall damage, dropped items, healing, dying.
 /// `world` as for `Items.step`.
 pub fn step(self: *Game, world: anytype, player: *Player, dt: f64) Events {
@@ -209,10 +217,10 @@ pub fn step(self: *Game, world: anytype, player: *Player, dt: f64) Events {
 }
 
 /// One fixed step of the shades (Mobs.zig), after the player's: they spawn, chase and
-/// hit in survival. `world` as for `Mobs.step`; `daylight` 0 at night to 1 by day.
+/// hit in survival unless peaceful. `world` as for `Mobs.step`; `daylight` 0 at night to 1 by day.
 pub fn stepMobs(self: *Game, world: anytype, player: *Player, daylight: f32, dt: f64) !void {
     self.attack_timer = @max(self.attack_timer - @as(f32, @floatCast(dt)), 0);
-    const ev = try self.mobs.step(&self.registry, world, player, self.mode == .survival, .{ .daylight = daylight }, dt);
+    const ev = try self.mobs.step(&self.registry, world, player, self.mode == .survival and !self.peaceful, .{ .daylight = daylight }, dt);
     if (ev.damage == 0) return;
     self.hurt(self.inventory.absorb(ev.damage));
     player.velocity += ev.knock;
@@ -1091,6 +1099,24 @@ test "shades hurt and push the player; swords kill them faster and they drop coa
     }
     try testing.expect(drops > 5 and drops < 40);
     try testing.expectEqual(ItemId.crystal_sword.tool().?.durability() - 60, game.inventory.slots[0].durability);
+}
+
+test "peaceful clears the shades, and none spawn or hit" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    var player = Player.init(.{ 0.5, 0, 0.5 });
+    _ = try game.mobs.spawn(&game.registry, .{ 1.5, 0, 0.5 });
+    _ = try game.mobs.spawn(&game.registry, .{ 3.5, 0, 0.5 });
+    game.setPeaceful(true);
+    try testing.expectEqual(0, Mobs.count(&game.registry));
+
+    // one left over (or spawned some other way) does no harm, and none spawn in the dark
+    _ = try game.mobs.spawn(&game.registry, .{ 1.5, 0, 0.5 });
+    for (0..1000) |_| try game.stepMobs(&world, &player, 0, test_dt);
+    try testing.expectEqual(max_health, game.health);
+    try testing.expectEqual(1, Mobs.count(&game.registry));
 }
 
 test "armor goes on by shift-click, right click or the cursor, and softens hits from shades" {

@@ -316,6 +316,8 @@ pub fn main(init: std.process.Init) !void {
                         if (game.mode == .creative) player.setFlying(!player.flying);
                     } else if (sc == c.SDL_SCANCODE_G) {
                         game.setMode(if (game.mode == .creative) .survival else .creative, &player);
+                    } else if (sc == c.SDL_SCANCODE_P) {
+                        game.setPeaceful(!game.peaceful);
                     } else if (sc == c.SDL_SCANCODE_Q) {
                         throw_block = true;
                     } else if (sc >= c.SDL_SCANCODE_1 and sc <= c.SDL_SCANCODE_9) {
@@ -600,6 +602,7 @@ pub fn main(init: std.process.Init) !void {
             } else null,
         });
         if (bench == null and menu.screen == null) perf.draw(&perf_history, &settings.show_perf);
+        menu.peaceful = game.peaceful;
         const menu_action = menu_ui.draw(&menu);
         _ = try win.end(.{});
         const recorded = try renderer.endFrame();
@@ -685,6 +688,7 @@ pub fn main(init: std.process.Init) !void {
                 captured = setCaptured(window, true);
             },
             .show_debug => menu.screen = null,
+            .toggle_peaceful => game.setPeaceful(!game.peaceful),
             .to_title => {
                 saveGame(&world, &player, &camera, &settings, &game);
                 in_world = false;

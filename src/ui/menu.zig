@@ -16,6 +16,8 @@ pub const State = struct {
     /// the seed and mode for "Create world"
     new_seed: u64 = 0,
     new_creative: bool = false,
+    /// whether the game is in peaceful (shown in the pause menu)
+    peaceful: bool = false,
 
     pub fn exists(self: *const State, seed: u64) bool {
         for (self.worlds) |w| if (w.seed == seed) return true;
@@ -31,6 +33,8 @@ pub const Action = union(enum) {
     back_to_game,
     /// close the pause menu but keep the mouse free, for the debug windows
     show_debug,
+    /// turn peaceful (no shades) on or off
+    toggle_peaceful,
     /// save and go back to the title screen
     to_title,
     quit,
@@ -66,7 +70,7 @@ pub fn draw(state: *State) Action {
 
     switch (screen) {
         .title => title(state, &action),
-        .paused => paused(&action),
+        .paused => paused(state, &action),
     }
     return action;
 }
@@ -115,9 +119,11 @@ fn title(state: *State, action: *Action) void {
     if (dvui.button(@src(), "Quit", .{}, .{ .expand = .horizontal })) action.* = .quit;
 }
 
-fn paused(action: *Action) void {
+fn paused(state: *const State, action: *Action) void {
     dvui.labelNoFmt(@src(), "Paused", .{}, .{ .font = dvui.Font.theme(.title).larger(6), .gravity_x = 0.5, .margin = .{ .h = 12 } });
     if (dvui.button(@src(), "Back to game", .{}, .{ .expand = .horizontal, .style = .highlight })) action.* = .back_to_game;
+    var peaceful = state.peaceful;
+    if (dvui.checkbox(@src(), &peaceful, "Peaceful: no shades (P)", .{ .margin = .{ .y = 4, .h = 4 } })) action.* = .toggle_peaceful;
     if (dvui.button(@src(), "Settings and debug windows", .{}, .{ .expand = .horizontal })) action.* = .show_debug;
     if (dvui.button(@src(), "Save and quit to title", .{}, .{ .expand = .horizontal })) action.* = .to_title;
     if (dvui.button(@src(), "Quit game", .{}, .{ .expand = .horizontal })) action.* = .quit;

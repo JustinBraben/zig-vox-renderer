@@ -84,13 +84,17 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
         dvui.labelNoFmt(@src(), "WASD: move, Space: jump / up, Ctrl: down, Shift: sprint", .{}, .{});
         dvui.labelNoFmt(@src(), "LMB: break (hold in survival), RMB: place, Q: throw", .{}, .{});
         dvui.labelNoFmt(@src(), "wheel / 1-9: slot, MMB: pick block (creative)", .{}, .{});
-        dvui.labelNoFmt(@src(), "G: survival / creative, F: fly (creative)", .{}, .{});
+        dvui.labelNoFmt(@src(), "G: survival / creative, F: fly (creative), P: peaceful", .{}, .{});
         {
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
             defer row.deinit();
             dvui.labelNoFmt(@src(), "Mode", .{}, .{ .gravity_y = 0.5 });
             if (dvui.radio(@src(), game.mode == .survival, "Survival", .{})) game.setMode(.survival, player);
             if (dvui.radio(@src(), game.mode == .creative, "Creative", .{})) game.setMode(.creative, player);
+        }
+        {
+            var peaceful = game.peaceful;
+            if (dvui.checkbox(@src(), &peaceful, "Peaceful: no shades (P)", .{})) game.setPeaceful(peaceful);
         }
         if (game.mode == .survival) dvui.label(@src(), "health {d} / {d}", .{ game.health, Game.max_health }, .{});
         if (game.mode == .survival) dvui.label(@src(), "hunger {d} / {d}", .{ game.hunger, Game.max_hunger }, .{});
