@@ -86,29 +86,6 @@ pub fn main(init: std.process.Init) !void {
 
     var settings: Settings = .{};
 
-    var wave_spec: c.SDL_AudioSpec = .{};
-    var wave_sound: ?[*]u8 = null;
-    var wave_soundlen: u32 = 0;
-    var stream: *c.SDL_AudioStream = undefined;
-    const audio_sample_path = "./assets/audio/MouthPop_AP1.1188.wav";
-
-    if (!c.SDL_LoadWAV(audio_sample_path, &wave_spec, &wave_sound, &wave_soundlen)) {
-        log.err("SDL_LoadWAV failed: {s}, with file: {s}", .{ c.SDL_GetError(), audio_sample_path });
-        return error.SdlAudioFailed;
-    }
-    defer c.SDL_free(@ptrCast(wave_sound));
-
-    stream = c.SDL_OpenAudioDeviceStream(
-        c.SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
-        &wave_spec,
-        null,
-        null,
-    ) orelse {
-        log.err("Failed to open audio stream: {s}", .{c.SDL_GetError()});
-        return error.SdlAudioFailed;
-    };
-    defer c.SDL_DestroyAudioStream(stream);
-    _ = c.SDL_SetAudioStreamGain(stream, settings.master_volume);
     var sounds = Sounds.init(gpa, settings.master_volume);
     defer sounds.deinit();
 
@@ -446,8 +423,7 @@ pub fn main(init: std.process.Init) !void {
         var changed = false;
         if (try game.dig(&world, target, break_held, break_click, @min(dt_ms, 250) / 1000)) {
             changed = true;
-            _ = c.SDL_PutAudioStreamData(stream, wave_sound, @intCast(wave_soundlen));
-            _ = c.SDL_ResumeAudioDevice(c.SDL_GetAudioStreamDevice(stream));
+            sounds.playDig();
         }
         if (place_block and !changed) {
             const fed = .{ game.hunger, game.health };
@@ -725,7 +701,6 @@ pub fn main(init: std.process.Init) !void {
             last_save_ns = now_ns;
         }
         if (actions.volume_changed) {
-            _ = c.SDL_SetAudioStreamGain(stream, settings.master_volume);
             sounds.setGain(settings.master_volume);
         }
         if (bench) |*b| if (b.frame(&world.stats, &lod.stats, arena.used, dt_ms, now_ns)) break :main_loop;

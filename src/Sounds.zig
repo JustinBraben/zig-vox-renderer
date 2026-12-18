@@ -19,9 +19,14 @@ device: c.SDL_AudioDeviceID = 0,
 streams: [voices]?*c.SDL_AudioStream = @splat(null),
 next: usize = 0,
 clips: [effect_count][]f32 = @splat(&.{}),
+/// the recorded dig sound, owned by SDL; empty when it failed to load
+dig_wav: []u8 = &.{},
+dig_stream: ?*c.SDL_AudioStream = null,
 
-/// Renders the effects and opens the default playback device at `gain`; logs and stays
-/// silent when that fails.
+const dig_wav_path = "./assets/audio/MouthPop_AP1.1188.wav";
+
+/// Renders the effects, loads the recorded ones and opens the default playback device
+/// at `gain`; logs and stays silent when that fails.
 pub fn init(allocator: std.mem.Allocator, gain: f32) Sounds {
     var self: Sounds = .{ .allocator = allocator };
     for (std.enums.values(synth.Effect), &self.clips) |effect, *clip| {
@@ -48,11 +53,37 @@ pub fn init(allocator: std.mem.Allocator, gain: f32) Sounds {
         }
         stream.* = s;
     }
+    self.loadDigWav();
     self.setGain(gain);
     return self;
 }
 
+fn loadDigWav(self: *Sounds) void {
+    var spec: c.SDL_AudioSpec = .{};
+    var buf: ?[*]u8 = null;
+    var len: u32 = 0;
+    if (!c.SDL_LoadWAV(dig_wav_path, &spec, &buf, &len)) {
+        log.err("loading {s} failed: {s}", .{ dig_wav_path, c.SDL_GetError() });
+        return;
+    }
+    const s = c.SDL_CreateAudioStream(&spec, null) orelse {
+        log.err("creating an audio stream failed: {s}", .{c.SDL_GetError()});
+        c.SDL_free(buf);
+        return;
+    };
+    if (!c.SDL_BindAudioStream(self.device, s)) {
+        log.err("binding an audio stream failed: {s}", .{c.SDL_GetError()});
+        c.SDL_DestroyAudioStream(s);
+        c.SDL_free(buf);
+        return;
+    }
+    self.dig_wav = buf.?[0..len];
+    self.dig_stream = s;
+}
+
 pub fn deinit(self: *Sounds) void {
+    if (self.dig_stream) |s| c.SDL_DestroyAudioStream(s);
+    if (self.dig_wav.len != 0) c.SDL_free(self.dig_wav.ptr);
     for (self.streams) |stream| if (stream) |s| c.SDL_DestroyAudioStream(s);
     if (self.device != 0) c.SDL_CloseAudioDevice(self.device);
     for (self.clips) |clip| self.allocator.free(clip);
@@ -77,4 +108,10 @@ pub fn play(self: *Sounds, effect: synth.Effect) void {
     const s = self.streams[voice] orelse return;
     _ = c.SDL_ClearAudioStream(s);
     _ = c.SDL_PutAudioStreamData(s, clip.ptr, @intCast(clip.len * @sizeOf(f32)));
+}
+
+/// Queues the recorded dig sound after any that is still playing.
+pub fn playDig(self: *Sounds) void {
+    const s = self.dig_stream orelse return;
+    _ = c.SDL_PutAudioStreamData(s, self.dig_wav.ptr, @intCast(self.dig_wav.len));
 }
