@@ -193,11 +193,8 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
         {
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
             defer row.deinit();
-            var seed: f32 = @floatFromInt(settings.seed);
             dvui.labelNoFmt(@src(), "Seed", .{}, .{ .gravity_y = 0.5 });
-            if (dvui.textEntryNumber(@src(), f32, .{ .value = &seed, .min = 0, .max = 1e9 }, .{ .expand = .horizontal }).value == .Valid) {
-                settings.seed = @intFromFloat(seed);
-            }
+            _ = dvui.textEntryNumber(@src(), u64, .{ .value = &settings.seed }, .{ .expand = .horizontal });
         }
         {
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
