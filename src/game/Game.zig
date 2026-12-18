@@ -23,6 +23,7 @@ const Mobs = @import("Mobs.zig");
 const entities = @import("entities.zig");
 const Entity = entities.Entity;
 const Registry = entities.Registry;
+const Health = entities.Health;
 const sprites = @import("../gfx.zig").sprites;
 const crafting = @import("crafting.zig");
 const smelting = @import("smelting.zig");
@@ -126,7 +127,7 @@ mode: Mode = .survival,
 /// no shades: none spawn and any around are gone (survival is otherwise unchanged)
 peaceful: bool = false,
 inventory: Inventory = .{},
-health: u8 = max_health,
+health: Health = .full(max_health),
 hunger: u8 = max_hunger,
 /// builds up with effort; every `exhaustion_per_point` costs a hunger point
 exhaustion: f32 = 0,
@@ -140,8 +141,6 @@ containers: Containers = .{},
 container: ?[3]i32 = null,
 mining: ?Mining = null,
 regen_timer: f32 = 0,
-/// counts down from `hurt_seconds` after taking damage
-hurt_timer: f32 = 0,
 /// where the player comes back after dying
 spawn: Pos,
 screen: ?Screen = null,
@@ -163,6 +162,12 @@ pub fn init(allocator: Allocator, spawn: Pos) Game {
 pub fn deinit(self: *Game) void {
     self.registry.deinit();
     self.containers.deinit(self.allocator);
+}
+
+/// Takes away every entity: shades, dropped items, chests and furnaces.
+pub fn clearEntities(self: *Game) void {
+    self.registry.clear();
+    self.containers.forget();
 }
 
 pub fn setMode(self: *Game, mode: Mode, player: *Player) void {
@@ -188,30 +193,30 @@ pub fn step(self: *Game, world: anytype, player: *Player, dt: f64) Events {
         if (self.mode == .survival and fall > safe_fall) self.hurt(@intFromFloat(@ceil(fall - safe_fall)));
     }
     Items.step(&self.registry, world, dt);
-    self.containers.step(@floatCast(dt));
+    Containers.step(&self.registry, @floatCast(dt));
     events.picked = Items.collect(&self.registry, player, &self.inventory);
 
     const seconds: f32 = @floatCast(dt);
-    self.hurt_timer = @max(self.hurt_timer - seconds, 0);
+    self.health.tick(seconds);
     if (self.mode == .survival and !player.flying) {
         const d = player.position - player.prev_position;
         const moved: f32 = @floatCast(@sqrt(d[0] * d[0] + d[2] * d[2]));
         const sprinting = moved / seconds > (Player.walk_speed + Player.sprint_speed) / 2.0;
         self.exhaust(seconds * exhaustion_idle + moved * @as(f32, if (sprinting) exhaustion_sprint else exhaustion_walk));
     }
-    if (self.health == 0) {
+    if (self.health.dead()) {
         self.respawn(player);
         events.died = true;
     } else if (self.mode != .survival) {
         self.regen_timer = 0;
-    } else if (self.health < max_health and self.hunger >= regen_hunger) {
+    } else if (!self.health.isFull() and self.hunger >= regen_hunger) {
         self.regen_timer += seconds;
         if (self.regen_timer >= regen_seconds) {
-            self.health += 1;
+            self.health.heal(1);
             self.regen_timer = 0;
             self.exhaust(exhaustion_heal);
         }
-    } else if (self.hunger == 0 and self.health > 1) {
+    } else if (self.hunger == 0 and self.health.points > 1) {
         self.regen_timer += seconds;
         // hurt() starts the timer over
         if (self.regen_timer >= starve_seconds) self.hurt(1);
@@ -299,24 +304,23 @@ pub fn eat(self: *Game) bool {
     if (self.mode != .survival) return false;
     const id = self.inventory.held() orelse return false;
     const food = id.food() orelse return false;
-    const heals = food.health > 0 and self.health < max_health;
+    const heals = food.health > 0 and !self.health.isFull();
     if (self.hunger >= max_hunger and !heals) return false;
     self.hunger = @min(max_hunger, self.hunger + food.hunger);
-    self.health = @min(max_health, self.health + food.health);
+    self.health.heal(food.health);
     _ = self.inventory.takeOne();
     return true;
 }
 
 pub fn hurt(self: *Game, amount: u32) void {
-    self.health -|= @intCast(@min(amount, max_health));
-    self.hurt_timer = hurt_seconds;
+    self.health.hurt(amount, hurt_seconds);
     self.regen_timer = 0;
 }
 
 /// Back at the spawn point with full health; the hotbar is kept.
 fn respawn(self: *Game, player: *Player) void {
     player.* = .init(self.spawn);
-    self.health = max_health;
+    self.health.points = max_health;
     self.hunger = max_hunger;
     self.exhaustion = 0;
     self.mining = null;
@@ -325,7 +329,7 @@ fn respawn(self: *Game, player: *Player) void {
 /// The chests, furnaces and dropped items, as saved in `entities.dat`: the containers
 /// (Containers.zig), then the items (Items.zig).
 pub fn encodeEntities(self: *const Game, out: *std.ArrayList(u8)) !void {
-    try self.containers.encode(self.allocator, out);
+    try self.containers.encode(&self.registry, self.allocator, out);
     try Items.encode(&self.registry, self.allocator, out);
 }
 
@@ -334,7 +338,7 @@ pub fn encodeEntities(self: *const Game, out: *std.ArrayList(u8)) !void {
 /// read so far is kept.
 pub fn decodeEntities(self: *Game, data: []const u8) !void {
     Items.clear(&self.registry);
-    const used = try self.containers.decode(self.allocator, data);
+    const used = try self.containers.decode(&self.registry, data);
     if (used == data.len) return;
     try Items.decode(&self.registry, data[used..]);
 }
@@ -404,11 +408,13 @@ fn dropAt(self: *Game, b: [3]i32, stack: Stack) !void {
 /// The chest or furnace that was at the broken block `b`, if any, goes away and drops
 /// everything it held.
 fn spillContainer(self: *Game, b: [3]i32) !void {
-    var entity = self.containers.remove(b) orelse return;
+    const entity = self.containers.take(b) orelse return;
+    defer self.registry.destroy(entity);
     if (self.container) |open| {
         if (std.meta.eql(open, b)) self.container = null;
     }
-    for (entity.slots()) |stack| {
+    // spawning items doesn't move the container's slots
+    for (Containers.slots(&self.registry, entity)) |stack| {
         if (stack.count > 0) try self.dropAt(b, stack);
     }
 }
@@ -477,7 +483,7 @@ pub fn place(self: *Game, world: anytype, player: *const Player, hit: raycast.Hi
     }
     if (Containers.Kind.of(hit.id)) |kind| {
         // one placed before containers had contents (or lost with a damaged save) starts empty
-        _ = try self.containers.getOrCreate(self.allocator, hit.block, hit.id);
+        _ = try self.containers.getOrCreate(&self.registry, hit.block, hit.id);
         self.container = hit.block;
         self.openScreen(switch (kind) {
             .chest => .chest,
@@ -491,7 +497,7 @@ pub fn place(self: *Game, world: anytype, player: *const Player, hit: raycast.Hi
     if (world.getBlock(p[0], p[1], p[2]) == null) return false;
     if (id.isSolid() and player.intersectsBlock(p[0], p[1], p[2])) return false;
     try world.setBlock(p[0], p[1], p[2], id);
-    if (Containers.Kind.of(id) != null) try self.containers.create(self.allocator, p, id);
+    if (Containers.Kind.of(id) != null) try self.containers.create(&self.registry, p, id);
     if (self.mode == .survival) _ = self.inventory.takeOne();
     return true;
 }
@@ -541,17 +547,14 @@ pub fn closeScreen(self: *Game, player: *const Player, forward: math.Vec3) !void
 pub fn containerSlots(self: *Game) []Stack {
     const pos = self.container orelse return &.{};
     const entity = self.containers.get(pos) orelse return &.{};
-    return entity.slots();
+    return Containers.slots(&self.registry, entity);
 }
 
 /// The open furnace, if a furnace is open.
 pub fn openFurnace(self: *Game) ?*Furnace {
     const pos = self.container orelse return null;
     const entity = self.containers.get(pos) orelse return null;
-    return switch (entity.*) {
-        .furnace => |*f| f,
-        .chest => null,
-    };
+    return self.registry.tryGet(Furnace, entity);
 }
 
 /// The open screen's crafting grid.
@@ -714,6 +717,11 @@ const TestWorld = struct {
 };
 
 const testing = std.testing;
+
+/// The slots of the container at `pos`, if there is one.
+fn containerAt(self: *Game, pos: [3]i32) ?[]Stack {
+    return Containers.slots(&self.registry, self.containers.get(pos) orelse return null);
+}
 const test_dt = 1.0 / 60.0;
 
 fn hitAt(block: [3]i32, id: BlockId) raycast.Hit {
@@ -815,7 +823,7 @@ test "falls hurt in survival only; dying respawns with full health" {
         player.step(&world, .{}, 0, 0, test_dt);
         _ = game.step(&world, &player, test_dt);
     }
-    try testing.expectEqual(max_health - 7, game.health);
+    try testing.expectEqual(max_health - 7, game.health.points);
 
     game.setMode(.creative, &player);
     player = Player.init(.{ 0.5, 10, 0.5 });
@@ -823,7 +831,7 @@ test "falls hurt in survival only; dying respawns with full health" {
         player.step(&world, .{}, 0, 0, test_dt);
         _ = game.step(&world, &player, test_dt);
     }
-    try testing.expectEqual(max_health - 7, game.health);
+    try testing.expectEqual(max_health - 7, game.health.points);
 
     game.setMode(.survival, &player);
     player = Player.init(.{ 30.5, 40, 30.5 });
@@ -833,7 +841,7 @@ test "falls hurt in survival only; dying respawns with full health" {
         died = died or game.step(&world, &player, test_dt).died;
     }
     try testing.expect(died);
-    try testing.expectEqual(max_health, game.health);
+    try testing.expectEqual(max_health, game.health.points);
     try testing.expectEqual(0.5, player.position[0]);
 }
 
@@ -844,9 +852,9 @@ test "heals over time in survival" {
     defer game.deinit();
     var player = Player.init(.{ 0.5, 0, 0.5 });
     game.hurt(3);
-    try testing.expectEqual(max_health - 3, game.health);
+    try testing.expectEqual(max_health - 3, game.health.points);
     for (0..@as(usize, regen_seconds) * 60 + 5) |_| _ = game.step(&world, &player, test_dt);
-    try testing.expectEqual(max_health - 2, game.health);
+    try testing.expectEqual(max_health - 2, game.health.points);
 }
 
 test "tools: the right one is faster, some blocks need one, and they wear out" {
@@ -960,7 +968,7 @@ test "a placed chest opens, holds items, and spills them when broken" {
     try game.closeScreen(&player, .{ 0, 0, 1 });
     try testing.expectEqual(null, game.container);
     try testing.expectEqual(0, game.containerSlots().len);
-    try testing.expectEqual(Stack.of(.coal, 10), game.containers.get(.{ 3, 0, 0 }).?.chest[5]);
+    try testing.expectEqual(Stack.of(.coal, 10), game.containerAt(.{ 3, 0, 0 }).?[5]);
 
     // breaking it drops the chest and both stacks
     try testing.expect(try game.dig(&world, hitAt(.{ 3, 0, 0 }, .chest), true, false, 100));
@@ -1016,14 +1024,12 @@ test "a furnace takes fuel and smeltables by shift-click, and its output can onl
 test "chests, furnaces and dropped items survive saving" {
     var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     defer game.deinit();
-    (try game.containers.getOrCreate(
-        testing.allocator,
+    const chest = try game.containers.getOrCreate(
+        &game.registry,
         .{ 4, 5, 6 },
         .chest,
-    )).chest[3] = .of(
-        .coal,
-        9,
     );
+    Containers.slots(&game.registry, chest)[3] = .of(.coal, 9);
     _ = try Items.spawn(&game.registry, .of(.dirt, 2), .{ 1, 2, 3 }, .{ 0, 0, 0 }, 0);
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
@@ -1032,7 +1038,7 @@ test "chests, furnaces and dropped items survive saving" {
     var loaded = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     defer loaded.deinit();
     try loaded.decodeEntities(data.items);
-    try testing.expectEqual(Stack.of(.coal, 9), loaded.containers.get(.{ 4, 5, 6 }).?.chest[3]);
+    try testing.expectEqual(Stack.of(.coal, 9), loaded.containerAt(.{ 4, 5, 6 }).?[3]);
     try testing.expectEqual(1, Items.count(&loaded.registry));
     try testing.expectEqual(
         Stack.of(.dirt, 2),
@@ -1042,7 +1048,7 @@ test "chests, furnaces and dropped items survive saving" {
     // a file from before dropped items were saved has only the containers
     var old: std.ArrayList(u8) = .empty;
     defer old.deinit(testing.allocator);
-    try game.containers.encode(testing.allocator, &old);
+    try game.containers.encode(&game.registry, testing.allocator, &old);
     try loaded.decodeEntities(old.items);
     try testing.expectEqual(0, Items.count(&loaded.registry));
     try testing.expect(loaded.containers.get(.{ 4, 5, 6 }) != null);
@@ -1068,17 +1074,17 @@ test "hunger drains with effort, and only a full stomach heals" {
     game.hunger = regen_hunger - 1;
     game.hurt(4);
     for (0..@as(usize, regen_seconds) * 60 * 3) |_| _ = game.step(&world, &player, test_dt);
-    try testing.expectEqual(max_health - 4, game.health);
+    try testing.expectEqual(max_health - 4, game.health.points);
     game.hunger = sprint_hunger;
     try testing.expect(!game.canSprint());
     game.hunger = 0;
     for (0..60 * 60 * 2) |_| _ = game.step(&world, &player, test_dt);
-    try testing.expectEqual(1, game.health);
+    try testing.expectEqual(1, game.health.points);
 
     // healing costs hunger
     game.hunger = max_hunger;
     for (0..@as(usize, regen_seconds) * 60 * 4 + 5) |_| _ = game.step(&world, &player, test_dt);
-    try testing.expectEqual(5, game.health);
+    try testing.expectEqual(5, game.health.points);
     try testing.expect(game.hunger < max_hunger);
 }
 
@@ -1103,7 +1109,7 @@ test "eating fills hunger and uses up the food; a golden apple heals" {
     game.hunger = max_hunger;
     game.hurt(10);
     try testing.expect(game.eat());
-    try testing.expectEqual(max_health - 2, game.health);
+    try testing.expectEqual(max_health - 2, game.health.points);
     try testing.expectEqual(null, game.inventory.held());
 }
 
@@ -1133,7 +1139,7 @@ test "shades hurt and push the player; swords kill them faster and they drop coa
     var player = Player.init(.{ 0.5, 0, 0.5 });
     const first = try game.mobs.spawn(&game.registry, .{ 1.5, 0, 0.5 });
     try game.stepMobs(&world, &player, 1, test_dt);
-    try testing.expectEqual(max_health - Mobs.attack_damage, game.health);
+    try testing.expectEqual(max_health - Mobs.attack_damage, game.health.points);
     try testing.expect(player.velocity[0] < 0);
 
     // by hand it takes a hit per health point; a crystal sword three
@@ -1181,7 +1187,7 @@ test "peaceful clears the shades, and none spawn or hit" {
     // one left over (or spawned some other way) does no harm, and none spawn in the dark
     _ = try game.mobs.spawn(&game.registry, .{ 1.5, 0, 0.5 });
     for (0..1000) |_| try game.stepMobs(&world, &player, 0, test_dt);
-    try testing.expectEqual(max_health, game.health);
+    try testing.expectEqual(max_health, game.health.points);
     try testing.expectEqual(1, Mobs.count(&game.registry));
 }
 
@@ -1219,7 +1225,7 @@ test "armor goes on by shift-click, right click or the cursor, and softens hits 
     try game.closeScreen(&player, .{ 0, 0, 1 });
     _ = try game.mobs.spawn(&game.registry, .{ 1.5, 0, 0.5 });
     try game.stepMobs(&world, &player, 0, test_dt);
-    try testing.expectEqual(max_health - 1, game.health);
+    try testing.expectEqual(max_health - 1, game.health.points);
     try testing.expectEqual(
         ItemId.iron_chestplate.maxDurability().? - 1,
         game.inventory.armor[1].durability,
@@ -1243,5 +1249,5 @@ test "falls go straight through armor" {
         player.step(&world, .{}, 0, 0, test_dt);
         _ = game.step(&world, &player, test_dt);
     }
-    try testing.expectEqual(max_health - 7, game.health);
+    try testing.expectEqual(max_health - 7, game.health.points);
 }

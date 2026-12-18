@@ -5,7 +5,7 @@
 //! single blocks, swim and collide just like the player. Stepped at the physics rate;
 //! not saved.
 //!
-//! Each shade is an entity (entities.zig) with a `Body` and a `Shade`; this file keeps
+//! Each shade is an entity (entities.zig) with a `Body`, a `Shade` and a `Health`; this file keeps
 //! only the spawning state and steps, hits and draws them.
 
 const std = @import("std");
@@ -16,6 +16,7 @@ const entities = @import("entities.zig");
 const Entity = entities.Entity;
 const Registry = entities.Registry;
 const Body = entities.Body;
+const Health = entities.Health;
 
 const Pos = @Vector(3, f64);
 
@@ -55,8 +56,6 @@ const burn_seconds = 0.5;
 pub const Shade = struct {
     /// facing, in degrees like the camera's yaw
     yaw: f32,
-    health: u8 = max_health,
-    hurt_timer: f32 = 0,
     attack_timer: f32 = 0,
     /// seconds until the next wandering decision, and whether it walks until then
     wander_timer: f32 = 0,
@@ -90,6 +89,7 @@ pub fn spawn(self: *Mobs, registry: *Registry, position: Pos) !Entity {
     errdefer registry.destroy(e);
     _ = try registry.emplace(Body, e, .init(position));
     _ = try registry.emplace(Shade, e, .{ .yaw = self.rng.random().float(f32) * 360 });
+    _ = try registry.emplace(Health, e, .full(max_health));
     return e;
 }
 
@@ -137,17 +137,27 @@ pub fn step(
     }
 
     var events: Events = .{};
-    var it = registry.view(.{ Body, Shade });
+    var it = registry.view(.{ Body, Shade, Health });
     while (it.next()) |e| {
         const body = it.get(Body, e);
-        const shade = it.get(Shade, e);
+        const health = it.get(Health, e);
         const d = player.position - body.position;
         const far = @sqrt(d[0] * d[0] + d[2] * d[2]) > despawn_distance;
-        if (far or shade.health == 0) {
+        if (far or health.dead()) {
             registry.destroy(e);
             continue;
         }
-        self.think(body, shade, world, player, hostile, env, seconds, &events);
+        self.think(
+            body,
+            it.get(Shade, e),
+            health,
+            world,
+            player,
+            hostile,
+            env,
+            seconds,
+            &events,
+        );
     }
     return events;
 }
@@ -156,6 +166,7 @@ fn think(
     self: *Mobs,
     body: *Body,
     mob: *Shade,
+    health: *Health,
     world: anytype,
     player: *const Player,
     hostile: bool,
@@ -164,7 +175,7 @@ fn think(
     events: *Events,
 ) void {
     const random = self.rng.random();
-    mob.hurt_timer = @max(mob.hurt_timer - seconds, 0);
+    health.tick(seconds);
     mob.attack_timer = @max(mob.attack_timer - seconds, 0);
 
     const d = player.position - body.position;
@@ -185,7 +196,7 @@ fn think(
         if (mob.wandering) input.forward = wander_speed;
     }
     // staggered for a moment after being hit
-    if (mob.hurt_timer > 0) input.forward = 0;
+    if (health.hurting()) input.forward = 0;
     input.jump = mob.stuck or body.in_water;
 
     const before = body.position;
@@ -205,7 +216,8 @@ fn think(
             mob.burn_timer += seconds;
             if (mob.burn_timer >= burn_seconds) {
                 mob.burn_timer = 0;
-                mob.health -|= 1;
+                // burning doesn't stagger
+                health.points -|= 1;
             }
         }
     }
@@ -312,9 +324,8 @@ pub fn raycast(registry: *const Registry, origin: Pos, dir: math.Vec3, reach: f3
 /// towards it). Returns its position if that killed it, and takes it away.
 pub fn hit(registry: *Registry, e: Entity, damage: u8, dir: math.Vec3) ?Pos {
     const body = registry.get(Body, e);
-    const mob = registry.get(Shade, e);
-    mob.health -|= damage;
-    mob.hurt_timer = hurt_seconds;
+    const health = registry.get(Health, e);
+    health.hurt(damage, hurt_seconds);
     const flat = @sqrt(dir[0] * dir[0] + dir[2] * dir[2]);
     if (flat > 0.01) {
         body.velocity[0] = dir[0] / flat * knockback;
@@ -322,7 +333,7 @@ pub fn hit(registry: *Registry, e: Entity, damage: u8, dir: math.Vec3) ?Pos {
     }
     body.velocity[1] = knockback_up;
     body.on_ground = false;
-    if (mob.health > 0) return null;
+    if (!health.dead()) return null;
     const at = body.position;
     registry.destroy(e);
     return at;
@@ -345,10 +356,11 @@ pub fn draw(
     alpha: f64,
     light: anytype,
 ) void {
-    var it = registry.viewConst(.{ Body, Shade });
+    var it = registry.viewConst(.{ Body, Shade, Health });
     while (it.next()) |e| {
         const body = it.get(Body, e);
         const mob = it.get(Shade, e);
+        const health = it.get(Health, e);
         const p = body.prev_position + (body.position - body.prev_position) * @as(Pos, @splat(alpha));
         const origin: math.Vec3 = @floatCast(p - camera);
         const brightness = light.at(p + Pos{ 0, 1, 0 });
@@ -357,7 +369,7 @@ pub fn draw(
         const right = math.Vec3{ @cos(rad), 0, @sin(rad) };
         // legs and arms swing opposite ways while walking
         const swing = @sin(mob.stride * 2.2) * 0.18;
-        const red: f32 = if (mob.hurt_timer > 0) 1 else 0;
+        const red: f32 = if (health.hurting()) 1 else 0;
         const parts = [_]struct { Part, u32 }{
             .{ .{ .half = .{ 0.11, 0.38, 0.11 }, .at = .{ -0.14, 0.38, swing } }, body_color },
             .{ .{ .half = .{ 0.11, 0.38, 0.11 }, .at = .{ 0.14, 0.38, -swing } }, body_color },

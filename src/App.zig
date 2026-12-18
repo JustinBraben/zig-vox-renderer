@@ -590,7 +590,7 @@ pub fn iterate(self: *App) !bool {
         const hours = @min(dt_ms, 250) / 1000 / (settings.day_minutes * 60) * 24;
         settings.time_of_day = @mod(settings.time_of_day + hours, 24);
     }
-    const health_before = game.health;
+    const health_before = game.health.points;
     var picked = false;
     var died = false;
     while (self.physics_time >= physics_dt) : (self.physics_time -= physics_dt) {
@@ -601,7 +601,7 @@ pub fn iterate(self: *App) !bool {
         try game.stepMobs(world, player, settings.daylight(), physics_dt);
     }
     if (picked) self.sounds.play(.pickup);
-    if (died or game.health < health_before) self.sounds.play(.hurt);
+    if (died or game.health.points < health_before) self.sounds.play(.hurt);
     camera.position = player.eye(self.physics_time / physics_dt);
     if (!self.captured) self.break_held = false;
 
@@ -623,10 +623,10 @@ pub fn iterate(self: *App) !bool {
         self.sounds.playDig();
     }
     if (self.place_block and !changed) {
-        const fed = .{ game.hunger, game.health };
+        const fed = .{ game.hunger, game.health.points };
         changed = try game.use(world, player, self.target);
         if (changed) self.sounds.play(.place);
-        if (game.hunger > fed[0] or game.health > fed[1]) self.sounds.play(.eat);
+        if (game.hunger > fed[0] or game.health.points > fed[1]) self.sounds.play(.eat);
     }
     if (self.target) |hit| {
         if (self.pick_block) game.pick(hit);
@@ -708,12 +708,12 @@ pub fn iterate(self: *App) !bool {
     if (self.bench == null and menu.screen != .title) hud.build(&batch, @floatFromInt(swap_extent.width), @floatFromInt(swap_extent.height), .{
         .inventory = &game.inventory,
         .survival = game.mode == .survival,
-        .health = game.health,
+        .health = game.health.points,
         .max_health = Game.max_health,
         .hunger = game.hunger,
         .max_hunger = Game.max_hunger,
         .armor = game.inventory.armorPoints(),
-        .hurt = game.hurt_timer / Game.hurt_seconds,
+        .hurt = game.health.hurt_timer / Game.hurt_seconds,
     });
     if (self.bench == null) if (game.screen) |screen| {
         const width: f32 = @floatFromInt(swap_extent.width);
@@ -1019,7 +1019,7 @@ fn saveGame(
         .flying = player.flying,
         .time_of_day = settings.time_of_day,
         .creative = game.mode == .creative,
-        .health = game.health,
+        .health = game.health.points,
         .hunger = game.hunger,
         .inventory = inventory,
     }) catch |err| log.err("saving the player failed: {t}", .{err});
@@ -1037,7 +1037,7 @@ fn saveGame(
 
 /// The world's saved chests, furnaces and dropped items, or none.
 fn restoreEntities(world: *World, game: *Game) void {
-    game.containers.clear();
+    game.containers.clear(&game.registry);
     const data = world.savedEntities(game.allocator) orelse return;
     defer game.allocator.free(data);
     game.decodeEntities(data) catch |err| {
@@ -1058,18 +1058,18 @@ fn restorePlayer(
     game: *Game,
 ) void {
     game.mining = null;
-    // shades and dropped items; the save brings the items back
-    game.registry.clear();
+    // shades, dropped items, chests and furnaces; the save brings all but the shades back
+    game.clearEntities();
     game.screen = null;
     game.craft = @splat(.{});
     game.cursor = .{};
     game.container = null;
-    game.hurt_timer = 0;
+    game.health.hurt_timer = 0;
     restoreEntities(world, game);
     const saved = world.savedPlayer() orelse {
         player.* = .init(game.spawn);
         camera.position = player.eye(1);
-        game.health = Game.max_health;
+        game.health = .full(Game.max_health);
         game.hunger = Game.max_hunger;
         game.exhaustion = 0;
         game.inventory = .{};
@@ -1081,7 +1081,7 @@ fn restorePlayer(
     camera.pitch = saved.pitch;
     camera.position = player.eye(1);
     settings.time_of_day = saved.time_of_day;
-    game.health = if (saved.health == 0) Game.max_health else @min(saved.health, Game.max_health);
+    game.health.points = if (saved.health == 0) Game.max_health else @min(saved.health, Game.max_health);
     game.hunger = @min(saved.hunger, Game.max_hunger);
     game.exhaustion = 0;
     game.inventory = saved.inventory;

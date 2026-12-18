@@ -175,7 +175,7 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
         if (game.mode == .survival) dvui.label(
             @src(),
             "health {d} / {d}",
-            .{ game.health, Game.max_health },
+            .{ game.health.points, Game.max_health },
             .{},
         );
         if (game.mode == .survival) dvui.label(
