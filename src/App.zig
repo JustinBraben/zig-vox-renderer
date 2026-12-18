@@ -473,6 +473,8 @@ pub fn iterate(self: *App) !bool {
     const game = &self.game;
     const world = &self.world;
     const menu = &self.menu;
+    // closing the last debug window this frame (its X or F3) gives the mouse back to the game
+    const debug_was_open = settings.show_debug or settings.show_perf;
 
     var event: c.SDL_Event = undefined;
     while (c.SDL_PollEvent(&event)) {
@@ -555,6 +557,8 @@ pub fn iterate(self: *App) !bool {
                     game.setMode(if (game.mode == .creative) .survival else .creative);
                 } else if (sc == c.SDL_SCANCODE_P) {
                     game.setPeaceful(!game.peaceful);
+                } else if (sc == c.SDL_SCANCODE_F3) {
+                    settings.show_debug = !settings.show_debug;
                 } else if (sc == c.SDL_SCANCODE_Q) {
                     self.throw_block = true;
                 } else if (sc >= c.SDL_SCANCODE_1 and sc <= c.SDL_SCANCODE_9) {
@@ -568,6 +572,8 @@ pub fn iterate(self: *App) !bool {
                 } else if (menu.screen == null and self.in_world) {
                     menu.screen = .paused;
                 }
+            } else if (!self.captured and !event.key.repeat and event.key.scancode == c.SDL_SCANCODE_F3) {
+                if (menu.screen == null and self.in_world) settings.show_debug = !settings.show_debug;
             },
             else => {},
         }
@@ -928,7 +934,7 @@ pub fn iterate(self: *App) !bool {
     try self.win.begin(self.backend.nanoTime());
     // the debug windows are hidden behind the menus
     var actions: debug_ui.Actions = .{};
-    if (menu.screen == null) actions = debug_ui.draw(settings, game, .{
+    if (menu.screen == null and settings.show_debug) actions = debug_ui.draw(settings, game, .{
         .frame_ms = self.frame_ms,
         .camera = camera,
         .world = world.stats,
@@ -942,6 +948,11 @@ pub fn iterate(self: *App) !bool {
         } else null,
     });
     if (self.bench == null and menu.screen == null) perf.draw(&self.perf_history, &settings.show_perf);
+    if (debug_was_open and !settings.show_debug and !settings.show_perf and
+        !self.captured and self.in_world and menu.screen == null and game.screen == null)
+    {
+        self.captured = setCaptured(window, true);
+    }
     _ = try self.win.end(.{});
     const recorded = try self.renderer.endFrame();
     self.gpu_timer.mark(cmd, frame_index, .ui);
@@ -1031,7 +1042,10 @@ pub fn iterate(self: *App) !bool {
             menu.screen = null;
             self.captured = setCaptured(window, true);
         },
-        .show_debug => menu.screen = null,
+        .show_debug => {
+            settings.show_debug = true;
+            menu.screen = null;
+        },
         .toggle_peaceful => game.setPeaceful(!game.peaceful),
         .to_title => {
             saveGame(world, camera, settings, game);

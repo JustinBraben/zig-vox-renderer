@@ -35,12 +35,12 @@ pub const Actions = struct {
 pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
     var actions: Actions = .{};
 
-    var float = dvui.floatingWindow(@src(), .{}, .{
+    var float = dvui.floatingWindow(@src(), .{ .open_flag = &settings.show_debug }, .{
         .min_size_content = .{ .w = 300, .h = 400 },
         .rect = .{ .x = 10, .y = 10, .w = 320, .h = 640 },
     });
     defer float.deinit();
-    float.dragAreaSet(dvui.windowHeader(.{ .title = "Renderer" }));
+    float.dragAreaSet(dvui.windowHeader(.{ .title = "Renderer", .open_flag = &settings.show_debug }));
 
     var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
     defer scroll.deinit();
