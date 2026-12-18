@@ -1,11 +1,12 @@
 //! Shades: hostile figures of soot that come out of the dark. They spawn in survival
 //! wherever the light is low (caves, and everywhere at night) some way from the player,
 //! wander, chase the player when near and hit in reach. Daylight burns them away; ones
-//! left far behind vanish. Each one's body is a `Player` box, so they walk, jump up
+//! left far behind vanish, and all of them after a few minutes. Each one's body is a `Player` box, so they walk, jump up
 //! single blocks, swim and collide just like the player. Stepped at the physics rate;
 //! not saved.
 //!
-//! Each shade is an entity (entities.zig) with a `Body`, a `Shade` and a `Health`; this file keeps
+//! Each shade is an entity (entities.zig) with a `Body`, a `Shade`, a `Health` and a
+//! `Lifetime`, so even one that stays near goes after `lifetime` seconds; this file keeps
 //! only the spawning state and steps, hits and draws them.
 
 const std = @import("std");
@@ -17,6 +18,7 @@ const Entity = entities.Entity;
 const Registry = entities.Registry;
 const Body = entities.Body;
 const Health = entities.Health;
+const Lifetime = entities.Lifetime;
 
 const Pos = @Vector(3, f64);
 
@@ -32,6 +34,8 @@ const spawn_tries = 2;
 const spawn_min = 20;
 const spawn_max = 44;
 const despawn_distance = 72;
+/// seconds before a shade vanishes, near or not
+pub const lifetime = 180;
 /// they spawn where the light (sky light scaled by daylight, or block light) is at most this
 pub const max_spawn_light = 5;
 /// how near the player has to be to be chased, sideways and up or down
@@ -90,6 +94,7 @@ pub fn spawn(self: *Mobs, registry: *Registry, position: Pos) !Entity {
     _ = try registry.emplace(Body, e, .init(position));
     _ = try registry.emplace(Shade, e, .{ .yaw = self.rng.random().float(f32) * 360 });
     _ = try registry.emplace(Health, e, .full(max_health));
+    _ = try registry.emplace(Lifetime, e, .{ .max = lifetime });
     return e;
 }
 

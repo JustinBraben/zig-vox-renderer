@@ -1,8 +1,8 @@
 //! The game's entities, all in one registry (ecs.zig) that `Game` owns:
 //!
 //! - the player: `Body` + `Health` + `Hunger`, whose handle `Game` keeps (Game.zig)
-//! - shades: `Body` + `Shade` + `Health` (Mobs.zig)
-//! - dropped items: `Item` (Items.zig)
+//! - shades: `Body` + `Shade` + `Health` + `Lifetime` (Mobs.zig)
+//! - dropped items: `Item` + `Lifetime` (Items.zig)
 //! - chests: `Chest`, and furnaces: `Furnace`, found by block position (Containers.zig)
 //!
 //! A view of `Body` alone walks the player and the shades; a shade is told apart by
@@ -70,11 +70,33 @@ pub const Hunger = struct {
     regen_timer: f32 = 0,
 };
 
+/// Seconds since an entity came, out of the most it lasts: `expire` takes it away once
+/// `age` goes past `max`.
+pub const Lifetime = struct {
+    age: f32 = 0,
+    max: f32,
+
+    pub fn expired(self: Lifetime) bool {
+        return self.age > self.max;
+    }
+};
+
+/// Ages every entity with a `Lifetime` by `seconds`, destroying the ones that outlived it.
+pub fn expire(registry: *Registry, seconds: f32) void {
+    var it = registry.view(.{Lifetime});
+    while (it.next()) |e| {
+        const life = it.get(Lifetime, e);
+        life.age += seconds;
+        if (life.expired()) registry.destroy(e);
+    }
+}
+
 pub const Registry = ecs.Registry(.{
     Body,
     Shade,
     Health,
     Hunger,
+    Lifetime,
     Item,
     Chest,
     Furnace,

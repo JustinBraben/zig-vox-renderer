@@ -219,11 +219,13 @@ pub fn setPeaceful(self: *Game, peaceful: bool) void {
     if (peaceful) Mobs.clear(&self.registry);
 }
 
-/// One fixed step, after the player's: fall damage, dropped items, healing, dying.
-/// `world` as for `Items.step`.
+/// One fixed step, after the player's: shades and dropped items running out of time,
+/// fall damage, dropped items, healing, dying. `world` as for `Items.step`.
 pub fn step(self: *Game, world: anytype, dt: f64) Events {
     var events: Events = .{};
-    // nothing here adds or removes a body
+    // first, since a shade going can move the player's body; nothing after adds or
+    // removes a body
+    entities.expire(&self.registry, @floatCast(dt));
     const player = self.body();
     const hp = self.health();
     const food = self.hunger();
@@ -1311,4 +1313,22 @@ test "the player's entity outlives shades coming and going, and clearing the res
     try testing.expectEqual(null, game.containers.get(.{ 4, 5, 6 }));
     try testing.expectEqual(Pos{ 7.5, 3, 0.5 }, game.body().motion.position);
     try testing.expectEqual(9, game.health().points);
+}
+
+test "shades and dropped items vanish when their time is up, the player doesn't" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    const shade = try game.mobs.spawn(&game.registry, .{ 5.5, 0, 0.5 });
+    const drop = try Items.spawn(&game.registry, .of(.dirt, 1), .{ 9, 0, 9 }, .{ 0, 0, 0 }, 0);
+    game.registry.get(entities.Lifetime, shade).age = Mobs.lifetime - 0.001;
+    _ = game.step(&world, test_dt);
+    try testing.expect(!game.registry.valid(shade));
+    try testing.expect(game.registry.valid(drop));
+    game.registry.get(entities.Lifetime, drop).age = Items.lifetime - 0.001;
+    _ = game.step(&world, test_dt);
+    try testing.expect(!game.registry.valid(drop));
+    try testing.expect(game.registry.valid(game.player));
+    try testing.expectEqual(1, game.registry.alive());
 }

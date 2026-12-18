@@ -1,6 +1,7 @@
 //! Dropped items: small spinning blocks (or flat icons, for items that aren't blocks)
 //! that fall, slide to a stop and are picked up when the player walks over them.
-//! Stepped at the physics rate. Each one is an entity (entities.zig) with an `Item`.
+//! Stepped at the physics rate. Each one is an entity (entities.zig) with an `Item` and
+//! a `Lifetime`, whose age also turns and bobs it and starts the pickup delay.
 //!
 //! Saved in `entities.dat` after the chests and furnaces, little endian: "VOXI",
 //! u32 version, u32 count, then per item u16 item, u8 count, u16 durability, f64 x, y, z
@@ -16,6 +17,7 @@ const Motion = @import("../Motion.zig");
 const entities = @import("entities.zig");
 const Entity = entities.Entity;
 const Registry = entities.Registry;
+const Lifetime = entities.Lifetime;
 
 const Pos = @Vector(3, f64);
 
@@ -39,8 +41,6 @@ pub const Item = struct {
     stack: Stack,
     /// position: the bottom center
     motion: Motion,
-    /// seconds since it was dropped
-    age: f32 = 0,
     /// seconds after dropping before it can be picked up
     pickup_delay: f32,
 };
@@ -59,6 +59,7 @@ pub fn spawn(
         .motion = .init(position, velocity),
         .pickup_delay = pickup_delay,
     });
+    _ = try registry.emplace(Lifetime, e, .{ .max = lifetime });
     return e;
 }
 
@@ -73,19 +74,10 @@ pub fn clear(registry: *Registry) void {
     while (it.next()) |e| registry.destroy(e);
 }
 
-/// Advances every item one fixed step. `world.isSolid(x, y, z) bool` and
-/// `world.isWater(x, y, z) bool` as for the player.
+/// Moves every item one fixed step (`entities.expire` ages them). `world.isSolid(x, y, z) bool`
+/// and `world.isWater(x, y, z) bool` as for the player.
 pub fn step(registry: *Registry, world: anytype, dt: f64) void {
-    var it = registry.view(.{Item});
-    while (it.next()) |e| {
-        const item = it.get(Item, e);
-        item.age += @floatCast(dt);
-        if (item.age > lifetime) {
-            registry.destroy(e);
-            continue;
-        }
-        move(item, world, dt);
-    }
+    for (registry.storage(Item).values.items) |*item| move(item, world, dt);
 }
 
 fn move(item: *Item, world: anytype, dt: f64) void {
@@ -146,10 +138,11 @@ fn move(item: *Item, world: anytype, dt: f64) void {
 /// how many were picked up.
 pub fn collect(registry: *Registry, player: *const Player, inventory: *Inventory) u32 {
     var picked: u32 = 0;
-    var it = registry.view(.{Item});
+    var it = registry.view(.{ Item, Lifetime });
     while (it.next()) |e| {
         const item = it.get(Item, e);
-        if (item.age < item.pickup_delay or !inReach(player, item.motion.position)) continue;
+        const age = it.get(Lifetime, e).age;
+        if (age < item.pickup_delay or !inReach(player, item.motion.position)) continue;
         const left = inventory.addStack(item.stack);
         picked += item.stack.count - left;
         if (left == 0) {
@@ -177,20 +170,23 @@ pub fn draw(
     alpha: f64,
     light: anytype,
 ) void {
-    for (registry.storageConst(Item).values.items) |item| {
+    const items = registry.storageConst(Item);
+    const lives = registry.storageConst(Lifetime);
+    for (items.entities.items, items.values.items) |e, item| {
+        const age = lives.getConst(e).?.age;
         const p = item.motion.interpolated(alpha);
-        const bob = 0.05 * (1 + @sin(item.age * 2.5));
+        const bob = 0.05 * (1 + @sin(age * 2.5));
         const rel: @Vector(3, f32) = @floatCast(p - camera);
         const center = [3]f32{ rel[0], rel[1] + half + bob, rel[2] };
         const brightness = light.at(p);
         if (item.stack.item.block()) |id| {
             const faces = sprites.Faces.of(id).shaded(sprites.face_shade, brightness);
-            batch.cube(center, half, item.age * 1.2, faces.layers, faces.colors);
+            batch.cube(center, half, age * 1.2, faces.layers, faces.colors);
         } else if (item.stack.item.icon()) |tile| {
             batch.flat(
                 center,
                 1.6 * half,
-                item.age * 1.2,
+                age * 1.2,
                 @backingInt(tile),
                 sprites.shade(sprites.white, brightness),
             );
@@ -202,17 +198,18 @@ const magic = "VOXI";
 const version = 1;
 
 pub fn encode(registry: *const Registry, allocator: Allocator, out: *std.ArrayList(u8)) !void {
-    const items = registry.storageConst(Item).values.items;
+    const items = registry.storageConst(Item);
+    const lives = registry.storageConst(Lifetime);
     try out.appendSlice(allocator, magic);
     try appendInt(allocator, out, u32, version);
-    try appendInt(allocator, out, u32, @intCast(items.len));
-    for (items) |item| {
+    try appendInt(allocator, out, u32, @intCast(items.len()));
+    for (items.entities.items, items.values.items) |e, item| {
         try appendInt(allocator, out, u16, @backingInt(item.stack.item));
         try appendInt(allocator, out, u8, item.stack.count);
         try appendInt(allocator, out, u16, item.stack.durability);
         inline for (0..3) |i| try appendInt(allocator, out, u64, @bitCast(item.motion.position[i]));
         inline for (0..3) |i| try appendInt(allocator, out, u64, @bitCast(item.motion.velocity[i]));
-        try appendInt(allocator, out, u32, @bitCast(item.age));
+        try appendInt(allocator, out, u32, @bitCast(lives.getConst(e).?.age));
         try appendInt(allocator, out, u32, @bitCast(item.pickup_delay));
     }
 }
@@ -247,7 +244,7 @@ pub fn decode(registry: *Registry, data: []const u8) !void {
             velocity,
             std.math.clamp(delay, 0, max_pickup_delay),
         );
-        registry.get(Item, e).age = std.math.clamp(age, 0, lifetime);
+        registry.get(Lifetime, e).age = std.math.clamp(age, 0, lifetime);
     }
 }
 
@@ -299,7 +296,10 @@ const testing = std.testing;
 fn simulate(reg: *Registry, seconds: f64) void {
     const dt = 1.0 / 60.0;
     var t: f64 = 0;
-    while (t < seconds) : (t += dt) step(reg, TestWorld{}, dt);
+    while (t < seconds) : (t += dt) {
+        entities.expire(reg, dt);
+        step(reg, TestWorld{}, dt);
+    }
 }
 
 test "falls, lands and slides to a stop" {
@@ -367,8 +367,8 @@ test "disappear after their lifetime" {
     var reg: Registry = .init(testing.allocator);
     defer reg.deinit();
     const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
-    reg.get(Item, e).age = lifetime - 0.001;
-    step(&reg, TestWorld{}, 1.0 / 60.0);
+    reg.get(Lifetime, e).age = lifetime - 0.001;
+    entities.expire(&reg, 1.0 / 60.0);
     try testing.expectEqual(0, count(&reg));
     try testing.expect(!reg.valid(e));
 }
@@ -395,7 +395,7 @@ test "survive encoding, leaving out unknown items" {
         .{ 0, 0, 0 },
         0,
     );
-    reg.get(Item, coal).age = 12;
+    reg.get(Lifetime, coal).age = 12;
 
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
@@ -408,6 +408,7 @@ test "survive encoding, leaving out unknown items" {
         reg.storage(Item).values.items[0..2],
         loaded.storage(Item).values.items,
     );
+    try testing.expectEqual(12, loaded.get(Lifetime, loaded.storage(Item).entities.items[0]).age);
 
     try testing.expectError(error.EndOfData, decode(&loaded, data.items[0 .. data.items.len - 3]));
     try testing.expectError(error.BadMagic, decode(&loaded, "nope"));
