@@ -16,9 +16,11 @@ absolute paths, preferring Homebrew's; set `SDL_VULKAN_LIBRARY=/path/to/libvulka
 zig build run
 ```
 
+The game starts on a title screen over the world you played last. Pick one of your saved worlds (most recently played first), or make a new one: type a seed or roll a random one, and choose survival or creative.
+
 ## Controls
 
-Click the world to capture the mouse, Esc releases it for the debug UI.
+Esc opens the pause menu: back to the game, the settings and debug windows (the mouse stays free for them; click the world to play again, or Esc for the menu), save and quit to the title screen, or quit. The game is paused while the menu is open, and when the window loses focus.
 
 - WASD: move, Space: jump (swim up in water, up while flying), Ctrl: down while flying, Shift: sprint
 - Left mouse: break block (hold in survival) or hit a shade, right mouse: place block, eat the food in hand (or open a crafting table, chest or furnace), Q: throw the selected item
@@ -61,7 +63,7 @@ The world goes down to y = -64, where an unbreakable bedrock floor ends it; belo
 
 ## Saves
 
-Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`) are saved in a `saves/` folder next to the executable (`zig-out/bin/saves`), one `world-<seed>` folder per seed: every 30 seconds, when chunks unload, when switching seeds and on exit. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
+Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`) are saved in a `saves/` folder next to the executable (`zig-out/bin/saves`), one `world-<seed>` folder per seed: when a world is picked, every 30 seconds, when chunks unload, when switching seeds, when quitting to the title screen and on exit. The title screen lists the folders with a saved player. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
 
 ## Benchmark
 

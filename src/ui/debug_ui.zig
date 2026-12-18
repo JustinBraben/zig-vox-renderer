@@ -78,7 +78,7 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
     if (dvui.expander(@src(), "Player", .{ .default_expanded = true }, .{ .expand = .horizontal })) {
         var section = dvui.box(@src(), .{}, .{ .expand = .horizontal, .margin = .{ .x = 12 } });
         defer section.deinit();
-        dvui.labelNoFmt(@src(), "Click the world to play, Esc to release the mouse", .{}, .{});
+        dvui.labelNoFmt(@src(), "Click the world to play, Esc for the menu", .{}, .{});
         dvui.labelNoFmt(@src(), "WASD: move, Space: jump / up, Ctrl: down, Shift: sprint", .{}, .{});
         dvui.labelNoFmt(@src(), "LMB: break (hold in survival), RMB: place, Q: throw", .{}, .{});
         dvui.labelNoFmt(@src(), "wheel / 1-9: slot, MMB: pick block (creative)", .{}, .{});

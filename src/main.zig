@@ -29,6 +29,8 @@ const debug_ui = @import("ui.zig").debug_ui;
 const perf = @import("ui.zig").perf;
 const hud = @import("ui.zig").hud;
 const inventory_screen = @import("ui.zig").inventory_screen;
+const menu_ui = @import("ui.zig").menu;
+const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
 const math = @import("math.zig");
 const vk = VulkanContext.vk;
@@ -209,12 +211,19 @@ pub fn main(init: std.process.Init) !void {
     var win = try dvui.Window.init(@src(), gpa, backend.backend(), .{});
     defer win.deinit();
 
-    var world = try World.init(gpa, init.io, settings.seed);
-    defer world.deinit();
-    world.startWorkers(World.defaultWorkerCount());
     // the benchmark always starts from fresh terrain, and doesn't save
     const saves_dir: ?std.Io.Dir = if (bench == null) openSavesDir(init.io, gpa) else null;
     defer if (saves_dir) |dir| dir.close(init.io);
+    // the title screen first (not for the benchmark), over the world played last
+    var menu: menu_ui.State = .{ .screen = if (bench == null) .title else null };
+    menu.worlds = listWorlds(init.io, gpa, saves_dir);
+    defer gpa.free(menu.worlds);
+    menu.new_seed = menu_ui.seedFrom(backend.nanoTime());
+    if (menu.worlds.len > 0) settings.seed = menu.worlds[0].seed;
+
+    var world = try World.init(gpa, init.io, settings.seed);
+    defer world.deinit();
+    world.startWorkers(World.defaultWorkerCount());
     if (saves_dir) |dir| world.openSave(dir) catch |err| log.err("opening the saved world failed: {t}; edits won't be saved", .{err});
     var lod = Lod.init(gpa, init.io);
     defer lod.deinit();
@@ -232,8 +241,10 @@ pub fn main(init: std.process.Init) !void {
     } else {
         restorePlayer(&world, &player, &camera, &settings, &game);
     }
+    // whether a world was picked; the title screen only shows the world, and never saves it
+    var in_world = bench != null;
     // saved again on the way out, and every `autosave_interval_ns`
-    defer saveGame(&world, &player, &camera, &settings, &game);
+    defer if (in_world) saveGame(&world, &player, &camera, &settings, &game);
     var last_save_ns = backend.nanoTime();
     var physics_time: f64 = 0;
     var target: ?raycast.Hit = null;
@@ -268,7 +279,11 @@ pub fn main(init: std.process.Init) !void {
             switch (event.type) {
                 c.SDL_EVENT_QUIT => break :main_loop,
                 c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => needs_recreate = true,
-                c.SDL_EVENT_WINDOW_FOCUS_LOST => captured = setCaptured(window, false),
+                c.SDL_EVENT_WINDOW_FOCUS_LOST => {
+                    // switching to another app pauses the game
+                    if (captured and in_world) menu.screen = .paused;
+                    captured = setCaptured(window, false);
+                },
                 c.SDL_EVENT_MOUSE_BUTTON_DOWN => {
                     if (game.screen) |screen| {
                         const button: ?@import("game.zig").Inventory.Button = switch (event.button.button) {
@@ -285,7 +300,7 @@ pub fn main(init: std.process.Init) !void {
                             inventory_screen.click(&game, layout, mouse[0], mouse[1], b, shift);
                         }
                     } else if (!captured) {
-                        if (!over_ui) captured = setCaptured(window, true);
+                        if (!over_ui and menu.screen == null) captured = setCaptured(window, true);
                     } else if (event.button.button == c.SDL_BUTTON_LEFT) {
                         break_click = true;
                         break_held = true;
@@ -317,6 +332,7 @@ pub fn main(init: std.process.Init) !void {
                     const sc = event.key.scancode;
                     if (sc == c.SDL_SCANCODE_ESCAPE) {
                         captured = setCaptured(window, false);
+                        menu.screen = .paused;
                     } else if (sc == c.SDL_SCANCODE_E) {
                         game.openScreen(.inventory);
                     } else if (sc == c.SDL_SCANCODE_F) {
@@ -327,6 +343,14 @@ pub fn main(init: std.process.Init) !void {
                         throw_block = true;
                     } else if (sc >= c.SDL_SCANCODE_1 and sc <= c.SDL_SCANCODE_9) {
                         game.inventory.selected = @intCast(sc - c.SDL_SCANCODE_1);
+                    }
+                } else if (!captured and !event.key.repeat and event.key.scancode == c.SDL_SCANCODE_ESCAPE) {
+                    // Esc toggles the pause menu (the title screen stays)
+                    if (menu.screen == .paused) {
+                        menu.screen = null;
+                        captured = setCaptured(window, true);
+                    } else if (menu.screen == null and in_world) {
+                        menu.screen = .paused;
                     }
                 },
                 else => {},
@@ -381,11 +405,14 @@ pub fn main(init: std.process.Init) !void {
         last_frame_ns = now_ns;
         phases.lap(.wait, now_ns);
 
-        // player physics at a fixed rate; the camera interpolates between the last two steps
+        // player physics at a fixed rate; the camera interpolates between the last two steps.
+        // Nothing moves while a menu is open; the title screen slowly looks around.
         var input: Player.Input = if (captured) playerInput(&settings) else .{ .fly_speed = settings.move_speed };
         input.sprint = input.sprint and game.canSprint();
-        physics_time += @min(dt_ms / 1000, 0.25);
-        if (settings.day_cycle) {
+        const running = menu.screen == null;
+        if (running) physics_time += @min(dt_ms / 1000, 0.25);
+        if (menu.screen == .title) camera.yaw = @mod(camera.yaw + @min(dt_ms, 250) / 1000 * title_turn_speed, 360);
+        if (settings.day_cycle and running) {
             const hours = @min(dt_ms, 250) / 1000 / (settings.day_minutes * 60) * 24;
             settings.time_of_day = @mod(settings.time_of_day + hours, 24);
         }
@@ -495,7 +522,7 @@ pub fn main(init: std.process.Init) !void {
         }
         const crack_range = batch.since(crack_first);
         const hud_first = batch.len;
-        if (bench == null) hud.build(&batch, @floatFromInt(swapchain.extent.width), @floatFromInt(swapchain.extent.height), .{
+        if (bench == null and menu.screen != .title) hud.build(&batch, @floatFromInt(swapchain.extent.width), @floatFromInt(swapchain.extent.height), .{
             .inventory = &game.inventory,
             .survival = game.mode == .survival,
             .health = game.health,
@@ -567,7 +594,8 @@ pub fn main(init: std.process.Init) !void {
         world.drawTranslucent(cmd, &voxel);
         overlay.draw(cmd, &voxel, frame_index, swapchain.extent, .decal, crack_range);
         outline.bind(cmd, &voxel, frame_index);
-        if (target) |hit| {
+        if (target != null and menu.screen == null) {
+            const hit = target.?;
             const corner: @Vector(3, f64) = .{ @floatFromInt(hit.block[0]), @floatFromInt(hit.block[1]), @floatFromInt(hit.block[2]) };
             const rel: math.Vec3 = @floatCast(corner - camera.position);
             outline.drawBlock(cmd, rel);
@@ -581,7 +609,9 @@ pub fn main(init: std.process.Init) !void {
         // dvui draws on top, inside the same rendering scope
         try renderer.beginFrame(cmd, swapchain.extent);
         try win.begin(backend.nanoTime());
-        const actions = debug_ui.draw(&settings, &player, &game, .{
+        // the debug windows are hidden behind the menus
+        var actions: debug_ui.Actions = .{};
+        if (menu.screen == null) actions = debug_ui.draw(&settings, &player, &game, .{
             .frame_ms = frame_ms,
             .camera = &camera,
             .world = world.stats,
@@ -594,7 +624,8 @@ pub fn main(init: std.process.Init) !void {
                 break :blk world.getLight(p[0], p[1], p[2]);
             } else null,
         });
-        if (bench == null) perf.draw(&perf_history, &settings.show_perf);
+        if (bench == null and menu.screen == null) perf.draw(&perf_history, &settings.show_perf);
+        const menu_action = menu_ui.draw(&menu);
         _ = try win.end(.{});
         const recorded = try renderer.endFrame();
         gpu_timer.mark(cmd, frame_index, .ui);
@@ -655,7 +686,41 @@ pub fn main(init: std.process.Init) !void {
             restorePlayer(&world, &player, &camera, &settings, &game);
             last_save_ns = now_ns;
         }
-        if (now_ns - last_save_ns > autosave_interval_ns) {
+        switch (menu_action) {
+            .none => {},
+            .play => |picked_world| {
+                // a new world starts in the mode picked; a saved one in the mode it was saved in
+                if (picked_world.creative) |creative| game.setMode(if (creative) .creative else .survival, &player);
+                if (picked_world.seed != world.terrain.seed) {
+                    settings.seed = picked_world.seed;
+                    try world.regenerate(&arena, settings.seed, frame_counter);
+                    try lod.clear(&arena, frame_counter);
+                    game.spawn = spawnPoint(&world);
+                }
+                restorePlayer(&world, &player, &camera, &settings, &game);
+                in_world = true;
+                // written now, so the world is listed even if the game doesn't exit cleanly
+                saveGame(&world, &player, &camera, &settings, &game);
+                last_save_ns = now_ns;
+                menu.screen = null;
+                captured = setCaptured(window, true);
+            },
+            .back_to_game => {
+                menu.screen = null;
+                captured = setCaptured(window, true);
+            },
+            .show_debug => menu.screen = null,
+            .to_title => {
+                saveGame(&world, &player, &camera, &settings, &game);
+                in_world = false;
+                gpa.free(menu.worlds);
+                menu.worlds = listWorlds(init.io, gpa, saves_dir);
+                menu.new_seed = menu_ui.seedFrom(now_ns);
+                menu.screen = .title;
+            },
+            .quit => break :main_loop,
+        }
+        if (in_world and now_ns - last_save_ns > autosave_interval_ns) {
             saveGame(&world, &player, &camera, &settings, &game);
             last_save_ns = now_ns;
         }
@@ -672,6 +737,18 @@ pub fn main(init: std.process.Init) !void {
 }
 
 const autosave_interval_ns = 30 * std.time.ns_per_s;
+/// how fast the title screen's camera turns, in degrees per second
+const title_turn_speed = 2;
+
+/// The saved worlds, for the title screen; none (logged) when they can't be listed.
+/// Free the result with `gpa`.
+fn listWorlds(io: std.Io, gpa: std.mem.Allocator, saves: ?std.Io.Dir) []const Save.WorldInfo {
+    const dir = saves orelse return &.{};
+    return Save.listWorlds(io, gpa, dir) catch |err| {
+        log.err("listing the saved worlds failed: {t}", .{err});
+        return &.{};
+    };
+}
 
 /// `saves/` next to the executable, created when missing; null (logged) when that fails.
 fn openSavesDir(io: std.Io, gpa: std.mem.Allocator) ?std.Io.Dir {
