@@ -78,27 +78,29 @@ pub const ItemId = enum(u16) {
     _,
 
     comptime {
-        for (@typeInfo(BlockId).@"enum".fields) |field| {
-            if (!@hasField(ItemId, field.name) or @intFromEnum(@field(ItemId, field.name)) != field.value)
-                @compileError("ItemId." ++ field.name ++ " must match BlockId." ++ field.name);
+        const block_info = @typeInfo(BlockId).@"enum";
+        for (block_info.field_names, block_info.field_values) |field, value| {
+            if (!@hasField(ItemId, field) or @backingInt(@field(ItemId, field)) != value)
+                @compileError("ItemId." ++ field ++ " must match BlockId." ++ field);
         }
-        for (@typeInfo(ItemId).@"enum".fields) |field| {
-            if (field.value < first_item and !@hasField(BlockId, field.name))
-                @compileError("ItemId." ++ field.name ++ " is below first_item but isn't a block");
+        const item_enum = @typeInfo(ItemId).@"enum";
+        for (item_enum.field_names, item_enum.field_values) |field, value| {
+            if (value < first_item and !@hasField(BlockId, field))
+                @compileError("ItemId." ++ field ++ " is below first_item but isn't a block");
         }
     }
 
     /// Every named item except air: the blocks in declaration order, then the rest
     /// (the creative palette).
     pub const all = blk: {
-        const fields = @typeInfo(ItemId).@"enum".fields;
-        var list: [fields.len - 1]ItemId = undefined;
-        for (fields[1..], &list) |field, *item| item.* = @enumFromInt(field.value);
+        const values = @typeInfo(ItemId).@"enum".field_values;
+        var list: [values.len - 1]ItemId = undefined;
+        for (values[1..], &list) |value, *item| item.* = @fromBackingInt(@intCast(value));
         break :blk list;
     };
 
     pub fn fromBlock(id: BlockId) ItemId {
-        return @enumFromInt(@intFromEnum(id));
+        return @fromBackingInt(@intCast(@backingInt(id)));
     }
 
     /// What breaking `id` in survival gives (with a good enough tool), if anything.
@@ -115,9 +117,9 @@ pub const ItemId = enum(u16) {
 
     /// The block this places, or null for items that aren't blocks.
     pub fn block(self: ItemId) ?BlockId {
-        const v = @intFromEnum(self);
+        const v = @backingInt(self);
         if (v == 0 or v >= first_item) return null;
-        const id: BlockId = @enumFromInt(v);
+        const id: BlockId = @fromBackingInt(@intCast(v));
         return if (std.enums.tagName(BlockId, id) != null) id else null;
     }
 
@@ -168,7 +170,7 @@ pub const ItemId = enum(u16) {
     }
 
     fn itemIndex(self: ItemId) ?usize {
-        const v = @intFromEnum(self);
+        const v = @backingInt(self);
         if (v < first_item or v - first_item >= item_info.len) return null;
         return v - first_item;
     }
@@ -269,15 +271,19 @@ const ItemInfo = struct {
 /// Per item from `first_item` on, in value order.
 const item_info = blk: {
     @setEvalBranchQuota(20_000);
-    const fields = @typeInfo(ItemId).@"enum".fields;
+    const enum_info = @typeInfo(ItemId).@"enum";
     var count = 0;
-    for (fields) |field| {
-        if (field.value >= first_item) count += 1;
+    for (enum_info.field_values) |value| {
+        if (value >= first_item) count += 1;
     }
     var info: [count]ItemInfo = undefined;
-    for (fields) |field| {
-        if (field.value < first_item) continue;
-        info[field.value - first_item] = .{ .icon = @field(Tile, field.name), .tool = parseTool(field.name), .armor = parseArmor(field.name) };
+    for (enum_info.field_names, enum_info.field_values) |name, value| {
+        if (value < first_item) continue;
+        info[value - first_item] = .{
+            .icon = @field(Tile, name),
+            .tool = parseTool(name),
+            .armor = parseArmor(name),
+        };
     }
     break :blk info;
 };
@@ -314,7 +320,7 @@ pub const Armor = struct {
     pub fn points(self: Armor) u8 {
         const iron = [4]u8{ 2, 6, 5, 2 };
         const gold = [4]u8{ 2, 5, 3, 1 };
-        const i = @intFromEnum(self.piece);
+        const i = @backingInt(self.piece);
         return switch (self.material) {
             .iron => iron[i],
             .gold => gold[i],
@@ -324,7 +330,7 @@ pub const Armor = struct {
     /// Hits it takes before wearing out.
     pub fn durability(self: Armor) u16 {
         const iron = [4]u16{ 165, 240, 225, 195 };
-        const i = @intFromEnum(self.piece);
+        const i = @backingInt(self.piece);
         return switch (self.material) {
             .iron => iron[i],
             .gold => iron[i] / 2,
@@ -346,7 +352,11 @@ pub const Stack = struct {
     /// `count` of `item`, a tool or armor at full durability.
     pub fn of(item: ItemId, count: u8) Stack {
         const durability: u16 = item.maxDurability() orelse 0;
-        return .{ .item = item, .count = count, .durability = durability };
+        return .{
+            .item = item,
+            .count = count,
+            .durability = durability,
+        };
     }
 
     pub fn isEmpty(self: Stack) bool {
@@ -375,16 +385,22 @@ test "blocks and items" {
     try testing.expectEqual(null, ItemId.air.block());
     try testing.expectEqual(Tile.coal, ItemId.coal.icon().?);
     try testing.expectEqual(null, ItemId.dirt.icon());
-    try testing.expect(!@as(ItemId, @enumFromInt(5000)).isNamed());
-    try testing.expectEqual(null, @as(ItemId, @enumFromInt(5000)).tool());
+    try testing.expect(!@as(ItemId, @fromBackingInt(@intCast(5000))).isNamed());
+    try testing.expectEqual(null, @as(ItemId, @fromBackingInt(@intCast(5000))).tool());
     try testing.expectEqual(4, ItemId.apple.food().?.hunger);
     try testing.expectEqual(null, ItemId.coal.food());
 }
 
 test "tools" {
-    try testing.expectEqual(Tool{ .kind = .pickaxe, .material = .stone }, ItemId.stone_pickaxe.tool().?);
+    try testing.expectEqual(
+        Tool{ .kind = .pickaxe, .material = .stone },
+        ItemId.stone_pickaxe.tool().?,
+    );
     try testing.expectEqual(2, ItemId.stone_pickaxe.tool().?.tier());
-    try testing.expectEqual(Tool{ .kind = .shovel, .material = .wooden }, ItemId.wooden_shovel.tool().?);
+    try testing.expectEqual(
+        Tool{ .kind = .shovel, .material = .wooden },
+        ItemId.wooden_shovel.tool().?,
+    );
     // gold is fast and fragile, crystal the best
     const gold = ItemId.gold_pickaxe.tool().?;
     const crystal = ItemId.crystal_pickaxe.tool().?;
@@ -398,7 +414,10 @@ test "tools" {
 }
 
 test "armor" {
-    try testing.expectEqual(Armor{ .piece = .chestplate, .material = .iron }, ItemId.iron_chestplate.armor().?);
+    try testing.expectEqual(
+        Armor{ .piece = .chestplate, .material = .iron },
+        ItemId.iron_chestplate.armor().?,
+    );
     try testing.expectEqual(null, ItemId.iron_chestplate.tool());
     try testing.expectEqual(null, ItemId.iron_sword.armor());
     try testing.expectEqual(1, ItemId.gold_boots.maxStack());

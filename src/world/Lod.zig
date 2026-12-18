@@ -147,13 +147,27 @@ fn children(key: Key) [4]Key {
     };
 }
 
-pub fn update(self: *Lod, arena: *MeshArena, world: *const World, camera_pos: @Vector(3, f64), world_config: World.Config, config: Config, frame: u64) !void {
+pub fn update(
+    self: *Lod,
+    arena: *MeshArena,
+    world: *const World,
+    camera_pos: @Vector(3, f64),
+    world_config: World.Config,
+    config: Config,
+    frame: u64,
+) !void {
     const start = self.now();
     defer self.stats.update_ms = toMs(self.since(start));
     std.debug.assert(config.max_level >= 1);
 
     const center = Chunk.Pos.fromWorld(camera_pos);
-    const s: Selection = .{ .world = world, .world_config = world_config, .config = config, .cx = center.x, .cz = center.z };
+    const s: Selection = .{
+        .world = world,
+        .world_config = world_config,
+        .config = config,
+        .cx = center.x,
+        .cz = center.z,
+    };
     self.pass += 1;
     self.leaves.clearRetainingCapacity();
     self.columns.clearRetainingCapacity();
@@ -165,7 +179,11 @@ pub fn update(self: *Lod, arena: *MeshArena, world: *const World, camera_pos: @V
     while (z <= root_z + config.root_radius) : (z += 1) {
         var x = root_x - config.root_radius;
         while (x <= root_x + config.root_radius) : (x += 1) {
-            try self.visit(&s, .{ .level = config.max_level, .x = x, .z = z });
+            try self.visit(&s, .{
+                .level = config.max_level,
+                .x = x,
+                .z = z,
+            });
         }
     }
 
@@ -180,7 +198,10 @@ pub fn update(self: *Lod, arena: *MeshArena, world: *const World, camera_pos: @V
     self.scratch_keys.clearRetainingCapacity();
     var it = self.tiles.iterator();
     while (it.next()) |entry| {
-        if (entry.value_ptr.used != self.pass) try self.scratch_keys.append(self.allocator, entry.key_ptr.*);
+        if (entry.value_ptr.used != self.pass) try self.scratch_keys.append(
+            self.allocator,
+            entry.key_ptr.*,
+        );
     }
     for (self.scratch_keys.items) |key| {
         const tile = self.tiles.fetchRemove(key).?.value;
@@ -240,7 +261,11 @@ fn build(self: *Lod, arena: *MeshArena, terrain: *const Terrain, key: Key) !bool
     const extent = try meshTile(self.allocator, &cells, &blocks, width(key), &self.vertices);
     if (!arena.canStage(self.vertices.items.len)) return false;
 
-    var tile: Tile = .{ .mesh = null, .extent = extent, .used = self.pass };
+    var tile: Tile = .{
+        .mesh = null,
+        .extent = extent,
+        .used = self.pass,
+    };
     if (self.vertices.items.len > 0) {
         tile.mesh = try arena.upload(self.vertices.items);
         if (tile.mesh == null) self.stats.arena_full = true;
@@ -250,7 +275,13 @@ fn build(self: *Lod, arena: *MeshArena, terrain: *const Terrain, key: Key) !bool
 }
 
 /// Records draws for every leaf in view. Expects `pipeline.bind` to have been called.
-pub fn draw(self: *Lod, cmd: vk.CommandBuffer, pipeline: *const VoxelPipeline, camera_pos: @Vector(3, f64), frustum: ?math.Frustum) void {
+pub fn draw(
+    self: *Lod,
+    cmd: vk.CommandBuffer,
+    pipeline: *const VoxelPipeline,
+    camera_pos: @Vector(3, f64),
+    frustum: ?math.Frustum,
+) void {
     const start = self.now();
     var drawn: u32 = 0;
     var vertices: u64 = 0;
@@ -346,7 +377,13 @@ pub fn sample(terrain: *const Terrain, key: Key, cells: *Grid, blocks: *Surface)
 /// Appends the mesh of one tile to `out`: cell tops (merged into runs along x),
 /// cliff sides between cells, and skirts around the tile edge. Positions are in
 /// cells; the shader scales them by `scale`.
-pub fn meshTile(allocator: Allocator, cells: *const Grid, blocks: *const Surface, scale: i32, out: *std.ArrayList(mesher.Vertex)) !Extent {
+pub fn meshTile(
+    allocator: Allocator,
+    cells: *const Grid,
+    blocks: *const Surface,
+    scale: i32,
+    out: *std.ArrayList(mesher.Vertex),
+) !Extent {
     var lowest: i32 = std.math.maxInt(i32);
     var highest: i32 = std.math.minInt(i32);
     for (cells, 0..) |row, gz| {
@@ -366,7 +403,14 @@ pub fn meshTile(allocator: Allocator, cells: *const Grid, blocks: *const Surface
             var end = x + 1;
             while (end < Chunk.size and cells[z + 1][end + 1] == t and blocks[z][end] == block) end += 1;
             const y = t - base;
-            try emitFace(allocator, out, 2, .{ @intCast(x), y, @intCast(z) }, .{ @intCast(end), y, @intCast(z + 1) }, block.color());
+            try emitFace(
+                allocator,
+                out,
+                2,
+                .{ @intCast(x), y, @intCast(z) },
+                .{ @intCast(end), y, @intCast(z + 1) },
+                block.color(),
+            );
             x = end;
         }
     }
@@ -392,7 +436,14 @@ pub fn meshTile(allocator: Allocator, cells: *const Grid, blocks: *const Surface
                 if (bottom >= t) continue;
                 const cliff = (t - nt) * scale > cliff_blocks;
                 const color = if (cliff) BlockId.stone.color() else blocks[z][x].color();
-                try emitFace(allocator, out, side.face, .{ xi, bottom - base, zi }, .{ xi + 1, t - base, zi + 1 }, color);
+                try emitFace(
+                    allocator,
+                    out,
+                    side.face,
+                    .{ xi, bottom - base, zi },
+                    .{ xi + 1, t - base, zi + 1 },
+                    color,
+                );
             }
         }
     }
@@ -401,7 +452,14 @@ pub fn meshTile(allocator: Allocator, cells: *const Grid, blocks: *const Surface
 }
 
 /// One face of the box [lo, hi] (in tile-local cells), as a quad in the mesher's corner order.
-fn emitFace(allocator: Allocator, out: *std.ArrayList(mesher.Vertex), face_index: u32, lo: [3]i32, hi: [3]i32, color: u32) !void {
+fn emitFace(
+    allocator: Allocator,
+    out: *std.ArrayList(mesher.Vertex),
+    face_index: u32,
+    lo: [3]i32,
+    hi: [3]i32,
+    color: u32,
+) !void {
     const face = mesher.faces[face_index];
     const quad = try out.addManyAsArray(allocator, 4);
     for (quad, mesher.corner_uv) |*vertex, uv| {
@@ -455,7 +513,11 @@ test "tiles of real terrain fit the vertex format at every level" {
     for (1..7) |level| {
         var i: i32 = -3;
         while (i <= 3) : (i += 1) {
-            const key: Key = .{ .level = @intCast(level), .x = i * 5, .z = -i * 3 };
+            const key: Key = .{
+                .level = @intCast(level),
+                .x = i * 5,
+                .z = -i * 3,
+            };
             sample(&terrain, key, &cells, &blocks);
             out.clearRetainingCapacity();
             const extent = try meshTile(testing.allocator, &cells, &blocks, width(key), &out);

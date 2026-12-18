@@ -41,7 +41,7 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
         .rect = .{ .x = 10, .y = 10, .w = 320, .h = 640 },
     });
     defer float.deinit();
-    float.dragAreaSet(dvui.windowHeader("Renderer", "", null));
+    float.dragAreaSet(dvui.windowHeader(.{ .title = "Renderer" }));
 
     var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
     defer scroll.deinit();
@@ -59,29 +59,84 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
         dvui.label(@src(), "pos {d:.1} {d:.1} {d:.1}", .{ p[0], p[1], p[2] }, .{});
         dvui.label(@src(), "chunk {d} {d} {d}", .{ cp.x, cp.y, cp.z }, .{});
         const w = stats.world;
-        dvui.label(@src(), "chunks: {d} loaded, {d} meshed, {d} drawn", .{ w.loaded, w.meshed, w.drawn }, .{});
-        dvui.label(@src(), "pending: {d}  (+{d} gen, +{d} mesh)", .{ w.pending, w.generated_this_frame, w.meshed_this_frame }, .{});
-        dvui.label(@src(), "workers: {d}, jobs: {d} columns, {d} meshes", .{ w.workers, w.gen_jobs, w.mesh_jobs }, .{});
-        dvui.label(@src(), "drawn vertices: {d:.2} M", .{@as(f64, @floatFromInt(w.drawn_vertices)) / 1e6}, .{});
-        dvui.label(@src(), "main thread: update {d:.2} ms (gen {d:.2}, mesh {d:.2}), draw {d:.2} ms", .{ w.update_ms, w.gen_ms, w.mesh_ms, w.draw_ms }, .{});
-        dvui.label(@src(), "avg: gen {d:.0} us/chunk, mesh {d:.0} us/chunk", .{ perChunkUs(w.gen_total_ns, w.gen_total), perChunkUs(w.mesh_total_ns, w.mesh_total) }, .{});
+        dvui.label(
+            @src(),
+            "chunks: {d} loaded, {d} meshed, {d} drawn",
+            .{ w.loaded, w.meshed, w.drawn },
+            .{},
+        );
+        dvui.label(
+            @src(),
+            "pending: {d}  (+{d} gen, +{d} mesh)",
+            .{ w.pending, w.generated_this_frame, w.meshed_this_frame },
+            .{},
+        );
+        dvui.label(
+            @src(),
+            "workers: {d}, jobs: {d} columns, {d} meshes",
+            .{ w.workers, w.gen_jobs, w.mesh_jobs },
+            .{},
+        );
+        dvui.label(
+            @src(),
+            "drawn vertices: {d:.2} M",
+            .{@as(f64, @floatFromInt(w.drawn_vertices)) / 1e6},
+            .{},
+        );
+        dvui.label(
+            @src(),
+            "main thread: update {d:.2} ms (gen {d:.2}, mesh {d:.2}), draw {d:.2} ms",
+            .{ w.update_ms, w.gen_ms, w.mesh_ms, w.draw_ms },
+            .{},
+        );
+        dvui.label(
+            @src(),
+            "avg: gen {d:.0} us/chunk, mesh {d:.0} us/chunk",
+            .{ perChunkUs(w.gen_total_ns, w.gen_total), perChunkUs(w.mesh_total_ns, w.mesh_total) },
+            .{},
+        );
         const used_mib = @as(f64, @floatFromInt(stats.arena_used)) * 8 / (1 << 20);
         const cap_mib = @as(f64, @floatFromInt(stats.arena_capacity)) * 8 / (1 << 20);
         const l = stats.lod;
-        dvui.label(@src(), "far tiles: {d} built, {d} leaves, {d} drawn, {d} pending", .{ l.tiles, l.leaves, l.drawn, l.pending }, .{});
-        dvui.label(@src(), "far vertices: {d:.2} M, cpu: update {d:.2} ms, draw {d:.2} ms", .{ @as(f64, @floatFromInt(l.drawn_vertices)) / 1e6, l.update_ms, l.draw_ms }, .{});
+        dvui.label(
+            @src(),
+            "far tiles: {d} built, {d} leaves, {d} drawn, {d} pending",
+            .{ l.tiles, l.leaves, l.drawn, l.pending },
+            .{},
+        );
+        dvui.label(
+            @src(),
+            "far vertices: {d:.2} M, cpu: update {d:.2} ms, draw {d:.2} ms",
+            .{ @as(f64, @floatFromInt(l.drawn_vertices)) / 1e6, l.update_ms, l.draw_ms },
+            .{},
+        );
         const full = w.arena_full or l.arena_full;
-        dvui.label(@src(), "mesh arena: {d:.1} / {d:.0} MiB{s}", .{ used_mib, cap_mib, if (full) " (FULL)" else "" }, .{});
+        dvui.label(
+            @src(),
+            "mesh arena: {d:.1} / {d:.0} MiB{s}",
+            .{ used_mib, cap_mib, if (full) " (FULL)" else "" },
+            .{},
+        );
         _ = dvui.checkbox(@src(), &settings.vsync, "VSync", .{});
         _ = dvui.checkbox(@src(), &settings.show_perf, "Performance graph", .{});
         _ = dvui.checkbox(@src(), &settings.show_demo, "dvui demo window", .{});
     }
 
-    if (dvui.expander(@src(), "Player", .{ .default_expanded = true }, .{ .expand = .horizontal })) {
+    if (dvui.expander(
+        @src(),
+        "Player",
+        .{ .default_expanded = true },
+        .{ .expand = .horizontal },
+    )) {
         var section = dvui.box(@src(), .{}, .{ .expand = .horizontal, .margin = .{ .x = 12 } });
         defer section.deinit();
         dvui.labelNoFmt(@src(), "Click the world to play, Esc for the menu", .{}, .{});
-        dvui.labelNoFmt(@src(), "WASD: move, Space: jump / up, Ctrl: down, Shift: sprint", .{}, .{});
+        dvui.labelNoFmt(
+            @src(),
+            "WASD: move, Space: jump / up, Ctrl: down, Shift: sprint",
+            .{},
+            .{},
+        );
         dvui.labelNoFmt(@src(), "LMB: break (hold in survival), RMB: place, Q: throw", .{}, .{});
         dvui.labelNoFmt(@src(), "wheel / 1-9: slot, MMB: pick block (creative)", .{}, .{});
         dvui.labelNoFmt(@src(), "G: survival / creative, F: fly (creative), P: peaceful", .{}, .{});
@@ -89,31 +144,82 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
             defer row.deinit();
             dvui.labelNoFmt(@src(), "Mode", .{}, .{ .gravity_y = 0.5 });
-            if (dvui.radio(@src(), game.mode == .survival, "Survival", .{})) game.setMode(.survival, player);
-            if (dvui.radio(@src(), game.mode == .creative, "Creative", .{})) game.setMode(.creative, player);
+            if (dvui.radio(
+                @src(),
+                game.mode == .survival,
+                "Survival",
+                .{},
+            )) game.setMode(
+                .survival,
+                player,
+            );
+            if (dvui.radio(
+                @src(),
+                game.mode == .creative,
+                "Creative",
+                .{},
+            )) game.setMode(
+                .creative,
+                player,
+            );
         }
         {
             var peaceful = game.peaceful;
-            if (dvui.checkbox(@src(), &peaceful, "Peaceful: no shades (P)", .{})) game.setPeaceful(peaceful);
+            if (dvui.checkbox(
+                @src(),
+                &peaceful,
+                "Peaceful: no shades (P)",
+                .{},
+            )) game.setPeaceful(peaceful);
         }
-        if (game.mode == .survival) dvui.label(@src(), "health {d} / {d}", .{ game.health, Game.max_health }, .{});
-        if (game.mode == .survival) dvui.label(@src(), "hunger {d} / {d}", .{ game.hunger, Game.max_hunger }, .{});
+        if (game.mode == .survival) dvui.label(
+            @src(),
+            "health {d} / {d}",
+            .{ game.health, Game.max_health },
+            .{},
+        );
+        if (game.mode == .survival) dvui.label(
+            @src(),
+            "hunger {d} / {d}",
+            .{ game.hunger, Game.max_hunger },
+            .{},
+        );
         const p = player.position;
         const v = player.velocity;
         dvui.label(@src(), "feet {d:.2} {d:.2} {d:.2}", .{ p[0], p[1], p[2] }, .{});
-        dvui.label(@src(), "velocity {d:.2} {d:.2} {d:.2}{s}", .{ v[0], v[1], v[2], if (player.on_ground) " (on ground)" else "" }, .{});
+        dvui.label(
+            @src(),
+            "velocity {d:.2} {d:.2} {d:.2}{s}",
+            .{ v[0], v[1], v[2], if (player.on_ground) " (on ground)" else "" },
+            .{},
+        );
         if (game.inventory.held()) |held| {
             dvui.label(@src(), "holding: {s}", .{held.name()}, .{});
         } else {
             dvui.labelNoFmt(@src(), "holding: nothing", .{}, .{});
         }
-        dvui.label(@src(), "dropped items: {d}, shades: {d}", .{ Items.count(&game.registry), Mobs.count(&game.registry) }, .{});
+        dvui.label(
+            @src(),
+            "dropped items: {d}, shades: {d}",
+            .{ Items.count(&game.registry), Mobs.count(&game.registry) },
+            .{},
+        );
         if (stats.target) |t| {
-            dvui.label(@src(), "target: {s} at {d} {d} {d}, face {d} {d} {d}", .{ @tagName(t.id), t.block[0], t.block[1], t.block[2], t.normal[0], t.normal[1], t.normal[2] }, .{});
+            dvui.label(
+                @src(),
+                "target: {s} at {d} {d} {d}, face {d} {d} {d}",
+                .{ @tagName(t.id), t.block[0], t.block[1], t.block[2], t.normal[0], t.normal[1], t.normal[2] },
+                .{},
+            );
         } else {
             dvui.labelNoFmt(@src(), "target: none", .{}, .{});
         }
-        if (stats.target_light) |l| dvui.label(@src(), "light in front: sky {d}, block {d}", .{ l >> 4, l & 0xf }, .{});
+        if (stats.target_light) |l| dvui.label(
+            @src(),
+            "light in front: sky {d}, block {d}",
+            .{ l >> 4, l & 0xf },
+            .{},
+        );
         if (game.mode == .creative) {
             var flying = player.flying;
             if (dvui.checkbox(@src(), &flying, "Fly (F)", .{})) player.setFlying(flying);
@@ -131,49 +237,180 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
     if (dvui.expander(@src(), "Camera", .{}, .{ .expand = .horizontal })) {
         var section = dvui.box(@src(), .{}, .{ .expand = .horizontal, .margin = .{ .x = 12 } });
         defer section.deinit();
-        _ = dvui.sliderEntry(@src(), "FOV: {d:0.0}", .{ .value = &settings.fov_deg, .min = 30, .max = 120, .interval = 1 }, .{ .expand = .horizontal });
-        _ = dvui.sliderEntry(@src(), "Fly speed: {d:0.0}", .{ .value = &settings.move_speed, .min = 1, .max = 200, .interval = 1 }, .{ .expand = .horizontal });
-        _ = dvui.sliderEntry(@src(), "Mouse: {d:0.02}", .{ .value = &settings.mouse_sensitivity, .min = 0.01, .max = 0.5, .interval = 0.01 }, .{ .expand = .horizontal });
+        _ = dvui.sliderEntry(
+            @src(),
+            "FOV: {d:0.0}",
+            .{
+                .value = &settings.fov_deg,
+                .min = 30,
+                .max = 120,
+                .interval = 1,
+            },
+            .{ .expand = .horizontal },
+        );
+        _ = dvui.sliderEntry(
+            @src(),
+            "Fly speed: {d:0.0}",
+            .{
+                .value = &settings.move_speed,
+                .min = 1,
+                .max = 200,
+                .interval = 1,
+            },
+            .{ .expand = .horizontal },
+        );
+        _ = dvui.sliderEntry(
+            @src(),
+            "Mouse: {d:0.02}",
+            .{
+                .value = &settings.mouse_sensitivity,
+                .min = 0.01,
+                .max = 0.5,
+                .interval = 0.01,
+            },
+            .{ .expand = .horizontal },
+        );
     }
 
-    if (dvui.expander(@src(), "Lighting", .{ .default_expanded = true }, .{ .expand = .horizontal })) {
+    if (dvui.expander(
+        @src(),
+        "Lighting",
+        .{ .default_expanded = true },
+        .{ .expand = .horizontal },
+    )) {
         var section = dvui.box(@src(), .{}, .{ .expand = .horizontal, .margin = .{ .x = 12 } });
         defer section.deinit();
 
         _ = dvui.checkbox(@src(), &settings.skybox, "Skybox", .{});
 
         heading(@src(), "Time of day");
-        _ = dvui.sliderEntry(@src(), "Hour: {d:0.1}", .{ .value = &settings.time_of_day, .min = 0, .max = 24, .interval = 0.1 }, .{ .expand = .horizontal });
+        _ = dvui.sliderEntry(
+            @src(),
+            "Hour: {d:0.1}",
+            .{
+                .value = &settings.time_of_day,
+                .min = 0,
+                .max = 24,
+                .interval = 0.1,
+            },
+            .{ .expand = .horizontal },
+        );
         _ = dvui.checkbox(@src(), &settings.day_cycle, "Day cycle", .{});
-        _ = dvui.sliderEntry(@src(), "Day length (min): {d:0.0}", .{ .value = &settings.day_minutes, .min = 1, .max = 60, .interval = 1 }, .{ .expand = .horizontal });
+        _ = dvui.sliderEntry(
+            @src(),
+            "Day length (min): {d:0.0}",
+            .{
+                .value = &settings.day_minutes,
+                .min = 1,
+                .max = 60,
+                .interval = 1,
+            },
+            .{ .expand = .horizontal },
+        );
 
         heading(@src(), "Sun");
-        _ = dvui.sliderEntry(@src(), "Azimuth at noon: {d:0.0}", .{ .value = &settings.sun_azimuth, .min = 0, .max = 360, .interval = 1 }, .{ .expand = .horizontal });
-        _ = dvui.sliderEntry(@src(), "Elevation at noon: {d:0.0}", .{ .value = &settings.sun_elevation, .min = 10, .max = 90, .interval = 1 }, .{ .expand = .horizontal });
-        _ = dvui.sliderEntry(@src(), "Intensity: {d:0.02}", .{ .value = &settings.sun_intensity, .min = 0, .max = 3 }, .{ .expand = .horizontal });
+        _ = dvui.sliderEntry(
+            @src(),
+            "Azimuth at noon: {d:0.0}",
+            .{
+                .value = &settings.sun_azimuth,
+                .min = 0,
+                .max = 360,
+                .interval = 1,
+            },
+            .{ .expand = .horizontal },
+        );
+        _ = dvui.sliderEntry(
+            @src(),
+            "Elevation at noon: {d:0.0}",
+            .{
+                .value = &settings.sun_elevation,
+                .min = 10,
+                .max = 90,
+                .interval = 1,
+            },
+            .{ .expand = .horizontal },
+        );
+        _ = dvui.sliderEntry(
+            @src(),
+            "Intensity: {d:0.02}",
+            .{
+                .value = &settings.sun_intensity,
+                .min = 0,
+                .max = 3,
+            },
+            .{ .expand = .horizontal },
+        );
         colorSliders(@src(), &settings.sun_color);
 
         heading(@src(), "Ambient");
-        _ = dvui.sliderEntry(@src(), "Intensity: {d:0.02}", .{ .value = &settings.ambient_intensity, .min = 0, .max = 2 }, .{ .expand = .horizontal });
+        _ = dvui.sliderEntry(
+            @src(),
+            "Intensity: {d:0.02}",
+            .{
+                .value = &settings.ambient_intensity,
+                .min = 0,
+                .max = 2,
+            },
+            .{ .expand = .horizontal },
+        );
         dvui.labelNoFmt(@src(), "Sky (also clear + fog color without skybox)", .{}, .{});
         colorSliders(@src(), &settings.sky_color);
         dvui.labelNoFmt(@src(), "Ground", .{}, .{});
         colorSliders(@src(), &settings.ground_color);
 
         heading(@src(), "Block light (lamps)");
-        _ = dvui.sliderEntry(@src(), "Intensity: {d:0.02}", .{ .value = &settings.block_light_intensity, .min = 0, .max = 3 }, .{ .expand = .horizontal });
+        _ = dvui.sliderEntry(
+            @src(),
+            "Intensity: {d:0.02}",
+            .{
+                .value = &settings.block_light_intensity,
+                .min = 0,
+                .max = 3,
+            },
+            .{ .expand = .horizontal },
+        );
         colorSliders(@src(), &settings.block_light_color);
 
         heading(@src(), "Ambient occlusion");
         _ = dvui.checkbox(@src(), &settings.ao_enabled, "Enabled", .{});
-        _ = dvui.sliderEntry(@src(), "Strength: {d:0.02}", .{ .value = &settings.ao_strength, .min = 0, .max = 1 }, .{ .expand = .horizontal });
+        _ = dvui.sliderEntry(
+            @src(),
+            "Strength: {d:0.02}",
+            .{
+                .value = &settings.ao_strength,
+                .min = 0,
+                .max = 1,
+            },
+            .{ .expand = .horizontal },
+        );
 
         heading(@src(), "Fog");
         _ = dvui.checkbox(@src(), &settings.fog_enabled, "Enabled", .{});
         _ = dvui.checkbox(@src(), &settings.fog_auto, "Follow view distance", .{});
         if (!settings.fog_auto) {
-            _ = dvui.sliderEntry(@src(), "Start: {d:0.0}", .{ .value = &settings.fog_start, .min = 0, .max = 1024, .interval = 1 }, .{ .expand = .horizontal });
-            _ = dvui.sliderEntry(@src(), "End: {d:0.0}", .{ .value = &settings.fog_end, .min = 0, .max = 1024, .interval = 1 }, .{ .expand = .horizontal });
+            _ = dvui.sliderEntry(
+                @src(),
+                "Start: {d:0.0}",
+                .{
+                    .value = &settings.fog_start,
+                    .min = 0,
+                    .max = 1024,
+                    .interval = 1,
+                },
+                .{ .expand = .horizontal },
+            );
+            _ = dvui.sliderEntry(
+                @src(),
+                "End: {d:0.0}",
+                .{
+                    .value = &settings.fog_end,
+                    .min = 0,
+                    .max = 1024,
+                    .interval = 1,
+                },
+                .{ .expand = .horizontal },
+            );
         }
     }
 
@@ -200,7 +437,12 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
             defer row.deinit();
             dvui.labelNoFmt(@src(), "Seed", .{}, .{ .gravity_y = 0.5 });
-            _ = dvui.textEntryNumber(@src(), u64, .{ .value = &settings.seed }, .{ .expand = .horizontal });
+            _ = dvui.textEntryNumber(
+                @src(),
+                u64,
+                .{ .value = &settings.seed },
+                .{ .expand = .horizontal },
+            );
         }
         {
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
@@ -221,7 +463,16 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
     if (dvui.expander(@src(), "Sound", .{ .default_expanded = true }, .{ .expand = .horizontal })) {
         var section = dvui.box(@src(), .{}, .{ .expand = .horizontal, .margin = .{ .x = 12 } });
         defer section.deinit();
-        if (dvui.sliderEntry(@src(), "Master volume: {d:0.2}", .{ .value = &settings.master_volume, .min = 0.0, .max = 1.0 }, .{ .expand = .horizontal })) {
+        if (dvui.sliderEntry(
+            @src(),
+            "Master volume: {d:0.2}",
+            .{
+                .value = &settings.master_volume,
+                .min = 0.0,
+                .max = 1.0,
+            },
+            .{ .expand = .horizontal },
+        )) {
             actions.volume_changed = true;
         }
     }
@@ -242,9 +493,25 @@ fn heading(src: std.builtin.SourceLocation, text: []const u8) void {
     dvui.labelNoFmt(src, text, .{}, .{ .font = .theme(.heading), .margin = .{ .y = 4 } });
 }
 
-fn intSlider(src: std.builtin.SourceLocation, comptime label_fmt: []const u8, value: *i32, min: i32, max: i32) void {
+fn intSlider(
+    src: std.builtin.SourceLocation,
+    comptime label_fmt: []const u8,
+    value: *i32,
+    min: i32,
+    max: i32,
+) void {
     var f: f32 = @floatFromInt(value.*);
-    if (dvui.sliderEntry(src, label_fmt, .{ .value = &f, .min = @floatFromInt(min), .max = @floatFromInt(max), .interval = 1 }, .{ .expand = .horizontal })) {
+    if (dvui.sliderEntry(
+        src,
+        label_fmt,
+        .{
+            .value = &f,
+            .min = @floatFromInt(min),
+            .max = @floatFromInt(max),
+            .interval = 1,
+        },
+        .{ .expand = .horizontal },
+    )) {
         value.* = std.math.clamp(@as(i32, @intFromFloat(@round(f))), min, max);
     }
 }
@@ -252,7 +519,22 @@ fn intSlider(src: std.builtin.SourceLocation, comptime label_fmt: []const u8, va
 fn colorSliders(src: std.builtin.SourceLocation, color: *[3]f32) void {
     var vbox = dvui.box(src, .{}, .{ .expand = .horizontal });
     defer vbox.deinit();
-    _ = dvui.sliderEntry(@src(), "R: {d:0.2}", .{ .value = &color[0], .min = 0, .max = 1 }, .{ .expand = .horizontal });
-    _ = dvui.sliderEntry(@src(), "G: {d:0.2}", .{ .value = &color[1], .min = 0, .max = 1 }, .{ .expand = .horizontal });
-    _ = dvui.sliderEntry(@src(), "B: {d:0.2}", .{ .value = &color[2], .min = 0, .max = 1 }, .{ .expand = .horizontal });
+    _ = dvui.sliderEntry(
+        @src(),
+        "R: {d:0.2}",
+        .{ .value = &color[0], .min = 0, .max = 1 },
+        .{ .expand = .horizontal },
+    );
+    _ = dvui.sliderEntry(
+        @src(),
+        "G: {d:0.2}",
+        .{ .value = &color[1], .min = 0, .max = 1 },
+        .{ .expand = .horizontal },
+    );
+    _ = dvui.sliderEntry(
+        @src(),
+        "B: {d:0.2}",
+        .{ .value = &color[2], .min = 0, .max = 1 },
+        .{ .expand = .horizontal },
+    );
 }

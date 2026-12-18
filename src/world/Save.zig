@@ -82,7 +82,11 @@ pub fn open(io: Io, allocator: Allocator, saves: Io.Dir, seed: u64) !Save {
     const name = try std.fmt.bufPrint(&buf, "world-{d}", .{seed});
     try saves.createDirPath(io, name);
     const dir = try saves.openDir(io, name, .{});
-    return .{ .io = io, .allocator = allocator, .dir = dir };
+    return .{
+        .io = io,
+        .allocator = allocator,
+        .dir = dir,
+    };
 }
 
 pub fn deinit(self: *Save) void {
@@ -160,13 +164,13 @@ pub fn writePlayer(self: *Save, player: Player) !void {
     w.int(u8, player.health);
     w.int(u8, @intCast(player.inventory.selected));
     for (player.inventory.slots) |slot| {
-        w.int(u16, @intFromEnum(slot.item));
+        w.int(u16, @backingInt(slot.item));
         w.int(u8, slot.count);
         w.int(u16, slot.durability);
     }
     w.int(u8, player.hunger);
     for (player.inventory.armor) |slot| {
-        w.int(u16, @intFromEnum(slot.item));
+        w.int(u16, @backingInt(slot.item));
         w.int(u8, slot.count);
         w.int(u16, slot.durability);
     }
@@ -196,7 +200,13 @@ fn readPlayerData(r: *Reader) !Player {
     if (!std.mem.eql(u8, try r.bytes(player_magic.len), player_magic)) return error.BadMagic;
     const v = try r.int(u32);
     if (v < 1 or v > player_version) return error.UnsupportedVersion;
-    var player: Player = .{ .position = undefined, .yaw = undefined, .pitch = undefined, .flying = undefined, .time_of_day = undefined };
+    var player: Player = .{
+        .position = undefined,
+        .yaw = undefined,
+        .pitch = undefined,
+        .flying = undefined,
+        .time_of_day = undefined,
+    };
     for (&player.position) |*p| p.* = @bitCast(try r.int(u64));
     player.yaw = @bitCast(try r.int(u32));
     player.pitch = @bitCast(try r.int(u32));
@@ -209,12 +219,12 @@ fn readPlayerData(r: *Reader) !Player {
     if (v < 3) {
         // only the hotbar, of blocks; an item id is its block's id
         for (player.inventory.slots[0..Inventory.hotbar]) |*slot| {
-            slot.item = @enumFromInt(try r.int(u8));
+            slot.item = @fromBackingInt(@intCast(try r.int(u8)));
             slot.count = try r.int(u8);
         }
     } else {
         for (&player.inventory.slots) |*slot| {
-            slot.item = @enumFromInt(try r.int(u16));
+            slot.item = @fromBackingInt(@intCast(try r.int(u16)));
             slot.count = try r.int(u8);
             slot.durability = try r.int(u16);
         }
@@ -222,7 +232,7 @@ fn readPlayerData(r: *Reader) !Player {
     if (v >= 4) player.hunger = try r.int(u8);
     if (v >= 5) {
         for (&player.inventory.armor) |*slot| {
-            slot.item = @enumFromInt(try r.int(u16));
+            slot.item = @fromBackingInt(@intCast(try r.int(u16)));
             slot.count = try r.int(u8);
             slot.durability = try r.int(u16);
         }
@@ -264,7 +274,14 @@ pub fn listWorlds(io: Io, allocator: Allocator, saves: Io.Dir) ![]WorldInfo {
         defer world.close(io);
         const player = readPlayerIn(io, world) orelse continue;
         const stat = world.statFile(io, "player.dat", .{}) catch continue;
-        try list.append(allocator, .{ .seed = seed, .creative = player.creative, .played = stat.mtime });
+        try list.append(
+            allocator,
+            .{
+                .seed = seed,
+                .creative = player.creative,
+                .played = stat.mtime,
+            },
+        );
     }
     std.mem.sort(WorldInfo, list.items, {}, playedLater);
     return list.toOwnedSlice(allocator);
@@ -285,10 +302,18 @@ pub fn writeEntities(self: *Save, data: []const u8) !void {
 /// Free the result with `allocator`.
 pub fn readEntities(self: *Save, allocator: Allocator) ?[]u8 {
     const dir = self.dir orelse return null;
-    return dir.readFileAlloc(self.io, "entities.dat", allocator, .limited(max_file_size)) catch |err| switch (err) {
+    return dir.readFileAlloc(
+        self.io,
+        "entities.dat",
+        allocator,
+        .limited(max_file_size),
+    ) catch |err| switch (err) {
         error.FileNotFound => null,
         else => {
-            log.err("reading entities.dat failed: {t}; chests, furnaces and dropped items are lost", .{err});
+            log.err(
+                "reading entities.dat failed: {t}; chests, furnaces and dropped items are lost",
+                .{err},
+            );
             return null;
         },
     };
@@ -302,7 +327,12 @@ fn readRegion(self: *Save, region: [2]i32) !void {
     const dir = self.dir orelse return;
     var name_buf: [64]u8 = undefined;
     const name = regionName(&name_buf, region);
-    const data = dir.readFileAlloc(self.io, name, self.allocator, .limited(max_file_size)) catch |err| switch (err) {
+    const data = dir.readFileAlloc(
+        self.io,
+        name,
+        self.allocator,
+        .limited(max_file_size),
+    ) catch |err| switch (err) {
         error.FileNotFound => return,
         else => {
             log.err("reading {s} failed: {t}; its edits are not loaded", .{ name, err });
@@ -323,7 +353,11 @@ fn decodeRegion(self: *Save, data: []const u8) !void {
     if (try r.int(u32) != region_version) return error.UnsupportedVersion;
     const count = try r.int(u32);
     for (0..count) |_| {
-        const pos: Chunk.Pos = .{ .x = try r.int(i32), .y = try r.int(i32), .z = try r.int(i32) };
+        const pos: Chunk.Pos = .{
+            .x = try r.int(i32),
+            .y = try r.int(i32),
+            .z = try r.int(i32),
+        };
         const encoded = try r.bytes(try r.int(u32));
         const copy = try self.allocator.dupe(u8, encoded);
         errdefer self.allocator.free(copy);
@@ -389,7 +423,7 @@ fn appendRun(allocator: Allocator, out: *std.ArrayList(u8), length: usize, block
     while (left > 0) {
         const n = @min(left, std.math.maxInt(u16));
         try appendInt(allocator, out, u16, @intCast(n));
-        try out.append(allocator, @intFromEnum(block));
+        try out.append(allocator, @backingInt(block));
         left -= n;
     }
 }
@@ -399,7 +433,7 @@ fn decode(data: []const u8, blocks: *Chunk.Blocks) !void {
     var i: usize = 0;
     while (r.at < data.len) {
         const n = try r.int(u16);
-        const block: BlockId = @enumFromInt(try r.int(u8));
+        const block: BlockId = @fromBackingInt(@intCast(try r.int(u8)));
         if (n > Chunk.volume - i) return error.TooManyBlocks;
         @memset(blocks[i..][0..n], block);
         i += n;
@@ -474,7 +508,16 @@ test "saved chunks and the player come back after reopening" {
     defer tmp.cleanup();
     const blocks = try testBlocks();
     defer testing.allocator.destroy(blocks);
-    var player: Player = .{ .position = .{ 1.5, 70, -3.25 }, .yaw = 90, .pitch = -10, .flying = true, .time_of_day = 18.5, .creative = false, .health = 7, .hunger = 11 };
+    var player: Player = .{
+        .position = .{ 1.5, 70, -3.25 },
+        .yaw = 90,
+        .pitch = -10,
+        .flying = true,
+        .time_of_day = 18.5,
+        .creative = false,
+        .health = 7,
+        .hunger = 11,
+    };
     _ = player.inventory.add(.cobblestone, 70);
     player.inventory.slots[20] = .of(.iron_pickaxe, 1);
     player.inventory.slots[20].durability = 17;
@@ -524,10 +567,23 @@ test "only worlds with a player are listed" {
     {
         var a = try open(testing.io, testing.allocator, tmp.dir, 7);
         defer a.deinit();
-        try a.writePlayer(.{ .position = .{ 0, 0, 0 }, .yaw = 0, .pitch = 0, .flying = false, .time_of_day = 12, .creative = false });
+        try a.writePlayer(.{
+            .position = .{ 0, 0, 0 },
+            .yaw = 0,
+            .pitch = 0,
+            .flying = false,
+            .time_of_day = 12,
+            .creative = false,
+        });
         var b = try open(testing.io, testing.allocator, tmp.dir, 8);
         defer b.deinit();
-        try b.writePlayer(.{ .position = .{ 0, 0, 0 }, .yaw = 0, .pitch = 0, .flying = false, .time_of_day = 12 });
+        try b.writePlayer(.{
+            .position = .{ 0, 0, 0 },
+            .yaw = 0,
+            .pitch = 0,
+            .flying = false,
+            .time_of_day = 12,
+        });
         // opened but never played
         var c = try open(testing.io, testing.allocator, tmp.dir, 9);
         defer c.deinit();
@@ -570,7 +626,7 @@ test "a version 2 player keeps its hotbar" {
     w.int(u8, 15);
     w.int(u8, 2);
     for (0..9) |i| {
-        w.int(u8, if (i == 2) @intFromEnum(BlockId.iron_ore) else 0);
+        w.int(u8, if (i == 2) @backingInt(BlockId.iron_ore) else 0);
         w.int(u8, if (i == 2) 5 else 0);
     }
     var r: Reader = .{ .data = &data };

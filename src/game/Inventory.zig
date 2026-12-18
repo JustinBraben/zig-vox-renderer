@@ -49,7 +49,11 @@ pub fn addTo(slots: []Stack, stack: Stack) u8 {
         if (left == 0) break;
         if (slot.count != 0) continue;
         const n = @min(left, stack.item.maxStack());
-        slot.* = .{ .item = stack.item, .count = n, .durability = stack.durability };
+        slot.* = .{
+            .item = stack.item,
+            .count = n,
+            .durability = stack.durability,
+        };
         left -= n;
     }
     return left;
@@ -137,7 +141,7 @@ pub fn absorb(self: *Inventory, damage: u32) u32 {
 /// Whether `stack` may go into armor slot `i`.
 pub fn fitsArmor(stack: Stack, i: usize) bool {
     const a = stack.item.armor() orelse return false;
-    return stack.count > 0 and @intFromEnum(a.piece) == i;
+    return stack.count > 0 and @backingInt(a.piece) == i;
 }
 
 /// Puts on the armor in inventory slot `i` when its armor slot is empty. Returns
@@ -146,7 +150,7 @@ pub fn wear(self: *Inventory, i: usize) bool {
     const stack = self.slots[i];
     const a = stack.item.armor() orelse return false;
     if (stack.count == 0) return false;
-    const slot = &self.armor[@intFromEnum(a.piece)];
+    const slot = &self.armor[@backingInt(a.piece)];
     if (slot.count > 0) return false;
     slot.* = stack;
     self.slots[i] = .{};
@@ -198,7 +202,11 @@ pub fn click(slot: *Stack, cursor: *Stack, button: Button) void {
             .left => @min(room, cursor.count),
             .right => 1,
         };
-        slot.* = .{ .item = cursor.item, .count = slot.count + n, .durability = cursor.durability };
+        slot.* = .{
+            .item = cursor.item,
+            .count = slot.count + n,
+            .durability = cursor.durability,
+        };
         cursor.count -= n;
         if (cursor.count == 0) cursor.* = .{};
     } else if (slot.item != cursor.item or slot.item.maxStack() == 1) {
@@ -292,9 +300,17 @@ test "fills empty hotbar slots with blocks it doesn't have" {
 
 test "sanitize drops unknown items and clamps" {
     var inv: Inventory = .{};
-    inv.slots[0] = .{ .item = @enumFromInt(4000), .count = 3 };
-    inv.slots[1] = .{ .item = .dirt, .count = 200, .durability = 9 };
-    inv.slots[2] = .{ .item = .iron_axe, .count = 5, .durability = 9999 };
+    inv.slots[0] = .{ .item = @fromBackingInt(@intCast(4000)), .count = 3 };
+    inv.slots[1] = .{
+        .item = .dirt,
+        .count = 200,
+        .durability = 9,
+    };
+    inv.slots[2] = .{
+        .item = .iron_axe,
+        .count = 5,
+        .durability = 9999,
+    };
     inv.selected = 20;
     inv.sanitize();
     try testing.expectEqual(Stack{}, inv.slots[0]);

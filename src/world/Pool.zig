@@ -30,7 +30,11 @@ pub const Context = struct {
     pub fn create(allocator: Allocator, io: Io) !Context {
         const q = try allocator.create(light.Queues);
         q.* = .{};
-        return .{ .allocator = allocator, .io = io, .light_queues = q };
+        return .{
+            .allocator = allocator,
+            .io = io,
+            .light_queues = q,
+        };
     }
 
     pub fn destroy(self: *Context) void {

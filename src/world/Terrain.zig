@@ -80,7 +80,10 @@ pub fn heightmap(self: Terrain, column_x: i32, column_z: i32, map: *Heightmap) v
     // with a one-block border for the neighbors of the edge columns
     var padded: [Chunk.size + 2][Chunk.size + 2]i32 = undefined;
     for (&padded, 0..) |*row, pz| {
-        for (row, 0..) |*h, px| h.* = self.height(map.x + @as(i32, @intCast(px)) - 1, map.z + @as(i32, @intCast(pz)) - 1);
+        for (row, 0..) |*h, px| h.* = self.height(
+            map.x + @as(i32, @intCast(px)) - 1,
+            map.z + @as(i32, @intCast(pz)) - 1,
+        );
     }
     for (0..Chunk.size) |z| {
         for (0..Chunk.size) |x| {
@@ -88,16 +91,34 @@ pub fn heightmap(self: Terrain, column_x: i32, column_z: i32, map: *Heightmap) v
             map.heights[z][x] = h;
             map.min = @min(map.min, h);
             map.max = @max(map.max, h);
-            const c = ceilingOf(h, .{ padded[z + 1][x], padded[z + 1][x + 2], padded[z][x + 1], padded[z + 2][x + 1] }, self.entrance(map.x + @as(i32, @intCast(x)), map.z + @as(i32, @intCast(z))));
+            const c = ceilingOf(
+                h,
+                .{ padded[z + 1][x], padded[z + 1][x + 2], padded[z][x + 1], padded[z + 2][x + 1] },
+                self.entrance(map.x + @as(i32, @intCast(x)), map.z + @as(i32, @intCast(z))),
+            );
             map.ceilings[z][x] = c;
             map.ceiling_max = @max(map.ceiling_max, c);
         }
     }
     var padded_spheres: [max_padded_spheres]Sphere = undefined;
-    const count = worms.collect(self, map.x - sphere_pad, map.z - sphere_pad, map.x + Chunk.size - 1 + sphere_pad, map.z + Chunk.size - 1 + sphere_pad, &padded_spheres);
+    const count = worms.collect(
+        self,
+        map.x - sphere_pad,
+        map.z - sphere_pad,
+        map.x + Chunk.size - 1 + sphere_pad,
+        map.z + Chunk.size - 1 + sphere_pad,
+        &padded_spheres,
+    );
     if (builtin.is_test) std.debug.assert(count <= max_padded_spheres);
     const near = padded_spheres[0..@min(count, max_padded_spheres)];
-    map.tree_count = self.treesNear(map.x, map.z, map.x + Chunk.size - 1, map.z + Chunk.size - 1, near, &map.trees);
+    map.tree_count = self.treesNear(
+        map.x,
+        map.z,
+        map.x + Chunk.size - 1,
+        map.z + Chunk.size - 1,
+        near,
+        &map.trees,
+    );
     // only the ones overlapping the column are kept
     const lo = [3]i32{ map.x, std.math.minInt(i32) / 2, map.z };
     const hi = [3]i32{ map.x + Chunk.size - 1, std.math.maxInt(i32) / 2, map.z + Chunk.size - 1 };
@@ -136,7 +157,12 @@ pub fn classify(self: Terrain, chunk_y: i32, map: *const Heightmap, caves: *Cave
     // down), unless a cave or an ore vein runs through
     if (y1 <= map.min - stone_depth and !caves.any and !caves.tunnels) {
         var veins_buffer: [max_veins]Vein = undefined;
-        const has_ore = self.veins(@divExact(map.x, Chunk.size), chunk_y, @divExact(map.z, Chunk.size), &veins_buffer) > 0;
+        const has_ore = self.veins(
+            @divExact(map.x, Chunk.size),
+            chunk_y,
+            @divExact(map.z, Chunk.size),
+            &veins_buffer,
+        ) > 0;
         if (!has_ore and y0 >= deepstone_line) return .{ .uniform = .stone };
         if (!has_ore and y1 < 0 and y0 >= world_bottom + bedrock_layers) return .{ .uniform = .deepstone };
     }
@@ -156,13 +182,30 @@ fn tunnelsCross(map: *const Heightmap, y0: i32) bool {
 
 /// Fills `blocks` for the chunk at height `chunk_y` of `map`'s column, whose caves
 /// `classify` sampled.
-pub fn fill(self: Terrain, chunk_y: i32, map: *const Heightmap, caves: *const Caves, blocks: *Chunk.Blocks) void {
+pub fn fill(
+    self: Terrain,
+    chunk_y: i32,
+    map: *const Heightmap,
+    caves: *const Caves,
+    blocks: *Chunk.Blocks,
+) void {
     const y0 = chunk_y * Chunk.size;
     for (0..Chunk.size) |y| {
         const wy = y0 + @as(i32, @intCast(y));
         for (0..Chunk.size) |z| {
             for (0..Chunk.size) |x| {
-                blocks[Chunk.index(x, y, z)] = self.ground(map.x + @as(i32, @intCast(x)), wy, map.z + @as(i32, @intCast(z)), map.heights[z][x]);
+                blocks[
+                    Chunk.index(
+                        x,
+                        y,
+                        z,
+                    )
+                ] = self.ground(
+                    map.x + @as(i32, @intCast(x)),
+                    wy,
+                    map.z + @as(i32, @intCast(z)),
+                    map.heights[z][x],
+                );
             }
         }
     }
@@ -184,7 +227,11 @@ pub fn fill(self: Terrain, chunk_y: i32, map: *const Heightmap, caves: *const Ca
                 var wx = t_lo[0];
                 while (wx <= t_hi[0]) : (wx += 1) {
                     const b = self.treeBlock(t, wx, wy, wz) orelse continue;
-                    const i = Chunk.index(@intCast(wx - lo[0]), @intCast(wy - lo[1]), @intCast(wz - lo[2]));
+                    const i = Chunk.index(
+                        @intCast(wx - lo[0]),
+                        @intCast(wy - lo[1]),
+                        @intCast(wz - lo[2]),
+                    );
                     if (blocks[i] == .air) blocks[i] = b;
                 }
             }
@@ -202,7 +249,11 @@ pub fn block(self: Terrain, x: i32, y: i32, z: i32) BlockId {
 /// caller has them, or null to collect them when needed.
 fn blockWith(self: Terrain, x: i32, y: i32, z: i32, spheres: ?[]const Sphere) BlockId {
     var ground_block = self.ground(x, y, z, self.height(x, z));
-    if (ground_block == .stone or ground_block == .deepstone) ground_block = self.oreAt(x, y, z) orelse ground_block;
+    if (ground_block == .stone or ground_block == .deepstone) ground_block = self.oreAt(
+        x,
+        y,
+        z,
+    ) orelse ground_block;
     if (ground_block == .water) return ground_block;
     if (ground_block != .air and !self.carved(x, y, z, spheres)) return ground_block;
     // the first tree wins, as in `fill`
@@ -323,7 +374,15 @@ fn treeInCell(self: Terrain, cx: i32, cz: i32, spheres: ?[]const Sphere) ?Tree {
 /// Collects every tree that may have a block in the rect [x0, x1] × [z0, z1],
 /// in a fixed order (cells by z, then x). Returns the count. `spheres`, if given, holds the
 /// tunnels within `sphere_pad` of the rect.
-fn treesNear(self: Terrain, x0: i32, z0: i32, x1: i32, z1: i32, spheres: ?[]const Sphere, out: []Tree) usize {
+fn treesNear(
+    self: Terrain,
+    x0: i32,
+    z0: i32,
+    x1: i32,
+    z1: i32,
+    spheres: ?[]const Sphere,
+    out: []Tree,
+) usize {
     var count: usize = 0;
     var cz = @divFloor(z0 - tree_reach, tree_cell);
     while (cz <= @divFloor(z1 + tree_reach, tree_cell)) : (cz += 1) {
@@ -382,10 +441,42 @@ const OreKind = struct {
 };
 
 const ore_kinds = [_]OreKind{
-    .{ .block = .coal_ore, .lo = -10, .hi = 160, .tries = 6, .chance = 128, .r_min = 1.5, .r_max = 2.8 },
-    .{ .block = .iron_ore, .lo = -50, .hi = 40, .tries = 4, .chance = 110, .r_min = 1.2, .r_max = 2.2 },
-    .{ .block = .gold_ore, .lo = world_bottom, .hi = -10, .tries = 2, .chance = 100, .r_min = 1.0, .r_max = 1.8 },
-    .{ .block = .crystal_ore, .lo = world_bottom, .hi = -41, .tries = 1, .chance = 80, .r_min = 0.8, .r_max = 1.4 },
+    .{
+        .block = .coal_ore,
+        .lo = -10,
+        .hi = 160,
+        .tries = 6,
+        .chance = 128,
+        .r_min = 1.5,
+        .r_max = 2.8,
+    },
+    .{
+        .block = .iron_ore,
+        .lo = -50,
+        .hi = 40,
+        .tries = 4,
+        .chance = 110,
+        .r_min = 1.2,
+        .r_max = 2.2,
+    },
+    .{
+        .block = .gold_ore,
+        .lo = world_bottom,
+        .hi = -10,
+        .tries = 2,
+        .chance = 100,
+        .r_min = 1.0,
+        .r_max = 1.8,
+    },
+    .{
+        .block = .crystal_ore,
+        .lo = world_bottom,
+        .hi = -41,
+        .tries = 1,
+        .chance = 80,
+        .r_min = 0.8,
+        .r_max = 1.4,
+    },
 };
 
 pub const max_veins = blk: {
@@ -452,7 +543,13 @@ pub fn veins(self: Terrain, cx: i32, cy: i32, cz: i32, out: *[max_veins]Vein) us
                 const t = @as(f32, @floatFromInt((h >> @intCast(32 + 8 * axis)) & 0xff)) / 255;
                 r.* = std.math.lerp(kind.r_min, kind.r_max, t);
             }
-            out[n] = .{ .center = center, .radius = radius, .lo = kind.lo, .hi = kind.hi, .block = kind.block };
+            out[n] = .{
+                .center = center,
+                .radius = radius,
+                .lo = kind.lo,
+                .hi = kind.hi,
+                .block = kind.block,
+            };
             n += 1;
         }
     }
@@ -462,7 +559,12 @@ pub fn veins(self: Terrain, cx: i32, cy: i32, cz: i32, out: *[max_veins]Vein) us
 /// The ore at (x, y, z) if that block is stone or deepstone, as `placeOres` puts it.
 fn oreAt(self: Terrain, x: i32, y: i32, z: i32) ?BlockId {
     var buffer: [max_veins]Vein = undefined;
-    const n = self.veins(@divFloor(x, Chunk.size), @divFloor(y, Chunk.size), @divFloor(z, Chunk.size), &buffer);
+    const n = self.veins(
+        @divFloor(x, Chunk.size),
+        @divFloor(y, Chunk.size),
+        @divFloor(z, Chunk.size),
+        &buffer,
+    );
     for (buffer[0..n]) |v| {
         if (v.contains(self, x, y, z)) return v.block;
     }
@@ -473,7 +575,12 @@ fn oreAt(self: Terrain, x: i32, y: i32, z: i32) ?BlockId {
 /// `map`'s column into ore.
 fn placeOres(self: Terrain, chunk_y: i32, map: *const Heightmap, blocks: *Chunk.Blocks) void {
     var buffer: [max_veins]Vein = undefined;
-    const n = self.veins(@divExact(map.x, Chunk.size), chunk_y, @divExact(map.z, Chunk.size), &buffer);
+    const n = self.veins(
+        @divExact(map.x, Chunk.size),
+        chunk_y,
+        @divExact(map.z, Chunk.size),
+        &buffer,
+    );
     const origin = [3]i32{ map.x, chunk_y * Chunk.size, map.z };
     for (buffer[0..n]) |v| {
         const lo, const hi = v.bounds();
@@ -483,7 +590,11 @@ fn placeOres(self: Terrain, chunk_y: i32, map: *const Heightmap, blocks: *Chunk.
             while (z <= hi[2]) : (z += 1) {
                 var x = lo[0];
                 while (x <= hi[0]) : (x += 1) {
-                    const i = Chunk.index(@intCast(x - origin[0]), @intCast(y - origin[1]), @intCast(z - origin[2]));
+                    const i = Chunk.index(
+                        @intCast(x - origin[0]),
+                        @intCast(y - origin[1]),
+                        @intCast(z - origin[2]),
+                    );
                     if (blocks[i] != .stone and blocks[i] != .deepstone) continue;
                     if (v.contains(self, x, y, z)) blocks[i] = v.block;
                 }
@@ -524,7 +635,12 @@ fn ceilingOf(surface: i32, neighbors: [4]i32, open: bool) i32 {
 
 /// Whether caves may break through the surface at (x, z): in scattered patches.
 fn entrance(self: Terrain, x: i32, z: i32) bool {
-    return self.fbm(@as(f32, @floatFromInt(x)) / 96, @as(f32, @floatFromInt(z)) / 96, 1, 14) > entrance_threshold;
+    return self.fbm(
+        @as(f32, @floatFromInt(x)) / 96,
+        @as(f32, @floatFromInt(z)) / 96,
+        1,
+        14,
+    ) > entrance_threshold;
 }
 
 /// The surface height at (x, z) if a tunnel may break through the surface there.
@@ -536,7 +652,23 @@ pub fn entranceHeight(self: Terrain, x: i32, z: i32) ?i32 {
 
 /// The highest y caves may carve in the column at (x, z), as in `Heightmap.ceilings`.
 fn ceiling(self: Terrain, x: i32, z: i32) i32 {
-    return ceilingOf(self.height(x, z), .{ self.height(x - 1, z), self.height(x + 1, z), self.height(x, z - 1), self.height(x, z + 1) }, self.entrance(x, z));
+    return ceilingOf(
+        self.height(x, z),
+        .{ self.height(
+            x - 1,
+            z,
+        ), self.height(
+            x + 1,
+            z,
+        ), self.height(
+            x,
+            z - 1,
+        ), self.height(
+            x,
+            z + 1,
+        ) },
+        self.entrance(x, z),
+    );
 }
 
 /// Cave density at the lattice points of a chunk, [y][z][x]. Blocks are carved where
@@ -596,7 +728,18 @@ fn carve(y0: i32, map: *const Heightmap, caves: *const Caves, blocks: *Chunk.Blo
                             const x = cx * cell + dx;
                             // the ceiling is never above the surface, so this is solid ground
                             if (wy > map.ceilings[z][x]) continue;
-                            if (interpolate(corners, dx, dy, dz) < 0) blocks[Chunk.index(x, y, z)] = .air;
+                            if (interpolate(
+                                corners,
+                                dx,
+                                dy,
+                                dz,
+                            ) < 0) blocks[
+                                Chunk.index(
+                                    x,
+                                    y,
+                                    z,
+                                )
+                            ] = .air;
                         }
                     }
                 }
@@ -642,11 +785,30 @@ fn carved(self: Terrain, x: i32, y: i32, z: i32, spheres: ?[]const Sphere) bool 
     const oz = @divFloor(z, cell) * cell;
     var corners: [8]f32 = undefined;
     for (&corners, 0..) |*c, k| {
-        c.* = self.caveDensity(ox + cell * @as(i32, @intCast(k & 1)), oy + cell_y * @as(i32, @intCast(k >> 2)), oz + cell * @as(i32, @intCast((k >> 1) & 1)));
+        c.* = self.caveDensity(
+            ox + cell * @as(i32, @intCast(k & 1)),
+            oy + cell_y * @as(i32, @intCast(k >> 2)),
+            oz + cell * @as(i32, @intCast((k >> 1) & 1)),
+        );
     }
-    if (std.mem.min(f32, &corners) < 0 and interpolate(corners, @intCast(x - ox), @intCast(y - oy), @intCast(z - oz)) < 0) return true;
+    if (std.mem.min(
+        f32,
+        &corners,
+    ) < 0 and interpolate(
+        corners,
+        @intCast(x - ox),
+        @intCast(y - oy),
+        @intCast(z - oz),
+    ) < 0) return true;
     var buffer: [1024]Sphere = undefined;
-    const near = spheres orelse buffer[0..@min(worms.collect(self, x, z, x, z, &buffer), buffer.len)];
+    const near = spheres orelse buffer[0..@min(worms.collect(
+        self,
+        x,
+        z,
+        x,
+        z,
+        &buffer,
+    ), buffer.len)];
     for (near) |s| {
         if (s.contains(x, y, z)) return true;
     }
@@ -659,8 +821,16 @@ fn interpolate(corners: [8]f32, dx: usize, dy: usize, dz: usize) f32 {
     const tx = @as(f32, @floatFromInt(dx)) / cell;
     const ty = @as(f32, @floatFromInt(dy)) / cell_y;
     const tz = @as(f32, @floatFromInt(dz)) / cell;
-    const bottom = std.math.lerp(std.math.lerp(corners[0], corners[1], tx), std.math.lerp(corners[2], corners[3], tx), tz);
-    const top = std.math.lerp(std.math.lerp(corners[4], corners[5], tx), std.math.lerp(corners[6], corners[7], tx), tz);
+    const bottom = std.math.lerp(
+        std.math.lerp(corners[0], corners[1], tx),
+        std.math.lerp(corners[2], corners[3], tx),
+        tz,
+    );
+    const top = std.math.lerp(
+        std.math.lerp(corners[4], corners[5], tx),
+        std.math.lerp(corners[6], corners[7], tx),
+        tz,
+    );
     return std.math.lerp(bottom, top, ty);
 }
 
@@ -690,7 +860,12 @@ fn fbm3(self: Terrain, x: f32, y: f32, z: f32, octaves: u32, salt: u64) f32 {
     var total: f32 = 0;
     var frequency: f32 = 1;
     for (0..octaves) |octave| {
-        sum += amplitude * self.gradientNoise(x * frequency, y * frequency, z * frequency, salt *% 31 +% octave);
+        sum += amplitude * self.gradientNoise(
+            x * frequency,
+            y * frequency,
+            z * frequency,
+            salt *% 31 +% octave,
+        );
         total += amplitude;
         amplitude *= 0.5;
         frequency *= 2;
@@ -715,13 +890,26 @@ fn gradientNoise(self: Terrain, x: f32, y: f32, z: f32, salt: u64) f32 {
         const cz: i64 = @intCast((k >> 1) & 1);
         const cy: i64 = @intCast(k >> 2);
         const h = self.hash3(ix + cx, iy + cy, iz + cz, salt);
-        d.* = gradientDot(h, fx - @as(f32, @floatFromInt(cx)), fy - @as(f32, @floatFromInt(cy)), fz - @as(f32, @floatFromInt(cz)));
+        d.* = gradientDot(
+            h,
+            fx - @as(f32, @floatFromInt(cx)),
+            fy - @as(f32, @floatFromInt(cy)),
+            fz - @as(f32, @floatFromInt(cz)),
+        );
     }
     const tx = fade(fx);
     const ty = fade(fy);
     const tz = fade(fz);
-    const bottom = std.math.lerp(std.math.lerp(dots[0], dots[1], tx), std.math.lerp(dots[2], dots[3], tx), tz);
-    const top = std.math.lerp(std.math.lerp(dots[4], dots[5], tx), std.math.lerp(dots[6], dots[7], tx), tz);
+    const bottom = std.math.lerp(
+        std.math.lerp(dots[0], dots[1], tx),
+        std.math.lerp(dots[2], dots[3], tx),
+        tz,
+    );
+    const top = std.math.lerp(
+        std.math.lerp(dots[4], dots[5], tx),
+        std.math.lerp(dots[6], dots[7], tx),
+        tz,
+    );
     return std.math.lerp(bottom, top, ty);
 }
 
@@ -835,7 +1023,14 @@ const TestSpheres = struct {
     fn init(terrain: Terrain, map: *const Heightmap) !TestSpheres {
         const buffer = try std.testing.allocator.alloc(Sphere, 16384);
         const pad = sphere_pad + 5;
-        const count = worms.collect(terrain, map.x - pad, map.z - pad, map.x + Chunk.size - 1 + pad, map.z + Chunk.size - 1 + pad, buffer);
+        const count = worms.collect(
+            terrain,
+            map.x - pad,
+            map.z - pad,
+            map.x + Chunk.size - 1 + pad,
+            map.z + Chunk.size - 1 + pad,
+            buffer,
+        );
         try std.testing.expect(count <= buffer.len);
         return .{ .buffer = buffer, .count = count };
     }
@@ -864,7 +1059,11 @@ test "generated chunks match the per-block function across borders" {
         for ([_]usize{ 0, 31 }) |x| {
             for (0..Chunk.size) |y| {
                 for ([_]usize{ 0, 31 }) |z| {
-                    const expected = terrain.block(map.x + @as(i32, @intCast(x)), cy * Chunk.size + @as(i32, @intCast(y)), map.z + @as(i32, @intCast(z)));
+                    const expected = terrain.block(
+                        map.x + @as(i32, @intCast(x)),
+                        cy * Chunk.size + @as(i32, @intCast(y)),
+                        map.z + @as(i32, @intCast(z)),
+                    );
                     try std.testing.expectEqual(expected, blocks[Chunk.index(x, y, z)]);
                 }
             }
@@ -881,7 +1080,7 @@ test "uniform chunks really are uniform" {
     const blocks = try std.testing.allocator.create(Chunk.Blocks);
     defer std.testing.allocator.destroy(blocks);
 
-    var found: std.EnumSet(BlockId) = .initEmpty();
+    var found: std.EnumSet(BlockId) = .empty;
     var cx: i32 = -6;
     while (cx <= 6) : (cx += 1) {
         var map: Heightmap = undefined;
@@ -930,7 +1129,10 @@ test "trees grow on grass and match the per-block function" {
                         const wx = map.x + @as(i32, @intCast(x));
                         const wy = cy * Chunk.size + @as(i32, @intCast(y));
                         const wz = map.z + @as(i32, @intCast(z));
-                        try std.testing.expectEqual(terrain.blockWith(wx, wy, wz, spheres.slice()), b);
+                        try std.testing.expectEqual(
+                            terrain.blockWith(wx, wy, wz, spheres.slice()),
+                            b,
+                        );
                         if (b == .log) logs += 1;
                         if (b == .leaves) leaves += 1;
                     }
@@ -994,7 +1196,19 @@ const TestRegion = struct {
                     }
                     for (0..Chunk.size) |y| {
                         for (0..Chunk.size) |z| {
-                            for (0..Chunk.size) |x| self.blocks[self.index(cx * Chunk.size + x, l * Chunk.size + y, cz * Chunk.size + z)] = blocks[Chunk.index(x, y, z)];
+                            for (0..Chunk.size) |x| self.blocks[
+                                self.index(
+                                    cx * Chunk.size + x,
+                                    l * Chunk.size + y,
+                                    cz * Chunk.size + z,
+                                )
+                            ] = blocks[
+                                Chunk.index(
+                                    x,
+                                    y,
+                                    z,
+                                )
+                            ];
                         }
                     }
                 }
@@ -1026,7 +1240,13 @@ const TestRegion = struct {
 
     /// Whether the block is a carved out underground one.
     fn hollow(self: TestRegion, x: usize, y: usize, z: usize) bool {
-        return self.blocks[self.index(x, y, z)] == .air and self.worldY(y) <= self.surface[z * self.width() + x];
+        return self.blocks[
+            self.index(
+                x,
+                y,
+                z,
+            )
+        ] == .air and self.worldY(y) <= self.surface[z * self.width() + x];
     }
 };
 
@@ -1055,11 +1275,41 @@ test "caves run deep, open to the surface in places and never into water" {
                 if (wy < -32) deep += 1;
                 if (wy == surface) entrances += 1;
                 // no air next to water
-                if (x > 0) try std.testing.expect(region.blocks[region.index(x - 1, y, z)] != .water);
-                if (x < side - 1) try std.testing.expect(region.blocks[region.index(x + 1, y, z)] != .water);
-                if (z > 0) try std.testing.expect(region.blocks[region.index(x, y, z - 1)] != .water);
-                if (z < side - 1) try std.testing.expect(region.blocks[region.index(x, y, z + 1)] != .water);
-                if (y + 1 < region.tall()) try std.testing.expect(region.blocks[region.index(x, y + 1, z)] != .water);
+                if (x > 0) try std.testing.expect(region.blocks[
+                    region.index(
+                        x - 1,
+                        y,
+                        z,
+                    )
+                ] != .water);
+                if (x < side - 1) try std.testing.expect(region.blocks[
+                    region.index(
+                        x + 1,
+                        y,
+                        z,
+                    )
+                ] != .water);
+                if (z > 0) try std.testing.expect(region.blocks[
+                    region.index(
+                        x,
+                        y,
+                        z - 1,
+                    )
+                ] != .water);
+                if (z < side - 1) try std.testing.expect(region.blocks[
+                    region.index(
+                        x,
+                        y,
+                        z + 1,
+                    )
+                ] != .water);
+                if (y + 1 < region.tall()) try std.testing.expect(region.blocks[
+                    region.index(
+                        x,
+                        y + 1,
+                        z,
+                    )
+                ] != .water);
             }
         }
     }
@@ -1107,7 +1357,11 @@ test "caves join up into networks" {
                 const nz = @as(isize, @intCast(z)) + d[2];
                 if (nx < 0 or nz < 0 or ny < 0 or nx >= side or nz >= side or ny >= region.tall()) continue;
                 const n = region.index(@intCast(nx), @intCast(ny), @intCast(nz));
-                if (seen.isSet(n) or !region.hollow(@intCast(nx), @intCast(ny), @intCast(nz))) continue;
+                if (seen.isSet(n) or !region.hollow(
+                    @intCast(nx),
+                    @intCast(ny),
+                    @intCast(nz),
+                )) continue;
                 seen.set(n);
                 try stack.append(std.testing.allocator, @intCast(n));
             }
@@ -1151,7 +1405,10 @@ test "carved chunks match the per-block function" {
                 const wz = map.z + @as(i32, @intCast(z));
                 try std.testing.expectEqual(terrain.blockWith(wx, wy, wz, spheres.slice()), b);
                 // and a few with the tunnels collected for the block alone
-                if (x % 8 == 0 and y % 8 == 0) try std.testing.expectEqual(terrain.block(wx, wy, wz), b);
+                if (x % 8 == 0 and y % 8 == 0) try std.testing.expectEqual(
+                    terrain.block(wx, wy, wz),
+                    b,
+                );
                 if (b == .air) hollow += 1;
             }
         }
@@ -1166,7 +1423,10 @@ test "the bottom of the world is bedrock" {
     var caves: Caves = undefined;
     try std.testing.expectEqual(Content{ .uniform = .bedrock }, terrain.classify(-3, &map, &caves));
     var x: i32 = -20;
-    while (x < 20) : (x += 1) try std.testing.expectEqual(BlockId.bedrock, terrain.block(x, world_bottom, 3 * x));
+    while (x < 20) : (x += 1) try std.testing.expectEqual(
+        BlockId.bedrock,
+        terrain.block(x, world_bottom, 3 * x),
+    );
 }
 
 test "spawn is on solid ground" {
@@ -1178,7 +1438,7 @@ test "spawn is on solid ground" {
 
 test "ore veins stay inside their cell and their depth band" {
     const terrain: Terrain = .{ .seed = 1337 };
-    var found: std.EnumSet(BlockId) = .initEmpty();
+    var found: std.EnumSet(BlockId) = .empty;
     var buffer: [max_veins]Vein = undefined;
     var cx: i32 = -4;
     while (cx <= 4) : (cx += 1) {
@@ -1237,7 +1497,14 @@ test "buried chunks with ore are generated in full and match the per-block funct
                         ores += 1;
                         // spot checks, the per-block function is slow
                         if (ores % 16 == 0) {
-                            try std.testing.expectEqual(b, terrain.block(map.x + @as(i32, @intCast(x)), wy, map.z + @as(i32, @intCast(z))));
+                            try std.testing.expectEqual(
+                                b,
+                                terrain.block(
+                                    map.x + @as(i32, @intCast(x)),
+                                    wy,
+                                    map.z + @as(i32, @intCast(z)),
+                                ),
+                            );
                         }
                     }
                 }

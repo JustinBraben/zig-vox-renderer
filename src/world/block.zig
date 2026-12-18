@@ -31,9 +31,9 @@ pub const BlockId = enum(u8) {
 
     /// Every named block except air, in declaration order (the player's block palette).
     pub const placeable = blk: {
-        const fields = @typeInfo(BlockId).@"enum".fields;
-        var list: [fields.len - 1]BlockId = undefined;
-        for (fields[1..], &list) |field, *block| block.* = @enumFromInt(field.value);
+        const values = @typeInfo(BlockId).@"enum".field_values;
+        var list: [values.len - 1]BlockId = undefined;
+        for (values[1..], &list) |value, *block| block.* = @fromBackingInt(@intCast(value));
         break :blk list;
     };
 
@@ -290,12 +290,12 @@ pub const Tile = enum(u8) {
     gold_leggings,
     gold_boots,
 
-    pub const count = @typeInfo(Tile).@"enum".fields.len;
+    pub const count = @typeInfo(Tile).@"enum".field_names.len;
     pub const crack_stages = 10;
 
     /// Crack overlay for `stage` in 0..crack_stages.
     pub fn crack(stage: usize) Tile {
-        return @enumFromInt(@intFromEnum(Tile.crack_0) + @min(stage, crack_stages - 1));
+        return @fromBackingInt(@intCast(@backingInt(Tile.crack_0) + @min(stage, crack_stages - 1)));
     }
 };
 

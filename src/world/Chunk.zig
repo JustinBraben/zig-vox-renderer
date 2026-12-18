@@ -47,15 +47,27 @@ pub const Pos = struct {
     z: i32,
 
     pub fn fromBlock(bx: i32, by: i32, bz: i32) Pos {
-        return .{ .x = @divFloor(bx, size), .y = @divFloor(by, size), .z = @divFloor(bz, size) };
+        return .{
+            .x = @divFloor(bx, size),
+            .y = @divFloor(by, size),
+            .z = @divFloor(bz, size),
+        };
     }
 
     pub fn fromWorld(p: @Vector(3, f64)) Pos {
-        return fromBlock(@intFromFloat(@floor(p[0])), @intFromFloat(@floor(p[1])), @intFromFloat(@floor(p[2])));
+        return fromBlock(
+            @intFromFloat(@floor(p[0])),
+            @intFromFloat(@floor(p[1])),
+            @intFromFloat(@floor(p[2])),
+        );
     }
 
     pub fn offset(self: Pos, dx: i32, dy: i32, dz: i32) Pos {
-        return .{ .x = self.x + dx, .y = self.y + dy, .z = self.z + dz };
+        return .{
+            .x = self.x + dx,
+            .y = self.y + dy,
+            .z = self.z + dz,
+        };
     }
 
     /// World position of the chunk's minimum corner.
@@ -108,7 +120,14 @@ pub fn setLight(self: *Chunk, allocator: std.mem.Allocator, i: usize, value: u8)
 }
 
 /// Writes one block, promoting a uniform chunk to per-block storage when needed.
-pub fn set(self: *Chunk, allocator: std.mem.Allocator, x: usize, y: usize, z: usize, block: BlockId) !void {
+pub fn set(
+    self: *Chunk,
+    allocator: std.mem.Allocator,
+    x: usize,
+    y: usize,
+    z: usize,
+    block: BlockId,
+) !void {
     const blocks = self.blocks orelse blk: {
         if (block == self.uniform) return;
         const blocks = try allocator.create(Blocks);
@@ -208,5 +227,8 @@ test "set promotes a uniform chunk" {
 test "chunk pos from negative blocks" {
     try std.testing.expectEqual(Pos{ .x = -1, .y = 0, .z = 0 }, Pos.fromBlock(-1, 0, 31));
     try std.testing.expectEqual(Pos{ .x = -1, .y = -2, .z = 1 }, Pos.fromBlock(-32, -33, 32));
-    try std.testing.expectEqual(Pos{ .x = -1, .y = 0, .z = 0 }, Pos.fromWorld(.{ -0.5, 0.5, 31.9 }));
+    try std.testing.expectEqual(
+        Pos{ .x = -1, .y = 0, .z = 0 },
+        Pos.fromWorld(.{ -0.5, 0.5, 31.9 }),
+    );
 }

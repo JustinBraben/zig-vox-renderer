@@ -19,7 +19,7 @@ pub const kind: dvui.enums.Backend = .custom;
 const SdlVkBackend = @This();
 const log = std.log.scoped(.SdlVkBackend);
 
-const cursor_enum_count = @typeInfo(dvui.enums.Cursor).@"enum".fields.len;
+const cursor_enum_count = @typeInfo(dvui.enums.Cursor).@"enum".field_names.len;
 
 io: std.Io,
 // allocator that is reset each frame. Passed in via `begin`
@@ -34,10 +34,16 @@ cursor_last: dvui.enums.Cursor = .arrow,
 text_input_rect_last: ?dvui.Rect.Natural = null,
 cursor_backing: [cursor_enum_count]?*c.SDL_Cursor = @splat(null),
 cursor_backing_tried: [cursor_enum_count]bool = @splat(false),
+/// set by `clipboardPasteRequest`, the clipboard text is delivered in `begin`
+paste_requested: bool = false,
 
 pub fn init(io: std.Io, window: *c.SDL_Window, renderer: *VkRenderer) SdlVkBackend {
     dvui.io = io;
-    return .{ .io = io, .window = window, .renderer = renderer };
+    return .{
+        .io = io,
+        .window = window,
+        .renderer = renderer,
+    };
 }
 
 pub fn deinit(self: *SdlVkBackend) void {
@@ -73,6 +79,23 @@ fn mapGenericError(err: anyerror) dvui.Backend.GenericError {
 pub fn begin(self: *SdlVkBackend, arena: std.mem.Allocator) !void {
     self.arena = arena;
     self.renderer.beginWithSize(arena, self.pixelSize()) catch |err| return mapGenericError(err);
+
+    if (self.paste_requested) blk: {
+        self.paste_requested = false;
+        if (!c.SDL_HasClipboardText()) break :blk;
+
+        const p = c.SDL_GetClipboardText();
+        defer c.SDL_free(p); // must free even on error
+
+        const str = std.mem.span(p);
+        // Log error, but don't fail the application
+        if (str.len == 0) {
+            logErr("SDL_GetClipboardText in begin") catch {};
+            break :blk;
+        }
+
+        _ = try dvui.currentWindow().addEventText(.{ .text = try arena.dupe(u8, str) });
+    }
 }
 
 /// Submission is owned by the application, which calls `renderer.endFrame()`.
@@ -86,13 +109,19 @@ pub fn nanoTime(self: *SdlVkBackend) i128 {
 }
 
 pub fn sleep(self: *SdlVkBackend, ns: u64) void {
-    std.Io.Clock.Duration.sleep(.{ .clock = .awake, .raw = .fromNanoseconds(ns) }, self.io) catch {};
+    std.Io.Clock.Duration.sleep(
+        .{ .clock = .awake, .raw = .fromNanoseconds(ns) },
+        self.io,
+    ) catch {};
 }
 
 pub fn pixelSize(self: *SdlVkBackend) dvui.Size.Physical {
     var w: i32 = undefined;
     var h: i32 = undefined;
-    toErr(c.SDL_GetWindowSizeInPixels(self.window, &w, &h), "SDL_GetWindowSizeInPixels in pixelSize") catch return self.last_pixel_size;
+    toErr(
+        c.SDL_GetWindowSizeInPixels(self.window, &w, &h),
+        "SDL_GetWindowSizeInPixels in pixelSize",
+    ) catch return self.last_pixel_size;
     self.last_pixel_size = .{ .w = @floatFromInt(w), .h = @floatFromInt(h) };
     return self.last_pixel_size;
 }
@@ -100,7 +129,10 @@ pub fn pixelSize(self: *SdlVkBackend) dvui.Size.Physical {
 pub fn windowSize(self: *SdlVkBackend) dvui.Size.Natural {
     var w: i32 = undefined;
     var h: i32 = undefined;
-    toErr(c.SDL_GetWindowSize(self.window, &w, &h), "SDL_GetWindowSize in windowSize") catch return self.last_window_size;
+    toErr(
+        c.SDL_GetWindowSize(self.window, &w, &h),
+        "SDL_GetWindowSize in windowSize",
+    ) catch return self.last_window_size;
     self.last_window_size = .{ .w = @floatFromInt(w), .h = @floatFromInt(h) };
     return self.last_window_size;
 }
@@ -119,12 +151,28 @@ pub fn contentScale(self: *SdlVkBackend) f32 {
 // Rendering, delegated to the Vulkan renderer
 //
 
-pub fn drawClippedTriangles(self: *SdlVkBackend, texture: ?dvui.Texture, vtx: []const dvui.Vertex, idx: []const dvui.Vertex.Index, clipr: ?dvui.Rect.Physical) !void {
+pub fn drawClippedTriangles(
+    self: *SdlVkBackend,
+    texture: ?dvui.Texture,
+    vtx: []const dvui.Vertex,
+    idx: []const dvui.Vertex.Index,
+    clipr: ?dvui.Rect.Physical,
+) !void {
     if (!self.renderer.frame_active) return;
-    self.renderer.drawClippedTriangles(self.last_pixel_size, texture, vtx, idx, clipr) catch |err| return mapGenericError(err);
+    self.renderer.drawClippedTriangles(
+        self.last_pixel_size,
+        texture,
+        vtx,
+        idx,
+        clipr,
+    ) catch |err| return mapGenericError(err);
 }
 
-pub fn textureCreate(self: *SdlVkBackend, pixels: [*]const u8, options: dvui.Texture.CreateOptions) dvui.Backend.TextureError!dvui.Texture {
+pub fn textureCreate(
+    self: *SdlVkBackend,
+    pixels: ?[*]const u8,
+    options: dvui.Texture.CreateOptions,
+) dvui.Backend.TextureError!dvui.Texture {
     return self.renderer.textureCreate(pixels, options);
 }
 
@@ -132,31 +180,50 @@ pub fn textureDestroy(self: *SdlVkBackend, texture: dvui.Texture) void {
     self.renderer.textureDestroy(texture);
 }
 
-pub fn textureCreateTarget(self: *SdlVkBackend, options: dvui.Texture.CreateOptions) dvui.Backend.TextureError!dvui.TextureTarget {
+pub fn textureCreateTarget(
+    self: *SdlVkBackend,
+    options: dvui.Texture.CreateOptions,
+) dvui.Backend.TextureError!dvui.TextureTarget {
     return self.renderer.textureCreateTarget(options);
 }
 
-pub fn textureReadTarget(self: *SdlVkBackend, texture: dvui.TextureTarget, pixels_out: [*]u8) dvui.Backend.TextureError!void {
+pub fn textureReadTarget(
+    self: *SdlVkBackend,
+    texture: dvui.TextureTarget,
+    pixels_out: [*]u8,
+) dvui.Backend.TextureError!void {
     return self.renderer.textureReadTarget(texture, pixels_out);
 }
 
 pub fn textureClearTarget(self: *SdlVkBackend, texture: dvui.TextureTarget) void {
-    self.renderer.textureClearTarget(texture) catch |err| log.err("clearing Vulkan texture target failed: {}", .{err});
+    self.renderer.textureClearTarget(texture) catch |err| log.err(
+        "clearing Vulkan texture target failed: {}",
+        .{err},
+    );
 }
 
 pub fn textureDestroyTarget(self: *SdlVkBackend, texture: dvui.TextureTarget) void {
     self.renderer.textureDestroyTarget(texture);
 }
 
-pub fn textureFromTarget(self: *SdlVkBackend, texture: dvui.TextureTarget) dvui.Backend.TextureError!dvui.Texture {
+pub fn textureFromTarget(
+    self: *SdlVkBackend,
+    texture: dvui.TextureTarget,
+) dvui.Backend.TextureError!dvui.Texture {
     return self.renderer.textureFromTarget(texture);
 }
 
-pub fn textureFromTargetTemp(_: *SdlVkBackend, texture: dvui.TextureTarget) dvui.Backend.TextureError!dvui.Texture {
+pub fn textureFromTargetTemp(
+    _: *SdlVkBackend,
+    texture: dvui.TextureTarget,
+) dvui.Backend.TextureError!dvui.Texture {
     return dvui.Texture.cast(texture);
 }
 
-pub fn renderTarget(self: *SdlVkBackend, texture: ?dvui.TextureTarget) dvui.Backend.GenericError!void {
+pub fn renderTarget(
+    self: *SdlVkBackend,
+    texture: ?dvui.TextureTarget,
+) dvui.Backend.GenericError!void {
     return self.renderer.renderTarget(texture) catch |err| return mapGenericError(err);
 }
 
@@ -164,16 +231,17 @@ pub fn renderTarget(self: *SdlVkBackend, texture: ?dvui.TextureTarget) dvui.Back
 // Platform
 //
 
-pub fn clipboardText(self: *SdlVkBackend) ![]const u8 {
-    if (!c.SDL_HasClipboardText()) return &.{};
+pub fn clipboardPasteRequest(self: *SdlVkBackend) !void {
+    self.paste_requested = true; // handled in begin()
+}
 
-    const p = c.SDL_GetClipboardText();
-    defer c.SDL_free(p); // must free even on error
-
+/// The X11/Wayland PRIMARY selection (different buffer from clipboard).
+pub fn primarySelectionText(self: *SdlVkBackend) ![]const u8 {
+    if (!c.SDL_HasPrimarySelectionText()) return &.{};
+    const p = c.SDL_GetPrimarySelectionText();
+    defer c.SDL_free(p);
     const str = std.mem.span(p);
-    // Log error, but don't fail the application
-    if (str.len == 0) logErr("SDL_GetClipboardText in clipboardText") catch {};
-
+    if (str.len == 0) logErr("SDL_GetPrimarySelectionText in primarySelectionText") catch {};
     return try self.arena.dupe(u8, str);
 }
 
@@ -211,15 +279,28 @@ pub fn refresh(_: *SdlVkBackend) void {
 pub fn native(self: *SdlVkBackend, _: *dvui.Window) dvui.Window.Native {
     const props = c.SDL_GetWindowProperties(self.window);
     switch (builtin.os.tag) {
-        .windows => return .{ .hwnd = c.SDL_GetPointerProperty(props, c.SDL_PROP_WINDOW_WIN32_HWND_POINTER, null) },
-        .macos => return .{ .cocoa_window = c.SDL_GetPointerProperty(props, c.SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, null) },
+        .windows => return .{ .hwnd = c.SDL_GetPointerProperty(
+            props,
+            c.SDL_PROP_WINDOW_WIN32_HWND_POINTER,
+            null,
+        ) },
+        .macos => return .{ .cocoa_window = c.SDL_GetPointerProperty(
+            props,
+            c.SDL_PROP_WINDOW_COCOA_WINDOW_POINTER,
+            null,
+        ) },
         else => return {},
     }
 }
 
 pub fn title(self: *SdlVkBackend, _: *dvui.Window, new_title: []const u8) void {
     var buf: [300]u8 = @splat(0);
-    const c_text: []const u8 = std.fmt.bufPrintSentinel(&buf, "{s}", .{new_title}, 0) catch "title: Error";
+    const c_text: []const u8 = std.fmt.bufPrintSentinel(
+        &buf,
+        "{s}",
+        .{new_title},
+        0,
+    ) catch "title: Error";
     _ = c.SDL_SetWindowTitle(self.window, c_text.ptr);
 }
 
@@ -261,7 +342,7 @@ pub fn setCursor(self: *SdlVkBackend, cursor: dvui.enums.Cursor) void {
         if (new_state == false) return;
     }
 
-    const enum_int = @intFromEnum(cursor);
+    const enum_int = @backingInt(cursor);
     if (!self.cursor_backing_tried[enum_int]) {
         self.cursor_backing_tried[enum_int] = true;
         self.cursor_backing[enum_int] = switch (cursor) {
@@ -306,7 +387,10 @@ pub fn textInputRect(self: *SdlVkBackend, rect: ?dvui.Rect.Natural) void {
             },
             0,
         ), "SDL_SetTextInputArea in textInputRect") catch return;
-        toErr(c.SDL_StartTextInput(self.window), "SDL_StartTextInput in textInputRect") catch return;
+        toErr(
+            c.SDL_StartTextInput(self.window),
+            "SDL_StartTextInput in textInputRect",
+        ) catch return;
     } else {
         toErr(c.SDL_StopTextInput(self.window), "SDL_StopTextInput in textInputRect") catch return;
     }
@@ -356,11 +440,17 @@ pub fn addEvent(self: *SdlVkBackend, win: *dvui.Window, event: c.SDL_Event) !boo
         },
         c.SDL_EVENT_MOUSE_BUTTON_DOWN => {
             if (event.button.which == c.SDL_TOUCH_MOUSEID) return false;
-            return try win.addEventMouseButton(SDL_mouse_button_to_dvui(event.button.button), .press);
+            return try win.addEventMouseButton(
+                SDL_mouse_button_to_dvui(event.button.button),
+                .press,
+            );
         },
         c.SDL_EVENT_MOUSE_BUTTON_UP => {
             if (event.button.which == c.SDL_TOUCH_MOUSEID) return false;
-            return try win.addEventMouseButton(SDL_mouse_button_to_dvui(event.button.button), .release);
+            return try win.addEventMouseButton(
+                SDL_mouse_button_to_dvui(event.button.button),
+                .release,
+            );
         },
         c.SDL_EVENT_MOUSE_WHEEL => {
             const ticks_x = event.wheel.x;
@@ -373,25 +463,47 @@ pub fn addEvent(self: *SdlVkBackend, win: *dvui.Window, event: c.SDL_Event) !boo
             if (ticks_x != 0) {
                 const min = win.mouseWheelBatch(.horizontal, ticks_x);
                 mouse_type = if (min == 1.0) .mouse else .trackpad;
-                ret = try win.addEventMouseWheel(-ticks_x * dvui.scroll_speed, .horizontal, mouse_type);
+                ret = try win.addEventMouseWheel(
+                    -ticks_x * dvui.scroll_speed,
+                    .horizontal,
+                    mouse_type,
+                );
             }
             if (ticks_y != 0) {
                 if (mouse_type == .unknown) {
                     const min = win.mouseWheelBatch(.vertical, ticks_y);
                     mouse_type = if (min == 1.0) .mouse else .trackpad;
                 }
-                ret = try win.addEventMouseWheel(ticks_y * dvui.scroll_speed, .vertical, mouse_type);
+                ret = try win.addEventMouseWheel(
+                    ticks_y * dvui.scroll_speed,
+                    .vertical,
+                    mouse_type,
+                );
             }
             return ret;
         },
         c.SDL_EVENT_FINGER_DOWN => {
-            return try win.addEventPointer(.{ .button = .touch0, .action = .press, .xynorm = .{ .x = event.tfinger.x, .y = event.tfinger.y } });
+            return try win.addEventPointer(.{
+                .button = .touch0,
+                .action = .press,
+                .xynorm = .{ .x = event.tfinger.x, .y = event.tfinger.y },
+            });
         },
         c.SDL_EVENT_FINGER_UP => {
-            return try win.addEventPointer(.{ .button = .touch0, .action = .release, .xynorm = .{ .x = event.tfinger.x, .y = event.tfinger.y } });
+            return try win.addEventPointer(.{
+                .button = .touch0,
+                .action = .release,
+                .xynorm = .{ .x = event.tfinger.x, .y = event.tfinger.y },
+            });
         },
         c.SDL_EVENT_FINGER_MOTION => {
-            return try win.addEventTouchMotion(.touch0, event.tfinger.x, event.tfinger.y, event.tfinger.dx, event.tfinger.dy);
+            return try win.addEventTouchMotion(
+                .touch0,
+                event.tfinger.x,
+                event.tfinger.y,
+                event.tfinger.dx,
+                event.tfinger.dy,
+            );
         },
         c.SDL_EVENT_WINDOW_CLOSE_REQUESTED => {
             try win.addEventWindow(.{ .action = .close });
@@ -427,16 +539,16 @@ pub fn SDL_keymod_to_dvui(keymod: u16) dvui.enums.Mod {
     if (keymod == c.SDL_KMOD_NONE) return dvui.enums.Mod.none;
 
     var m: u16 = 0;
-    if (keymod & c.SDL_KMOD_LSHIFT > 0) m |= @intFromEnum(dvui.enums.Mod.lshift);
-    if (keymod & c.SDL_KMOD_RSHIFT > 0) m |= @intFromEnum(dvui.enums.Mod.rshift);
-    if (keymod & c.SDL_KMOD_LCTRL > 0) m |= @intFromEnum(dvui.enums.Mod.lcontrol);
-    if (keymod & c.SDL_KMOD_RCTRL > 0) m |= @intFromEnum(dvui.enums.Mod.rcontrol);
-    if (keymod & c.SDL_KMOD_LALT > 0) m |= @intFromEnum(dvui.enums.Mod.lalt);
-    if (keymod & c.SDL_KMOD_RALT > 0) m |= @intFromEnum(dvui.enums.Mod.ralt);
-    if (keymod & c.SDL_KMOD_LGUI > 0) m |= @intFromEnum(dvui.enums.Mod.lcommand);
-    if (keymod & c.SDL_KMOD_RGUI > 0) m |= @intFromEnum(dvui.enums.Mod.rcommand);
+    if (keymod & c.SDL_KMOD_LSHIFT > 0) m |= @backingInt(dvui.enums.Mod.lshift);
+    if (keymod & c.SDL_KMOD_RSHIFT > 0) m |= @backingInt(dvui.enums.Mod.rshift);
+    if (keymod & c.SDL_KMOD_LCTRL > 0) m |= @backingInt(dvui.enums.Mod.lcontrol);
+    if (keymod & c.SDL_KMOD_RCTRL > 0) m |= @backingInt(dvui.enums.Mod.rcontrol);
+    if (keymod & c.SDL_KMOD_LALT > 0) m |= @backingInt(dvui.enums.Mod.lalt);
+    if (keymod & c.SDL_KMOD_RALT > 0) m |= @backingInt(dvui.enums.Mod.ralt);
+    if (keymod & c.SDL_KMOD_LGUI > 0) m |= @backingInt(dvui.enums.Mod.lcommand);
+    if (keymod & c.SDL_KMOD_RGUI > 0) m |= @backingInt(dvui.enums.Mod.rcommand);
 
-    return @as(dvui.enums.Mod, @enumFromInt(m));
+    return @as(dvui.enums.Mod, @fromBackingInt(@intCast(m)));
 }
 
 pub fn SDL_keysym_to_dvui(keysym: i32) dvui.enums.Key {

@@ -22,7 +22,13 @@ memory: vk.DeviceMemory,
 size: vk.DeviceSize,
 mapped: ?[*]u8 = null,
 
-pub fn init(device: vk.DeviceProxy, memory: VkMemory, size: vk.DeviceSize, usage: vk.BufferUsageFlags, kind: MemoryKind) !Buffer {
+pub fn init(
+    device: vk.DeviceProxy,
+    memory: VkMemory,
+    size: vk.DeviceSize,
+    usage: vk.BufferUsageFlags,
+    kind: MemoryKind,
+) !Buffer {
     const handle = try device.createBuffer(&.{
         .size = size,
         .usage = usage,
@@ -32,15 +38,24 @@ pub fn init(device: vk.DeviceProxy, memory: VkMemory, size: vk.DeviceSize, usage
 
     const requirements = device.getBufferMemoryRequirements(handle);
     const required: vk.MemoryPropertyFlags = switch (kind) {
-        .host_visible => .{ .host_visible_bit = true, .host_coherent_bit = true },
-        .device_local => .{ .device_local_bit = true },
+        .host_visible => .{ .host_visible = true, .host_coherent = true },
+        .device_local => .{ .device_local = true },
     };
     const preferred: vk.MemoryPropertyFlags = switch (kind) {
-        .host_visible => .{ .host_visible_bit = true, .host_coherent_bit = true, .device_local_bit = true },
-        .device_local => .{ .device_local_bit = true },
+        .host_visible => .{
+            .host_visible = true,
+            .host_coherent = true,
+            .device_local = true,
+        },
+        .device_local => .{ .device_local = true },
     };
 
-    const device_memory = allocate(device, memory, requirements, preferred) catch |err| switch (err) {
+    const device_memory = allocate(
+        device,
+        memory,
+        requirements,
+        preferred,
+    ) catch |err| switch (err) {
         // the device-local + host-visible heap is small without resizable BAR
         error.OutOfDeviceMemory => blk: {
             log.info("falling back to non-device-local memory for a {d} MiB buffer", .{size >> 20});
@@ -56,7 +71,13 @@ pub fn init(device: vk.DeviceProxy, memory: VkMemory, size: vk.DeviceSize, usage
         mapped = @ptrCast(try device.mapMemory(device_memory, 0, vk.WHOLE_SIZE, .{}));
     }
 
-    return .{ .device = device, .handle = handle, .memory = device_memory, .size = size, .mapped = mapped };
+    return .{
+        .device = device,
+        .handle = handle,
+        .memory = device_memory,
+        .size = size,
+        .mapped = mapped,
+    };
 }
 
 pub fn deinit(self: *Buffer) void {
@@ -71,8 +92,17 @@ pub fn slice(self: *const Buffer, comptime T: type) []T {
     return ptr[0 .. self.size / @sizeOf(T)];
 }
 
-fn allocate(device: vk.DeviceProxy, memory: VkMemory, requirements: vk.MemoryRequirements, flags: vk.MemoryPropertyFlags) !vk.DeviceMemory {
-    const type_index = memory.findMemoryType(requirements.memory_type_bits, flags, .{}) orelse return error.NoCompatibleMemoryType;
+fn allocate(
+    device: vk.DeviceProxy,
+    memory: VkMemory,
+    requirements: vk.MemoryRequirements,
+    flags: vk.MemoryPropertyFlags,
+) !vk.DeviceMemory {
+    const type_index = memory.findMemoryType(
+        requirements.memory_type_bits,
+        flags,
+        .{},
+    ) orelse return error.NoCompatibleMemoryType;
     return device.allocateMemory(&.{
         .allocation_size = requirements.size,
         .memory_type_index = type_index,

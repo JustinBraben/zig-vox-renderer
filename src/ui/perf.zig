@@ -44,7 +44,7 @@ pub fn draw(history: *History, show: *bool) void {
         .rect = .{ .x = 340, .y = 10, .w = 460, .h = 640 },
     });
     defer float.deinit();
-    float.dragAreaSet(dvui.windowHeader("Performance", "", show));
+    float.dragAreaSet(dvui.windowHeader(.{ .title = "Performance", .open_flag = show }));
 
     var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
     defer scroll.deinit();
@@ -62,26 +62,68 @@ pub fn draw(history: *History, show: *bool) void {
         dvui.labelNoFmt(@src(), "no frames yet", .{}, .{});
         return;
     };
-    dvui.label(@src(), "now {d:.2} ms | avg {d:.2} | min {d:.2} | max {d:.2}", .{ stats.last_ms, stats.avg_ms, stats.min_ms, stats.max_ms }, .{});
-    dvui.label(@src(), "avg {d:.0} fps, 1% low {d:.0} fps", .{ if (stats.avg_ms > 0) 1000 / stats.avg_ms else 0, stats.low_1_fps }, .{});
+    dvui.label(
+        @src(),
+        "now {d:.2} ms | avg {d:.2} | min {d:.2} | max {d:.2}",
+        .{ stats.last_ms, stats.avg_ms, stats.min_ms, stats.max_ms },
+        .{},
+    );
+    dvui.label(
+        @src(),
+        "avg {d:.0} fps, 1% low {d:.0} fps",
+        .{ if (stats.avg_ms > 0) 1000 / stats.avg_ms else 0, stats.low_1_fps },
+        .{},
+    );
     {
         const w = history.get(stats.worst);
         const c = w.cpu;
-        dvui.label(@src(), "worst: {d:.2} ms, {d} frames ago", .{ w.frame_ms, history.len - 1 - stats.worst }, .{});
-        dvui.label(@src(), "  cpu: wait {d:.2}, update {d:.2}, record {d:.2}, ui {d:.2}, present {d:.2}", .{ c[0], c[1], c[2], c[3], c[4] }, .{});
+        dvui.label(
+            @src(),
+            "worst: {d:.2} ms, {d} frames ago",
+            .{ w.frame_ms, history.len - 1 - stats.worst },
+            .{},
+        );
+        dvui.label(
+            @src(),
+            "  cpu: wait {d:.2}, update {d:.2}, record {d:.2}, ui {d:.2}, present {d:.2}",
+            .{ c[0], c[1], c[2], c[3], c[4] },
+            .{},
+        );
         if (w.gpu) |g| {
-            dvui.label(@src(), "  gpu: uploads {d:.2}, world {d:.2}, scene {d:.2}, ui {d:.2}", .{ g[0], g[1], g[2], g[3] }, .{});
+            dvui.label(
+                @src(),
+                "  gpu: uploads {d:.2}, world {d:.2}, scene {d:.2}, ui {d:.2}",
+                .{ g[0], g[1], g[2], g[3] },
+                .{},
+            );
         }
     }
 
     // frame time and GPU total, with the 60 and 30 fps lines
-    legend(@src(), &.{ "frame", "gpu total", "16.7 / 33.3 ms" }, &.{ frame_color, gpu_total_color, reference_color });
+    legend(
+        @src(),
+        &.{ "frame", "gpu total", "16.7 / 33.3 ms" },
+        &.{ frame_color, gpu_total_color, reference_color },
+    );
     {
         var top: f32 = 0;
         for (0..history.len) |i| top = @max(top, history.get(i).frame_ms);
-        var y_axis: dvui.PlotWidget.Axis = .{ .name = "ms", .min = 0, .max = niceMax(@max(top, 20)), .gridline_color = gridColor() };
+        var y_axis: dvui.PlotWidget.Axis = .{
+            .name = "ms",
+            .min = 0,
+            .max = niceMax(@max(top, 20)),
+            .gridline_color = gridColor(),
+        };
         var x_axis = xAxis();
-        var plot = dvui.plot(@src(), .{ .x_axis = &x_axis, .y_axis = &y_axis, .mouse_hover = true }, .{ .expand = .horizontal, .min_size_content = .height(140) });
+        var plot = dvui.plot(
+            @src(),
+            .{
+                .x_axis = &x_axis,
+                .y_axis = &y_axis,
+                .mouse_hover = true,
+            },
+            .{ .expand = .horizontal, .min_size_content = .height(140) },
+        );
         defer plot.deinit();
         referenceLine(plot, 1000.0 / 60.0);
         referenceLine(plot, 1000.0 / 30.0);
@@ -98,9 +140,22 @@ pub fn draw(history: *History, show: *bool) void {
             for (history.get(i).cpu) |t| sum += t;
             top = @max(top, sum);
         }
-        var y_axis: dvui.PlotWidget.Axis = .{ .name = "cpu ms", .min = 0, .max = niceMax(@max(top, 5)), .gridline_color = gridColor() };
+        var y_axis: dvui.PlotWidget.Axis = .{
+            .name = "cpu ms",
+            .min = 0,
+            .max = niceMax(@max(top, 5)),
+            .gridline_color = gridColor(),
+        };
         var x_axis = xAxis();
-        var plot = dvui.plot(@src(), .{ .x_axis = &x_axis, .y_axis = &y_axis, .mouse_hover = true }, .{ .expand = .horizontal, .min_size_content = .height(140) });
+        var plot = dvui.plot(
+            @src(),
+            .{
+                .x_axis = &x_axis,
+                .y_axis = &y_axis,
+                .mouse_hover = true,
+            },
+            .{ .expand = .horizontal, .min_size_content = .height(140) },
+        );
         defer plot.deinit();
         inline for (0..Phase.count) |p| {
             series(plot, history, phase_colors[p], 1, struct {
@@ -118,9 +173,22 @@ pub fn draw(history: *History, show: *bool) void {
     {
         var top: f32 = 0;
         for (0..history.len) |i| top = @max(top, history.get(i).gpuTotal() orelse 0);
-        var y_axis: dvui.PlotWidget.Axis = .{ .name = "gpu ms", .min = 0, .max = niceMax(@max(top, 2)), .gridline_color = gridColor() };
+        var y_axis: dvui.PlotWidget.Axis = .{
+            .name = "gpu ms",
+            .min = 0,
+            .max = niceMax(@max(top, 2)),
+            .gridline_color = gridColor(),
+        };
         var x_axis = xAxis();
-        var plot = dvui.plot(@src(), .{ .x_axis = &x_axis, .y_axis = &y_axis, .mouse_hover = true }, .{ .expand = .horizontal, .min_size_content = .height(140) });
+        var plot = dvui.plot(
+            @src(),
+            .{
+                .x_axis = &x_axis,
+                .y_axis = &y_axis,
+                .mouse_hover = true,
+            },
+            .{ .expand = .horizontal, .min_size_content = .height(140) },
+        );
         defer plot.deinit();
         inline for (0..GpuTimer.section_count) |p| {
             series(plot, history, section_colors[p], 1, struct {
@@ -144,7 +212,11 @@ fn gpuTotal(s: Sample) ?f32 {
 }
 
 fn xAxis() dvui.PlotWidget.Axis {
-    return .{ .min = 0, .max = History.capacity - 1, .ticks = .{ .locations = .none } };
+    return .{
+        .min = 0,
+        .max = History.capacity - 1,
+        .ticks = .{ .locations = .none },
+    };
 }
 
 fn gridColor() dvui.Color {
@@ -162,7 +234,13 @@ fn niceMax(v: f32) f64 {
 }
 
 /// One line over the history, newest at the right edge; broken where `value` is null.
-fn series(plot: *dvui.PlotWidget, history: *const History, color: dvui.Color, thick: f32, comptime value: fn (Sample) ?f32) void {
+fn series(
+    plot: *dvui.PlotWidget,
+    history: *const History,
+    color: dvui.Color,
+    thick: f32,
+    comptime value: fn (Sample) ?f32,
+) void {
     const offset = History.capacity - history.len;
     var line: ?dvui.PlotWidget.Line = null;
     for (0..history.len) |i| {
@@ -189,10 +267,27 @@ fn referenceLine(plot: *dvui.PlotWidget, y: f64) void {
     line.stroke(1, reference_color);
 }
 
-fn legend(src: std.builtin.SourceLocation, names: []const []const u8, colors: []const dvui.Color) void {
-    var row = dvui.box(src, .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 6 } });
+fn legend(
+    src: std.builtin.SourceLocation,
+    names: []const []const u8,
+    colors: []const dvui.Color,
+) void {
+    var row = dvui.box(
+        src,
+        .{ .dir = .horizontal },
+        .{ .expand = .horizontal, .margin = .{ .y = 6 } },
+    );
     defer row.deinit();
     for (names, colors, 0..) |name, color, i| {
-        dvui.labelNoFmt(@src(), name, .{}, .{ .id_extra = i, .color_text = .{ .color = color }, .margin = .{ .w = 8 } });
+        dvui.labelNoFmt(
+            @src(),
+            name,
+            .{},
+            .{
+                .id_extra = i,
+                .color_text = .{ .color = color },
+                .margin = .{ .w = 8 },
+            },
+        );
     }
 }

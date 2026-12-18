@@ -10,7 +10,7 @@ const Swapchain = @This();
 
 ctx: *const VulkanContext,
 
-handle: vk.SwapchainKHR = .null_handle,
+handle: vk.SwapchainKHR = .null,
 surface_format: vk.SurfaceFormatKHR,
 extent: vk.Extent2D,
 vsync: bool,
@@ -34,7 +34,7 @@ pub fn init(ctx: *const VulkanContext, extent: vk.Extent2D, vsync: bool) !Swapch
 pub fn deinit(self: *Swapchain) void {
     self.destroy();
     self.ctx.device.destroySwapchainKHR(self.handle, null);
-    self.handle = .null_handle;
+    self.handle = .null;
 }
 
 /// Waits for the device to go idle and rebuilds the swapchain at `extent`.
@@ -48,11 +48,22 @@ fn create(self: *Swapchain, requested: vk.Extent2D) !void {
     const ctx = self.ctx;
     const allocator = ctx.allocator;
     const device = ctx.device;
-    const capabilities = try ctx.instance.getPhysicalDeviceSurfaceCapabilitiesKHR(ctx.physical_device, ctx.surface);
+    const capabilities = try ctx.instance.getPhysicalDeviceSurfaceCapabilitiesKHR(
+        ctx.physical_device,
+        ctx.surface,
+    );
 
     self.extent = if (capabilities.current_extent.width != std.math.maxInt(u32)) capabilities.current_extent else .{
-        .width = std.math.clamp(requested.width, capabilities.min_image_extent.width, capabilities.max_image_extent.width),
-        .height = std.math.clamp(requested.height, capabilities.min_image_extent.height, capabilities.max_image_extent.height),
+        .width = std.math.clamp(
+            requested.width,
+            capabilities.min_image_extent.width,
+            capabilities.max_image_extent.width,
+        ),
+        .height = std.math.clamp(
+            requested.height,
+            capabilities.min_image_extent.height,
+            capabilities.max_image_extent.height,
+        ),
     };
     // e.g. minimized on Windows; caller should wait and retry
     if (self.extent.width == 0 or self.extent.height == 0) return error.ZeroExtent;
@@ -69,17 +80,17 @@ fn create(self: *Swapchain, requested: vk.Extent2D) !void {
         .image_color_space = self.surface_format.color_space,
         .image_extent = self.extent,
         .image_array_layers = 1,
-        .image_usage = .{ .color_attachment_bit = true },
+        .image_usage = .{ .color_attachment = true },
         .image_sharing_mode = if (concurrent) .concurrent else .exclusive,
         .queue_family_index_count = if (concurrent) 2 else 0,
         .p_queue_family_indices = &.{ ctx.graphics_queue_index, ctx.present_queue_index },
         .pre_transform = capabilities.current_transform,
-        .composite_alpha = if (capabilities.supported_composite_alpha.opaque_bit_khr) .{ .opaque_bit_khr = true } else .{ .inherit_bit_khr = true },
+        .composite_alpha = if (capabilities.supported_composite_alpha.opaque_khr) .{ .opaque_khr = true } else .{ .inherit_khr = true },
         .present_mode = try self.choosePresentMode(),
         .clipped = .true,
         .old_swapchain = old_swapchain,
     }, null);
-    if (old_swapchain != .null_handle) device.destroySwapchainKHR(old_swapchain, null);
+    if (old_swapchain != .null) device.destroySwapchainKHR(old_swapchain, null);
 
     self.images = try device.getSwapchainImagesAllocKHR(self.handle, allocator);
 
@@ -89,7 +100,12 @@ fn create(self: *Swapchain, requested: vk.Extent2D) !void {
             .image = image,
             .view_type = .@"2d",
             .format = self.surface_format.format,
-            .components = .{ .r = .identity, .g = .identity, .b = .identity, .a = .identity },
+            .components = .{
+                .r = .identity,
+                .g = .identity,
+                .b = .identity,
+                .a = .identity,
+            },
             .subresource_range = color_subresource_range,
         }, null);
     }
@@ -115,7 +131,7 @@ fn destroy(self: *Swapchain) void {
 }
 
 pub const color_subresource_range: vk.ImageSubresourceRange = .{
-    .aspect_mask = .{ .color_bit = true },
+    .aspect_mask = .{ .color = true },
     .base_mip_level = 0,
     .level_count = 1,
     .base_array_layer = 0,
@@ -124,7 +140,11 @@ pub const color_subresource_range: vk.ImageSubresourceRange = .{
 
 /// dvui works in sRGB space without linearizing, so prefer UNORM formats.
 fn chooseSurfaceFormat(ctx: *const VulkanContext) !vk.SurfaceFormatKHR {
-    const formats = try ctx.instance.getPhysicalDeviceSurfaceFormatsAllocKHR(ctx.physical_device, ctx.surface, ctx.allocator);
+    const formats = try ctx.instance.getPhysicalDeviceSurfaceFormatsAllocKHR(
+        ctx.physical_device,
+        ctx.surface,
+        ctx.allocator,
+    );
     defer ctx.allocator.free(formats);
     const preferred = [_]vk.Format{ .b8g8r8a8_unorm, .r8g8b8a8_unorm };
     for (preferred) |want| {
@@ -138,7 +158,11 @@ fn chooseSurfaceFormat(ctx: *const VulkanContext) !vk.SurfaceFormatKHR {
 fn choosePresentMode(self: *const Swapchain) !vk.PresentModeKHR {
     if (self.vsync) return .fifo_khr;
     const ctx = self.ctx;
-    const modes = try ctx.instance.getPhysicalDeviceSurfacePresentModesAllocKHR(ctx.physical_device, ctx.surface, ctx.allocator);
+    const modes = try ctx.instance.getPhysicalDeviceSurfacePresentModesAllocKHR(
+        ctx.physical_device,
+        ctx.surface,
+        ctx.allocator,
+    );
     defer ctx.allocator.free(modes);
     for ([_]vk.PresentModeKHR{ .mailbox_khr, .immediate_khr }) |want| {
         if (std.mem.indexOfScalar(vk.PresentModeKHR, modes, want) != null) return want;

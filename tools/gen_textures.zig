@@ -29,11 +29,15 @@ pub fn main(init: std.process.Init) !void {
 
     var pixels: [width * height]Rgba = @splat(.{ 0, 0, 0, 0 });
     for (0..tile_count) |t| {
-        const tile: Tile = @enumFromInt(t);
+        const tile: Tile = @fromBackingInt(@intCast(t));
         const ox = (t % tiles_per_row) * tile_size;
         const oy = (t / tiles_per_row) * tile_size;
         for (0..tile_size) |y| {
-            for (0..tile_size) |x| pixels[(oy + y) * width + ox + x] = texel(tile, @intCast(x), @intCast(y));
+            for (0..tile_size) |x| pixels[(oy + y) * width + ox + x] = texel(
+                tile,
+                @intCast(x),
+                @intCast(y),
+            );
         }
     }
 
@@ -42,7 +46,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn tileSeed(tile: Tile) u32 {
-    return @as(u32, @intFromEnum(tile)) *% 0x9e3779b9;
+    return @as(u32, @backingInt(tile)) *% 0x9e3779b9;
 }
 
 fn texel(tile: Tile, x: i32, y: i32) Rgba {
@@ -71,7 +75,16 @@ fn texel(tile: Tile, x: i32, y: i32) Rgba {
         .leaves => blk: {
             // holes for cutout rendering
             if (hash(seed, x, y) < 0.16) break :blk .{ 0, 0, 0, 0 };
-            const f = 0.7 + 0.5 * fbm(seed, x, y, 4) + @as(f32, if (hash(seed +% 1, x, y) > 0.9) 0.2 else 0);
+            const f = 0.7 + 0.5 * fbm(
+                seed,
+                x,
+                y,
+                4,
+            ) + @as(f32, if (hash(
+                seed +% 1,
+                x,
+                y,
+            ) > 0.9) 0.2 else 0);
             break :blk shade(BlockId.leaves.color(), f);
         },
         .clay => blk: {
@@ -107,7 +120,14 @@ fn texel(tile: Tile, x: i32, y: i32) Rgba {
         .coal_ore => ore(x, y, seed, stone(x, y, tileSeed(.stone)), .coal_ore, 6),
         .iron_ore => ore(x, y, seed, stone(x, y, tileSeed(.stone)), .iron_ore, 5),
         .gold_ore => ore(x, y, seed, deepstoneTexel(x, y, tileSeed(.deepstone)), .gold_ore, 4),
-        .crystal_ore => ore(x, y, seed, deepstoneTexel(x, y, tileSeed(.deepstone)), .crystal_ore, 4),
+        .crystal_ore => ore(
+            x,
+            y,
+            seed,
+            deepstoneTexel(x, y, tileSeed(.deepstone)),
+            .crystal_ore,
+            4,
+        ),
         .glass => blk: {
             const edge = x == 0 or y == 0 or x == tile_size - 1 or y == tile_size - 1;
             if (edge) break :blk shade(rgb(0xd8, 0xe4, 0xec), 0.9 + 0.1 * hash(seed, x, y));
@@ -131,7 +151,10 @@ fn texel(tile: Tile, x: i32, y: i32) Rgba {
             const handle = scale(shade(BlockId.log.color(), 1), 0.9);
             if (x == 4 and y >= 4 and y <= 11) break :blk handle;
             if (y >= 3 and y <= 4 and x >= 2 and x <= 6) break :blk metal;
-            if (x >= 9 and x <= 12 and y >= 4 and y <= 10 and x - 9 <= @divFloor(y - 4, 2) + 1) break :blk scale(metal, if (@mod(y, 2) == 0) 1.0 else 0.8);
+            if (x >= 9 and x <= 12 and y >= 4 and y <= 10 and x - 9 <= @divFloor(y - 4, 2) + 1) break :blk scale(
+                metal,
+                if (@mod(y, 2) == 0) 1.0 else 0.8,
+            );
             if (x >= 9 and x <= 10 and y >= 3 and y <= 4) break :blk handle;
             break :blk p;
         },
@@ -146,7 +169,14 @@ fn texel(tile: Tile, x: i32, y: i32) Rgba {
             // a dark opening with embers along its floor
             if (x >= 4 and x <= 11 and y >= 7 and y <= 12) {
                 if (x == 4 or x == 11 or y == 7) break :blk scale(c, 0.45);
-                if (y >= 11 and hash(seed, x, y) > 0.4) break :blk shade(rgb(0xe8, 0x70, 0x20), 0.8 + 0.4 * hash(seed +% 1, x, y));
+                if (y >= 11 and hash(
+                    seed,
+                    x,
+                    y,
+                ) > 0.4) break :blk shade(
+                    rgb(0xe8, 0x70, 0x20),
+                    0.8 + 0.4 * hash(seed +% 1, x, y),
+                );
                 break :blk .{ 0x1c, 0x1a, 0x1a, 0xff };
             }
             // a lintel over it
@@ -165,13 +195,16 @@ fn texel(tile: Tile, x: i32, y: i32) Rgba {
             // the lid's seam, and a metal latch across it
             if (y == 5) break :blk scale(p, 0.45);
             const metal: Rgba = .{ 0xb4, 0xb4, 0xba, 0xff };
-            if (x >= 7 and x <= 8 and y >= 4 and y <= 7) break :blk if (y == 7) scale(metal, 0.7) else metal;
+            if (x >= 7 and x <= 8 and y >= 4 and y <= 7) break :blk if (y == 7) scale(
+                metal,
+                0.7,
+            ) else metal;
             break :blk p;
         },
         // the icons of items that aren't blocks, from `crystal` on
         else => itemTexel(tile, x, y, seed),
         .crack_0, .crack_1, .crack_2, .crack_3, .crack_4, .crack_5, .crack_6, .crack_7, .crack_8, .crack_9 => blk: {
-            const stage = @intFromEnum(tile) - @intFromEnum(Tile.crack_0);
+            const stage = @backingInt(tile) - @backingInt(Tile.crack_0);
             const appears = crackMap()[@intCast(y)][@intCast(x)];
             break :blk if (appears <= stage) .{ 0x1a, 0x18, 0x16, 0xd8 } else .{ 0, 0, 0, 0 };
         },
@@ -189,7 +222,11 @@ fn crackMap() [tile_size][tile_size]u8 {
     const longest = 14;
     for (0..branches) |b| {
         const bi: i32 = @intCast(b);
-        var dir = (@as(f32, @floatFromInt(b)) + 0.5 * hash(seed, bi, 0)) * 2 * std.math.pi / branches;
+        var dir = (@as(f32, @floatFromInt(b)) + 0.5 * hash(
+            seed,
+            bi,
+            0,
+        )) * 2 * std.math.pi / branches;
         var px = 7.5 + 1.5 * @cos(dir);
         var py = 7.5 + 1.5 * @sin(dir);
         const len: i32 = 5 + @as(i32, @intFromFloat(hash(seed, bi, 1) * (longest - 5)));
@@ -519,7 +556,11 @@ fn itemTexel(tile: Tile, x: i32, y: i32, seed: u32) Rgba {
         .apple => .{ &apple_mask, rgb(0xd0, 0x28, 0x28) },
         .golden_apple => .{ &apple_mask, rgb(0xf4, 0xcc, 0x40) },
         // block tiles never get here; magenta if one does
-        inline else => |t| comptime toolIcon(@tagName(t)) orelse .{ &lump_mask, rgb(0xff, 0x00, 0xff) },
+        inline else => |t| comptime toolIcon(@tagName(t)) orelse .{ &lump_mask, rgb(
+            0xff,
+            0x00,
+            0xff,
+        ) },
     };
     const at = struct {
         fn f(m: *const Mask, px: i32, py: i32) u8 {
@@ -535,7 +576,19 @@ fn itemTexel(tile: Tile, x: i32, y: i32, seed: u32) Rgba {
         else => material,
     };
     var f: f32 = 0.92 + 0.12 * hash(seed, x, y);
-    const rim = at(mask, x + 1, y) == '.' or at(mask, x, y + 1) == '.' or at(mask, x + 1, y + 1) == '.';
+    const rim = at(
+        mask,
+        x + 1,
+        y,
+    ) == '.' or at(
+        mask,
+        x,
+        y + 1,
+    ) == '.' or at(
+        mask,
+        x + 1,
+        y + 1,
+    ) == '.';
     const lit = at(mask, x - 1, y) == '.' or at(mask, x, y - 1) == '.';
     if (rim) f *= 0.6 else if (lit) f *= 1.25;
     return shade(base, f);
@@ -543,13 +596,22 @@ fn itemTexel(tile: Tile, x: i32, y: i32, seed: u32) Rgba {
 
 fn scale(c: Rgba, f: f32) Rgba {
     var out = c;
-    for (out[0..3]) |*ch| ch.* = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(ch.*)) * f, 0, 255));
+    for (out[0..3]) |*ch| ch.* = @intFromFloat(std.math.clamp(
+        @as(f32, @floatFromInt(ch.*)) * f,
+        0,
+        255,
+    ));
     return out;
 }
 
 fn grassTop(x: i32, y: i32, seed: u32) Rgba {
     const blade = hash(seed, x, y);
-    const f = 0.8 + 0.3 * fbm(seed, x, y, 4) + @as(f32, if (blade > 0.9) 0.15 else if (blade < 0.08) -0.15 else 0);
+    const f = 0.8 + 0.3 * fbm(
+        seed,
+        x,
+        y,
+        4,
+    ) + @as(f32, if (blade > 0.9) 0.15 else if (blade < 0.08) -0.15 else 0);
     return shade(BlockId.grass.color(), f);
 }
 
@@ -558,7 +620,12 @@ fn dirt(x: i32, y: i32, seed: u32) Rgba {
     _ = seed;
     const s: u32 = 0x2545f491;
     const speck = hash(s, x, y);
-    const f = 0.82 + 0.3 * fbm(s, x, y, 4) + @as(f32, if (speck > 0.93) 0.2 else if (speck < 0.06) -0.2 else 0);
+    const f = 0.82 + 0.3 * fbm(
+        s,
+        x,
+        y,
+        4,
+    ) + @as(f32, if (speck > 0.93) 0.2 else if (speck < 0.06) -0.2 else 0);
     return shade(BlockId.dirt.color(), f);
 }
 
@@ -568,7 +635,10 @@ fn deepstoneTexel(x: i32, y: i32, seed: u32) Rgba {
     const level = @floor(n * 4) / 4;
     const layer = valueNoise(seed +% 5, x, y, 1, 4);
     const fleck = hash(seed +% 3, x, y) > 0.95;
-    return shade(BlockId.deepstone.color(), 0.8 + 0.25 * level + 0.15 * layer + @as(f32, if (fleck) 0.2 else 0));
+    return shade(
+        BlockId.deepstone.color(),
+        0.8 + 0.25 * level + 0.15 * layer + @as(f32, if (fleck) 0.2 else 0),
+    );
 }
 
 /// `host` rock with `count` small lumps of `ore`'s color, lit from the top left.
@@ -665,7 +735,11 @@ fn cells(seed: u32, x: i32, y: i32, grid: i32) Cell {
     const step = @as(f32, tile_size) / @as(f32, @floatFromInt(grid));
     while (i < grid * grid) : (i += 1) {
         const cx = (@as(f32, @floatFromInt(@mod(i, grid))) + 0.2 + 0.6 * hash(seed, i, 100)) * step;
-        const cy = (@as(f32, @floatFromInt(@divFloor(i, grid))) + 0.2 + 0.6 * hash(seed, i, 200)) * step;
+        const cy = (@as(f32, @floatFromInt(@divFloor(i, grid))) + 0.2 + 0.6 * hash(
+            seed,
+            i,
+            200,
+        )) * step;
         // nearest wrapped copy
         var ddx = @abs(px - cx);
         var ddy = @abs(py - cy);
@@ -683,7 +757,19 @@ fn cells(seed: u32, x: i32, y: i32, grid: i32) Cell {
 
 /// Two octaves of tileable value noise, in [0, 1]; `freq` lattice cells per tile.
 fn fbm(seed: u32, x: i32, y: i32, freq: i32) f32 {
-    return 0.65 * valueNoise(seed, x, y, freq, freq) + 0.35 * valueNoise(seed +% 1, x, y, freq * 2, freq * 2);
+    return 0.65 * valueNoise(
+        seed,
+        x,
+        y,
+        freq,
+        freq,
+    ) + 0.35 * valueNoise(
+        seed +% 1,
+        x,
+        y,
+        freq * 2,
+        freq * 2,
+    );
 }
 
 /// Smoothed value noise with `nx`×`ny` lattice cells per tile, so it wraps at the tile edge.
@@ -750,7 +836,10 @@ fn encodePng(gpa: std.mem.Allocator, pixels: []const Rgba, w: u32, h: u32) ![]u8
         rest = rest[len..];
         if (final) break;
     }
-    try zlib.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToBig(u32, std.hash.Adler32.hash(raw.items))));
+    try zlib.appendSlice(
+        gpa,
+        &std.mem.toBytes(std.mem.nativeToBig(u32, std.hash.Adler32.hash(raw.items))),
+    );
 
     var png: std.ArrayList(u8) = .empty;
     try png.appendSlice(gpa, "\x89PNG\r\n\x1a\n");
@@ -764,7 +853,12 @@ fn encodePng(gpa: std.mem.Allocator, pixels: []const Rgba, w: u32, h: u32) ![]u8
     return png.items;
 }
 
-fn appendChunk(gpa: std.mem.Allocator, png: *std.ArrayList(u8), kind: *const [4]u8, data: []const u8) !void {
+fn appendChunk(
+    gpa: std.mem.Allocator,
+    png: *std.ArrayList(u8),
+    kind: *const [4]u8,
+    data: []const u8,
+) !void {
     try png.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToBig(u32, @intCast(data.len))));
     try png.appendSlice(gpa, kind);
     try png.appendSlice(gpa, data);

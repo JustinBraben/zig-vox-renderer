@@ -69,13 +69,21 @@ pub const Layout = struct {
         var y = self.y + pad * u;
         if (self.palette) {
             for (ItemId.all, 0..) |id, i| {
-                buf[n] = .{ .ref = .{ .palette = id }, .x = left + @as(f32, @floatFromInt(i % columns)) * slot * u, .y = y + @as(f32, @floatFromInt(i / columns)) * slot * u };
+                buf[n] = .{
+                    .ref = .{ .palette = id },
+                    .x = left + @as(f32, @floatFromInt(i % columns)) * slot * u,
+                    .y = y + @as(f32, @floatFromInt(i / columns)) * slot * u,
+                };
                 n += 1;
             }
             y += palette_rows * slot * u;
         } else if (self.screen == .chest) {
             for (0..Containers.chest_size) |i| {
-                buf[n] = .{ .ref = .{ .container = i }, .x = left + @as(f32, @floatFromInt(i % columns)) * slot * u, .y = y + @as(f32, @floatFromInt(i / columns)) * slot * u };
+                buf[n] = .{
+                    .ref = .{ .container = i },
+                    .x = left + @as(f32, @floatFromInt(i % columns)) * slot * u,
+                    .y = y + @as(f32, @floatFromInt(i / columns)) * slot * u,
+                };
                 n += 1;
             }
             y += 3 * slot * u;
@@ -84,7 +92,11 @@ pub const Layout = struct {
             const fx = self.furnaceX();
             const at = [3][2]f32{ .{ 0, 0 }, .{ 0, 2 }, .{ 2, 1 } };
             for (at, 0..) |p, i| {
-                buf[n] = .{ .ref = .{ .container = i }, .x = fx + p[0] * slot * u, .y = y + p[1] * slot * u };
+                buf[n] = .{
+                    .ref = .{ .container = i },
+                    .x = fx + p[0] * slot * u,
+                    .y = y + p[1] * slot * u,
+                };
                 n += 1;
             }
             y += 3 * slot * u;
@@ -96,15 +108,27 @@ pub const Layout = struct {
             const gx = self.x + (self.w - group) / 2;
             const gy = y + (3 - gw) * slot * u / 2;
             for (0..self.grid_width * self.grid_width) |i| {
-                buf[n] = .{ .ref = .{ .craft = i }, .x = gx + @as(f32, @floatFromInt(i % self.grid_width)) * slot * u, .y = gy + @as(f32, @floatFromInt(i / self.grid_width)) * slot * u };
+                buf[n] = .{
+                    .ref = .{ .craft = i },
+                    .x = gx + @as(f32, @floatFromInt(i % self.grid_width)) * slot * u,
+                    .y = gy + @as(f32, @floatFromInt(i / self.grid_width)) * slot * u,
+                };
                 n += 1;
             }
-            buf[n] = .{ .ref = .result, .x = gx + (gw + 1) * slot * u, .y = y + slot * u };
+            buf[n] = .{
+                .ref = .result,
+                .x = gx + (gw + 1) * slot * u,
+                .y = y + slot * u,
+            };
             n += 1;
             // the armor worn, two by two at the left: helmet and chestplate over leggings and boots
             if (self.screen == .inventory) {
                 for (0..4) |i| {
-                    buf[n] = .{ .ref = .{ .armor = i }, .x = left + @as(f32, @floatFromInt(i % 2)) * slot * u, .y = y + (0.5 + @as(f32, @floatFromInt(i / 2))) * slot * u };
+                    buf[n] = .{
+                        .ref = .{ .armor = i },
+                        .x = left + @as(f32, @floatFromInt(i % 2)) * slot * u,
+                        .y = y + (0.5 + @as(f32, @floatFromInt(i / 2))) * slot * u,
+                    };
                     n += 1;
                 }
             }
@@ -113,12 +137,20 @@ pub const Layout = struct {
         y += pad * u;
         for (Inventory.hotbar..Inventory.size) |i| {
             const k = i - Inventory.hotbar;
-            buf[n] = .{ .ref = .{ .inventory = i }, .x = left + @as(f32, @floatFromInt(k % columns)) * slot * u, .y = y + @as(f32, @floatFromInt(k / columns)) * slot * u };
+            buf[n] = .{
+                .ref = .{ .inventory = i },
+                .x = left + @as(f32, @floatFromInt(k % columns)) * slot * u,
+                .y = y + @as(f32, @floatFromInt(k / columns)) * slot * u,
+            };
             n += 1;
         }
         y += (3 * slot + 4) * u;
         for (0..Inventory.hotbar) |i| {
-            buf[n] = .{ .ref = .{ .inventory = i }, .x = left + @as(f32, @floatFromInt(i)) * slot * u, .y = y };
+            buf[n] = .{
+                .ref = .{ .inventory = i },
+                .x = left + @as(f32, @floatFromInt(i)) * slot * u,
+                .y = y,
+            };
             n += 1;
         }
         return buf[0..n];
@@ -140,13 +172,28 @@ pub const Layout = struct {
 };
 
 /// A mouse button pressed at (x, y) pixels.
-pub fn click(game: *Game, layout: Layout, x: f32, y: f32, button: Inventory.Button, shift: bool) void {
+pub fn click(
+    game: *Game,
+    layout: Layout,
+    x: f32,
+    y: f32,
+    button: Inventory.Button,
+    shift: bool,
+) void {
     const ref = layout.hitTest(x, y) orelse return;
     game.clickSlot(ref, button, shift);
 }
 
 /// Draws the open screen, with the mouse at (mx, my) pixels.
-pub fn build(batch: *Batch, width: f32, height: f32, layout: Layout, game: *Game, mx: f32, my: f32) void {
+pub fn build(
+    batch: *Batch,
+    width: f32,
+    height: f32,
+    layout: Layout,
+    game: *Game,
+    mx: f32,
+    my: f32,
+) void {
     const u = layout.u;
     batch.rect(0, 0, width, height, no_texture, rgba(0, 0, 0, 110));
     batch.rect(layout.x, layout.y, layout.w, layout.h, no_texture, rgba(46, 46, 52, 235));
@@ -172,7 +219,15 @@ pub fn build(batch: *Batch, width: f32, height: f32, layout: Layout, game: *Game
                 arrow(batch, e.x - slot * u, e.y, u);
                 hud.frame(batch, e.x, e.y, slot * u, slot * u, u, rgba(200, 200, 200, 255));
             },
-            .inventory => |i| if (i == game.inventory.selected) hud.frame(batch, e.x, e.y, slot * u, slot * u, u, rgba(240, 240, 240, 255)),
+            .inventory => |i| if (i == game.inventory.selected) hud.frame(
+                batch,
+                e.x,
+                e.y,
+                slot * u,
+                slot * u,
+                u,
+                rgba(240, 240, 240, 255),
+            ),
             else => {},
         }
     }
@@ -212,7 +267,17 @@ fn flame(batch: *Batch, x: f32, y: f32, u: f32, left: f32) void {
     for (rows, 0..) |half, i| {
         const fi: f32 = @floatFromInt(i);
         const on = @as(f32, rows.len) - fi <= lit;
-        const color = if (on) rgba(250, 150 - @as(u8, @intCast(i * 6)), 40, 255) else rgba(80, 80, 88, 255);
+        const color = if (on) rgba(
+            250,
+            150 - @as(u8, @intCast(i * 6)),
+            40,
+            255,
+        ) else rgba(
+            80,
+            80,
+            88,
+            255,
+        );
         batch.rect(x + (10 - half) * u, y + (top + fi) * u, 2 * half * u, u, no_texture, color);
     }
 }

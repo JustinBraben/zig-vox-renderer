@@ -76,17 +76,34 @@ pub fn draw(state: *State) Action {
 }
 
 fn title(state: *State, action: *Action) void {
-    dvui.labelNoFmt(@src(), "zig-vox", .{}, .{ .font = dvui.Font.theme(.title).larger(12), .gravity_x = 0.5, .margin = .{ .h = 12 } });
+    dvui.labelNoFmt(
+        @src(),
+        "zig-vox",
+        .{},
+        .{
+            .font = dvui.Font.theme(.title).larger(12),
+            .gravity_x = 0.5,
+            .margin = .{ .h = 12 },
+        },
+    );
 
     heading(@src(), "Your worlds");
     if (state.worlds.len == 0) {
         dvui.labelNoFmt(@src(), "No saved worlds yet.", .{}, .{});
     } else {
-        var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .horizontal, .max_size_content = .height(220) });
+        var scroll = dvui.scrollArea(
+            @src(),
+            .{},
+            .{ .expand = .horizontal, .max_size_content = .height(220) },
+        );
         defer scroll.deinit();
         for (state.worlds, 0..) |w, i| {
             var buf: [64]u8 = undefined;
-            const text = std.fmt.bufPrint(&buf, "Seed {d}  ({s})", .{ w.seed, if (w.creative) "creative" else "survival" }) catch "?";
+            const text = std.fmt.bufPrint(
+                &buf,
+                "Seed {d}  ({s})",
+                .{ w.seed, if (w.creative) "creative" else "survival" },
+            ) catch "?";
             if (dvui.button(@src(), text, .{}, .{ .id_extra = i, .expand = .horizontal })) {
                 action.* = .{ .play = .{ .seed = w.seed, .creative = null } };
             }
@@ -99,7 +116,12 @@ fn title(state: *State, action: *Action) void {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
         defer row.deinit();
         dvui.labelNoFmt(@src(), "Seed", .{}, .{ .gravity_y = 0.5 });
-        _ = dvui.textEntryNumber(@src(), u64, .{ .value = &state.new_seed, .min = 0 }, .{ .expand = .horizontal });
+        _ = dvui.textEntryNumber(
+            @src(),
+            u64,
+            .{ .value = &state.new_seed, .min = 0 },
+            .{ .expand = .horizontal },
+        );
         if (dvui.button(@src(), "Random", .{}, .{})) state.new_seed = randomSeed();
     }
     {
@@ -110,9 +132,22 @@ fn title(state: *State, action: *Action) void {
         if (dvui.radio(@src(), state.new_creative, "Creative", .{})) state.new_creative = true;
     }
     const exists = state.exists(state.new_seed);
-    if (exists) dvui.labelNoFmt(@src(), "That seed is already a saved world; it will be opened.", .{}, .{});
-    if (dvui.button(@src(), if (exists) "Open world" else "Create world", .{}, .{ .expand = .horizontal, .style = .highlight })) {
-        action.* = .{ .play = .{ .seed = state.new_seed, .creative = if (exists) null else state.new_creative } };
+    if (exists) dvui.labelNoFmt(
+        @src(),
+        "That seed is already a saved world; it will be opened.",
+        .{},
+        .{},
+    );
+    if (dvui.button(
+        @src(),
+        if (exists) "Open world" else "Create world",
+        .{},
+        .{ .expand = .horizontal, .style = .highlight },
+    )) {
+        action.* = .{ .play = .{
+            .seed = state.new_seed,
+            .creative = if (exists) null else state.new_creative,
+        } };
     }
 
     _ = dvui.separator(@src(), .{ .expand = .horizontal, .margin = .{ .y = 10, .h = 6 } });
@@ -120,12 +155,41 @@ fn title(state: *State, action: *Action) void {
 }
 
 fn paused(state: *const State, action: *Action) void {
-    dvui.labelNoFmt(@src(), "Paused", .{}, .{ .font = dvui.Font.theme(.title).larger(6), .gravity_x = 0.5, .margin = .{ .h = 12 } });
-    if (dvui.button(@src(), "Back to game", .{}, .{ .expand = .horizontal, .style = .highlight })) action.* = .back_to_game;
+    dvui.labelNoFmt(
+        @src(),
+        "Paused",
+        .{},
+        .{
+            .font = dvui.Font.theme(.title).larger(6),
+            .gravity_x = 0.5,
+            .margin = .{ .h = 12 },
+        },
+    );
+    if (dvui.button(
+        @src(),
+        "Back to game",
+        .{},
+        .{ .expand = .horizontal, .style = .highlight },
+    )) action.* = .back_to_game;
     var peaceful = state.peaceful;
-    if (dvui.checkbox(@src(), &peaceful, "Peaceful: no shades (P)", .{ .margin = .{ .y = 4, .h = 4 } })) action.* = .toggle_peaceful;
-    if (dvui.button(@src(), "Settings and debug windows", .{}, .{ .expand = .horizontal })) action.* = .show_debug;
-    if (dvui.button(@src(), "Save and quit to title", .{}, .{ .expand = .horizontal })) action.* = .to_title;
+    if (dvui.checkbox(
+        @src(),
+        &peaceful,
+        "Peaceful: no shades (P)",
+        .{ .margin = .{ .y = 4, .h = 4 } },
+    )) action.* = .toggle_peaceful;
+    if (dvui.button(
+        @src(),
+        "Settings and debug windows",
+        .{},
+        .{ .expand = .horizontal },
+    )) action.* = .show_debug;
+    if (dvui.button(
+        @src(),
+        "Save and quit to title",
+        .{},
+        .{ .expand = .horizontal },
+    )) action.* = .to_title;
     if (dvui.button(@src(), "Quit game", .{}, .{ .expand = .horizontal })) action.* = .quit;
 }
 

@@ -265,13 +265,27 @@ pub fn Registry(comptime components: anytype) type {
         /// `var it = registry.view(.{ A, B }); while (it.next()) |e| it.get(A, e)...`
         pub fn view(self: *Self, comptime includes: anytype) View(*Self, includes) {
             const driver = self.smallest(includes);
-            return .{ .registry = self, .driver = driver, .index = driver.items.len };
+            return .{
+                .registry = self,
+                .driver = driver,
+                .index = driver.items.len,
+            };
         }
 
         /// `view`, giving out const pointers.
-        pub fn viewConst(self: *const Self, comptime includes: anytype) View(*const Self, includes) {
+        pub fn viewConst(
+            self: *const Self,
+            comptime includes: anytype,
+        ) View(
+            *const Self,
+            includes,
+        ) {
             const driver = self.smallest(includes);
-            return .{ .registry = self, .driver = driver, .index = driver.items.len };
+            return .{
+                .registry = self,
+                .driver = driver,
+                .index = driver.items.len,
+            };
         }
 
         /// The entities of the smallest storage among `includes`, to walk.
@@ -289,7 +303,7 @@ pub fn Registry(comptime components: anytype) type {
                 if (includes.len == 0) @compileError("a view needs at least one component");
                 for (0..includes.len) |i| _ = indexOf(includes[i]);
             }
-            const mutable = !@typeInfo(Ptr).pointer.is_const;
+            const mutable = !@typeInfo(Ptr).pointer.attrs.@"const";
             return struct {
                 const ViewSelf = @This();
 
@@ -309,7 +323,11 @@ pub fn Registry(comptime components: anytype) type {
                 }
 
                 /// `e`'s `T`, for `T` among the view's components.
-                pub fn get(self: ViewSelf, comptime T: type, e: Entity) if (mutable) *T else *const T {
+                pub fn get(
+                    self: ViewSelf,
+                    comptime T: type,
+                    e: Entity,
+                ) if (mutable) *T else *const T {
                     comptime {
                         for (0..includes.len) |i| {
                             if (includes[i] == T) break;
@@ -396,7 +414,10 @@ test "a view walks the entities with all its components, and may destroy them" {
         p.x += it.get(Velocity, e).x;
     }
     try testing.expectEqual(5, seen);
-    for (moving, 0..) |e, i| try testing.expectEqual(@as(f32, @floatFromInt(2 * i + 1)), reg.get(Position, e).x);
+    for (moving, 0..) |e, i| try testing.expectEqual(
+        @as(f32, @floatFromInt(2 * i + 1)),
+        reg.get(Position, e).x,
+    );
 
     // destroying the one it's on visits every other once
     var walk = reg.view(.{Position});

@@ -24,7 +24,10 @@ pub fn init(io: std.Io, gpa: Allocator) !Assets {
     defer gpa.free(path);
 
     const dir = std.Io.Dir.openDirAbsolute(io, path, .{}) catch |err| {
-        log.err("assets not found at {s}: {s} (run `zig build` to install them)", .{ path, @errorName(err) });
+        log.err(
+            "assets not found at {s}: {s} (run `zig build` to install them)",
+            .{ path, @errorName(err) },
+        );
         return error.AssetsNotFound;
     };
     log.info("loading assets from {s}", .{path});
@@ -47,7 +50,14 @@ pub fn read(self: *const Assets, path: []const u8) ![]u8 {
 pub fn readShader(self: *const Assets, name: []const u8) ![]align(@alignOf(u32)) u8 {
     var buf: [256]u8 = undefined;
     const path = try std.fmt.bufPrint(&buf, "shaders/{s}.spv", .{name});
-    return self.dir.readFileAllocOptions(self.io, path, self.gpa, .limited(max_file_size), .of(u32), null) catch |err| {
+    return self.dir.readFileAllocOptions(
+        self.io,
+        path,
+        self.gpa,
+        .limited(max_file_size),
+        .of(u32),
+        null,
+    ) catch |err| {
         log.err("reading assets/{s} failed: {s}", .{ path, @errorName(err) });
         return err;
     };

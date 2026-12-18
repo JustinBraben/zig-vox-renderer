@@ -20,7 +20,7 @@ pub const Phase = enum {
     /// submit, present, saving
     present,
 
-    pub const count = @typeInfo(Phase).@"enum".fields.len;
+    pub const count = @typeInfo(Phase).@"enum".field_names.len;
 };
 
 pub const Sample = struct {
@@ -48,7 +48,7 @@ pub const PhaseTimer = struct {
     }
 
     pub fn lap(self: *PhaseTimer, phase: Phase, now_ns: i128) void {
-        self.cpu[@intFromEnum(phase)] += @floatCast(@as(f64, @floatFromInt(now_ns - self.last_ns)) / std.time.ns_per_ms);
+        self.cpu[@backingInt(phase)] += @floatCast(@as(f64, @floatFromInt(now_ns - self.last_ns)) / std.time.ns_per_ms);
         self.last_ns = now_ns;
     }
 
@@ -132,18 +132,36 @@ pub const History = struct {
 
 test "History wraps and keeps the newest samples" {
     var h: History = .{};
-    for (0..History.capacity + 10) |i| h.push(.{ .frame_ms = @floatFromInt(i), .cpu = @splat(0), .gpu = null });
+    for (0..History.capacity + 10) |i| h.push(.{
+        .frame_ms = @floatFromInt(i),
+        .cpu = @splat(0),
+        .gpu = null,
+    });
     try std.testing.expectEqual(History.capacity, h.len);
     try std.testing.expectEqual(@as(f32, 10), h.get(0).frame_ms);
-    try std.testing.expectEqual(@as(f32, History.capacity + 9), h.get(History.capacity - 1).frame_ms);
+    try std.testing.expectEqual(
+        @as(f32, History.capacity + 9),
+        h.get(History.capacity - 1).frame_ms,
+    );
     h.paused = true;
-    h.push(.{ .frame_ms = 999, .cpu = @splat(0), .gpu = null });
-    try std.testing.expectEqual(@as(f32, History.capacity + 9), h.get(History.capacity - 1).frame_ms);
+    h.push(.{
+        .frame_ms = 999,
+        .cpu = @splat(0),
+        .gpu = null,
+    });
+    try std.testing.expectEqual(
+        @as(f32, History.capacity + 9),
+        h.get(History.capacity - 1).frame_ms,
+    );
 }
 
 test "History stats find the worst frame and the 1% low" {
     var h: History = .{};
-    for (0..200) |i| h.push(.{ .frame_ms = if (i == 50) 40 else if (i == 120) 20 else 10, .cpu = @splat(0), .gpu = null });
+    for (0..200) |i| h.push(.{
+        .frame_ms = if (i == 50) 40 else if (i == 120) 20 else 10,
+        .cpu = @splat(0),
+        .gpu = null,
+    });
     const s = h.stats().?;
     try std.testing.expectEqual(@as(usize, 50), s.worst);
     try std.testing.expectEqual(@as(f32, 40), s.max_ms);
@@ -158,7 +176,7 @@ test "PhaseTimer laps add up" {
     t.lap(.update, 4 * std.time.ns_per_ms);
     t.lap(.wait, 5 * std.time.ns_per_ms);
     const cpu = t.take();
-    try std.testing.expectEqual(@as(f32, 2), cpu[@intFromEnum(Phase.wait)]);
-    try std.testing.expectEqual(@as(f32, 3), cpu[@intFromEnum(Phase.update)]);
+    try std.testing.expectEqual(@as(f32, 2), cpu[@backingInt(Phase.wait)]);
+    try std.testing.expectEqual(@as(f32, 3), cpu[@backingInt(Phase.update)]);
     try std.testing.expectEqual(@as(f32, 0), t.take()[0]);
 }

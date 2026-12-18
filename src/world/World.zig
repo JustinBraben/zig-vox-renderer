@@ -157,7 +157,17 @@ const GenJob = struct {
         while (y >= self.bottom) : (y -= 1) {
             const saved = &self.saved.items[@intCast(self.top - y)];
             defer saved.* = null;
-            const c = try buildChunk(ctx.allocator, self.terrain, .{ .x = self.column[0], .y = y, .z = self.column[1] }, self.map, saved.*);
+            const c = try buildChunk(
+                ctx.allocator,
+                self.terrain,
+                .{
+                    .x = self.column[0],
+                    .y = y,
+                    .z = self.column[1],
+                },
+                self.map,
+                saved.*,
+            );
             self.chunks.append(ctx.allocator, c) catch |err| {
                 freeChunk(ctx.allocator, c);
                 return err;
@@ -191,7 +201,13 @@ const MeshJob = struct {
         const self: *MeshJob = @fieldParentPtr("job", job);
         const start: std.Io.Timestamp = .now(ctx.io, .awake);
         self.out.clear();
-        mesher.meshChunk(ctx.allocator, &self.padded, &self.padded_light, self.options, &self.out) catch |err| {
+        mesher.meshChunk(
+            ctx.allocator,
+            &self.padded,
+            &self.padded_light,
+            self.options,
+            &self.out,
+        ) catch |err| {
             self.err = err;
         };
         self.ns = @intCast(@max(start.untilNow(ctx.io, .awake).nanoseconds, 0));
@@ -330,7 +346,15 @@ pub fn setFastLeaves(self: *World, fast: bool) void {
 pub fn regenerate(self: *World, arena: *MeshArena, seed: u64, frame: u64) !void {
     try self.saveAll();
     if (seed != self.terrain.seed) {
-        const save: Save = if (self.saves_dir) |saves| try .open(self.io, self.allocator, saves, seed) else .memory(self.io, self.allocator);
+        const save: Save = if (self.saves_dir) |saves| try .open(
+            self.io,
+            self.allocator,
+            saves,
+            seed,
+        ) else .memory(
+            self.io,
+            self.allocator,
+        );
         self.save.deinit();
         self.save = save;
     }
@@ -418,7 +442,13 @@ fn local(x: i32, y: i32, z: i32) [3]usize {
     return .{ @intCast(@mod(x, Chunk.size)), @intCast(@mod(y, Chunk.size)), @intCast(@mod(z, Chunk.size)) };
 }
 
-pub fn update(self: *World, arena: *MeshArena, camera_pos: @Vector(3, f64), config: Config, frame: u64) !void {
+pub fn update(
+    self: *World,
+    arena: *MeshArena,
+    camera_pos: @Vector(3, f64),
+    config: Config,
+    frame: u64,
+) !void {
     const start = self.now();
     var gen_ns: u64 = 0;
     var mesh_ns: u64 = 0;
@@ -492,7 +522,10 @@ pub fn update(self: *World, arena: *MeshArena, camera_pos: @Vector(3, f64), conf
     for (self.offsets.items) |off| {
         if (@max(@abs(off[0]), @abs(off[1])) > r + 1) continue;
         const column = [2]i32{ center.x + off[0], center.z + off[1] };
-        if (self.columns_in_flight.contains(column) or !self.columnMissing(column, config)) continue;
+        if (self.columns_in_flight.contains(column) or !self.columnMissing(
+            column,
+            config,
+        )) continue;
         if (self.gen_in_flight + self.ready_columns.items.len >= max_gen_jobs) {
             columns_left = true;
             break;
@@ -509,7 +542,11 @@ pub fn update(self: *World, arena: *MeshArena, camera_pos: @Vector(3, f64), conf
         if (@max(@abs(off[0]), @abs(off[1])) > r) continue;
         var y = config.min_y;
         while (y <= config.max_y) : (y += 1) {
-            const pos: Chunk.Pos = .{ .x = center.x + off[0], .y = y, .z = center.z + off[1] };
+            const pos: Chunk.Pos = .{
+                .x = center.x + off[0],
+                .y = y,
+                .z = center.z + off[1],
+            };
             const c = self.chunks.get(pos) orelse {
                 pending += 1;
                 continue;
@@ -564,7 +601,14 @@ fn submitColumn(self: *World, column: [2]i32, config: Config) !void {
         try self.free_gen_jobs.ensureTotalCapacity(self.allocator, self.gen_jobs.items.len + 1);
         const job = try self.allocator.create(GenJob);
         errdefer self.allocator.destroy(job);
-        job.* = .{ .terrain = undefined, .epoch = undefined, .column = undefined, .top = undefined, .bottom = undefined, .map = try self.allocator.create(Terrain.Heightmap) };
+        job.* = .{
+            .terrain = undefined,
+            .epoch = undefined,
+            .column = undefined,
+            .top = undefined,
+            .bottom = undefined,
+            .map = try self.allocator.create(Terrain.Heightmap),
+        };
         self.gen_jobs.appendAssumeCapacity(job);
         break :blk job;
     };
@@ -579,7 +623,10 @@ fn submitColumn(self: *World, column: [2]i32, config: Config) !void {
     var y = job.top;
     while (y >= job.bottom) : (y -= 1) {
         try job.saved.append(self.allocator, null);
-        job.saved.items[job.saved.items.len - 1] = try self.save.load(self.allocator, .{ .x = column[0], .y = y, .z = column[1] });
+        job.saved.items[job.saved.items.len - 1] = try self.save.load(
+            self.allocator,
+            .{ .x = column[0], .y = y, .z = column[1] },
+        );
     }
     try self.columns_in_flight.put(self.allocator, column, {});
     errdefer _ = self.columns_in_flight.remove(column);
@@ -703,7 +750,11 @@ fn addColumn(self: *World, job: *GenJob, center: Chunk.Pos, r: i32, config: Conf
     var added: u32 = 0;
     // below a chunk that was loaded already (kept for its edits), the light falling in
     // differs from what the worker saw: light those chunks from scratch
-    var relight = self.chunks.contains(.{ .x = job.column[0], .y = job.top + 1, .z = job.column[1] });
+    var relight = self.chunks.contains(.{
+        .x = job.column[0],
+        .y = job.top + 1,
+        .z = job.column[1],
+    });
     while (job.chunks.items.len > 0) {
         const c = job.chunks.orderedRemove(0);
         if (c.pos.y < config.min_y - 1 or c.pos.y > config.max_y + 1 or self.chunks.contains(c.pos)) {
@@ -743,7 +794,15 @@ pub fn columnReady(self: *const World, x: i32, z: i32, config: Config) bool {
 /// Records draws for the solid mesh of every chunk in view, limited to `columns` when
 /// given (the rest is covered by distant terrain), and collects the translucent meshes
 /// for `drawTranslucent`. Expects `pipeline.bind(..., .solid)` to have been called.
-pub fn draw(self: *World, cmd: vk.CommandBuffer, pipeline: *const VoxelPipeline, camera_pos: @Vector(3, f64), frustum: ?math.Frustum, config: Config, columns: ?*const ColumnSet) void {
+pub fn draw(
+    self: *World,
+    cmd: vk.CommandBuffer,
+    pipeline: *const VoxelPipeline,
+    camera_pos: @Vector(3, f64),
+    frustum: ?math.Frustum,
+    config: Config,
+    columns: ?*const ColumnSet,
+) void {
     const start = self.now();
     const center = Chunk.Pos.fromWorld(camera_pos);
     const r = @max(config.render_distance, 0);
@@ -772,7 +831,14 @@ pub fn draw(self: *World, cmd: vk.CommandBuffer, pipeline: *const VoxelPipeline,
         if (c.translucent_mesh) |range| {
             const center_offset = origin + @as(math.Vec3, @splat(Chunk.size / 2));
             // without room to sort, the chunk's water and glass are skipped this frame
-            self.translucent_draws.append(self.allocator, .{ .distance = math.length(center_offset), .origin = origin, .range = range }) catch {};
+            self.translucent_draws.append(
+                self.allocator,
+                .{
+                    .distance = math.length(center_offset),
+                    .origin = origin,
+                    .range = range,
+                },
+            ) catch {};
             vertices += range.count;
         }
         drawn += 1;
@@ -793,7 +859,11 @@ pub fn draw(self: *World, cmd: vk.CommandBuffer, pipeline: *const VoxelPipeline,
 
 /// Records the translucent meshes collected by the last `draw`. Expects
 /// `pipeline.bind(..., .translucent)` to have been called.
-pub fn drawTranslucent(self: *const World, cmd: vk.CommandBuffer, pipeline: *const VoxelPipeline) void {
+pub fn drawTranslucent(
+    self: *const World,
+    cmd: vk.CommandBuffer,
+    pipeline: *const VoxelPipeline,
+) void {
     for (self.translucent_draws.items) |d| pipeline.drawChunk(cmd, d.origin, d.range, 1);
 }
 
@@ -825,7 +895,14 @@ fn buildOffsets(self: *World, r: i32) !void {
     self.offsets_radius = r;
 }
 
-fn unloadFar(self: *World, arena: *MeshArena, center: Chunk.Pos, r: i32, config: Config, frame: u64) !void {
+fn unloadFar(
+    self: *World,
+    arena: *MeshArena,
+    center: Chunk.Pos,
+    r: i32,
+    config: Config,
+    frame: u64,
+) !void {
     self.scratch_keys.clearRetainingCapacity();
     var it = self.chunks.iterator();
     while (it.next()) |entry| {
@@ -879,7 +956,13 @@ fn heightmap(self: *World, x: i32, z: i32) !*const Terrain.Heightmap {
 /// columns; see `GenJob`).
 fn generateChunk(self: *World, pos: Chunk.Pos) !void {
     const map = try self.heightmap(pos.x, pos.z);
-    const c = try buildChunk(self.allocator, self.terrain, pos, map, try self.save.load(self.allocator, pos));
+    const c = try buildChunk(
+        self.allocator,
+        self.terrain,
+        pos,
+        map,
+        try self.save.load(self.allocator, pos),
+    );
     errdefer self.destroyChunk(c);
     try self.chunks.put(self.allocator, pos, c);
     errdefer _ = self.chunks.remove(pos);
@@ -888,7 +971,13 @@ fn generateChunk(self: *World, pos: Chunk.Pos) !void {
 
 /// The blocks of a new chunk, not lit yet: `saved` (which it takes over) or else the
 /// terrain's.
-fn buildChunk(allocator: Allocator, terrain: Terrain, pos: Chunk.Pos, map: *const Terrain.Heightmap, saved: ?*Chunk.Blocks) !*Chunk {
+fn buildChunk(
+    allocator: Allocator,
+    terrain: Terrain,
+    pos: Chunk.Pos,
+    map: *const Terrain.Heightmap,
+    saved: ?*Chunk.Blocks,
+) !*Chunk {
     const c = allocator.create(Chunk) catch |err| {
         if (saved) |blocks| allocator.destroy(blocks);
         return err;
@@ -981,7 +1070,10 @@ fn upload(self: *World, arena: *MeshArena, vertices: []const mesher.Vertex) !?Ch
     if (vertices.len == 0) return null;
     const range = try arena.upload(vertices);
     if (range == null and !self.stats.arena_full) {
-        log.warn("mesh arena is full ({d} vertices); increase its capacity or lower the render distance", .{arena.capacity});
+        log.warn(
+            "mesh arena is full ({d} vertices); increase its capacity or lower the render distance",
+            .{arena.capacity},
+        );
         self.stats.arena_full = true;
     }
     return range;
@@ -989,12 +1081,21 @@ fn upload(self: *World, arena: *MeshArena, vertices: []const mesher.Vertex) !?Ch
 
 /// Copies the blocks and light of the chunk and a one-block border of its 26 neighbors
 /// into `padded` and `padded_light`.
-fn fillPadded(self: *const World, pos: Chunk.Pos, padded: *mesher.Padded, padded_light: *mesher.PaddedLight) void {
+fn fillPadded(
+    self: *const World,
+    pos: Chunk.Pos,
+    padded: *mesher.Padded,
+    padded_light: *mesher.PaddedLight,
+) void {
     var neighbors: [3][3][3]?*const Chunk = undefined;
     for (0..3) |y| {
         for (0..3) |z| {
             for (0..3) |x| {
-                neighbors[y][z][x] = self.chunks.get(pos.offset(@as(i32, @intCast(x)) - 1, @as(i32, @intCast(y)) - 1, @as(i32, @intCast(z)) - 1));
+                neighbors[y][z][x] = self.chunks.get(pos.offset(
+                    @as(i32, @intCast(x)) - 1,
+                    @as(i32, @intCast(y)) - 1,
+                    @as(i32, @intCast(z)) - 1,
+                ));
             }
         }
     }
@@ -1172,7 +1273,13 @@ test "sky light fades with depth under water" {
 fn generateOnWorkers(world: *World) !void {
     world.startWorkers(2);
     // the y range of `testWorld`
-    const config: Config = .{ .render_distance = 1, .min_y = 0, .max_y = 2, .gen_budget = 1000, .mesh_budget = 0 };
+    const config: Config = .{
+        .render_distance = 1,
+        .min_y = 0,
+        .max_y = 2,
+        .gen_budget = 1000,
+        .mesh_budget = 0,
+    };
     var cx: i32 = -1;
     while (cx <= 1) : (cx += 1) {
         var cz: i32 = -1;
@@ -1184,7 +1291,12 @@ fn generateOnWorkers(world: *World) !void {
     try testing.expectEqual(9, world.ready_columns.items.len);
     // in whatever order they finished
     while (world.ready_columns.items.len > 0) {
-        _ = try world.addColumn(world.ready_columns.orderedRemove(0), .{ .x = 0, .y = 0, .z = 0 }, 1, config);
+        _ = try world.addColumn(
+            world.ready_columns.orderedRemove(0),
+            .{ .x = 0, .y = 0, .z = 0 },
+            1,
+            config,
+        );
     }
 }
 

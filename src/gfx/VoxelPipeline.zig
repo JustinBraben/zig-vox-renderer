@@ -54,7 +54,16 @@ scene_buffers: [max_frames]Buffer = undefined,
 descriptor_sets: [max_frames]vk.DescriptorSet = undefined,
 frame_count: usize,
 
-pub fn init(device: vk.DeviceProxy, memory: VkMemory, assets: *const Assets, sky: *const Texture, blocks: *const Texture, color_format: vk.Format, depth_format: vk.Format, frame_count: usize) !VoxelPipeline {
+pub fn init(
+    device: vk.DeviceProxy,
+    memory: VkMemory,
+    assets: *const Assets,
+    sky: *const Texture,
+    blocks: *const Texture,
+    color_format: vk.Format,
+    depth_format: vk.Format,
+    frame_count: usize,
+) !VoxelPipeline {
     std.debug.assert(frame_count <= max_frames);
 
     const set_layout = try device.createDescriptorSetLayout(&.{
@@ -64,19 +73,19 @@ pub fn init(device: vk.DeviceProxy, memory: VkMemory, assets: *const Assets, sky
                 .binding = 0,
                 .descriptor_type = .uniform_buffer,
                 .descriptor_count = 1,
-                .stage_flags = .{ .vertex_bit = true, .fragment_bit = true },
+                .stage_flags = .{ .vertex = true, .fragment = true },
             },
             .{
                 .binding = 1,
                 .descriptor_type = .combined_image_sampler,
                 .descriptor_count = 1,
-                .stage_flags = .{ .fragment_bit = true },
+                .stage_flags = .{ .fragment = true },
             },
             .{
                 .binding = 2,
                 .descriptor_type = .combined_image_sampler,
                 .descriptor_count = 1,
-                .stage_flags = .{ .fragment_bit = true },
+                .stage_flags = .{ .fragment = true },
             },
         },
     }, null);
@@ -87,7 +96,7 @@ pub fn init(device: vk.DeviceProxy, memory: VkMemory, assets: *const Assets, sky
         .p_set_layouts = &.{set_layout},
         .push_constant_range_count = 1,
         .p_push_constant_ranges = &.{.{
-            .stage_flags = .{ .vertex_bit = true },
+            .stage_flags = .{ .vertex = true },
             .offset = 0,
             .size = @sizeOf(PushConstants),
         }},
@@ -96,7 +105,14 @@ pub fn init(device: vk.DeviceProxy, memory: VkMemory, assets: *const Assets, sky
 
     const solid = try createPipeline(device, assets, layout, color_format, depth_format, .solid);
     errdefer device.destroyPipeline(solid, null);
-    const translucent = try createPipeline(device, assets, layout, color_format, depth_format, .translucent);
+    const translucent = try createPipeline(
+        device,
+        assets,
+        layout,
+        color_format,
+        depth_format,
+        .translucent,
+    );
     errdefer device.destroyPipeline(translucent, null);
 
     const descriptor_pool = try device.createDescriptorPool(&.{
@@ -121,7 +137,13 @@ pub fn init(device: vk.DeviceProxy, memory: VkMemory, assets: *const Assets, sky
     var created: usize = 0;
     errdefer for (self.scene_buffers[0..created]) |*buffer| buffer.deinit();
     for (0..frame_count) |i| {
-        self.scene_buffers[i] = try Buffer.init(device, memory, @sizeOf(Scene), .{ .uniform_buffer_bit = true }, .host_visible);
+        self.scene_buffers[i] = try Buffer.init(
+            device,
+            memory,
+            @sizeOf(Scene),
+            .{ .uniform_buffer = true },
+            .host_visible,
+        );
         created += 1;
 
         try device.allocateDescriptorSets(&.{
@@ -138,7 +160,11 @@ pub fn init(device: vk.DeviceProxy, memory: VkMemory, assets: *const Assets, sky
                 .descriptor_count = 1,
                 .descriptor_type = .uniform_buffer,
                 .p_image_info = &.{},
-                .p_buffer_info = &.{.{ .buffer = self.scene_buffers[i].handle, .offset = 0, .range = @sizeOf(Scene) }},
+                .p_buffer_info = &.{.{
+                    .buffer = self.scene_buffers[i].handle,
+                    .offset = 0,
+                    .range = @sizeOf(Scene),
+                }},
                 .p_texel_buffer_view = &.{},
             },
             .{
@@ -147,7 +173,11 @@ pub fn init(device: vk.DeviceProxy, memory: VkMemory, assets: *const Assets, sky
                 .dst_array_element = 0,
                 .descriptor_count = 1,
                 .descriptor_type = .combined_image_sampler,
-                .p_image_info = &.{.{ .sampler = sky.sampler, .image_view = sky.view, .image_layout = .shader_read_only_optimal }},
+                .p_image_info = &.{.{
+                    .sampler = sky.sampler,
+                    .image_view = sky.view,
+                    .image_layout = .shader_read_only_optimal,
+                }},
                 .p_buffer_info = &.{},
                 .p_texel_buffer_view = &.{},
             },
@@ -157,7 +187,11 @@ pub fn init(device: vk.DeviceProxy, memory: VkMemory, assets: *const Assets, sky
                 .dst_array_element = 0,
                 .descriptor_count = 1,
                 .descriptor_type = .combined_image_sampler,
-                .p_image_info = &.{.{ .sampler = blocks.sampler, .image_view = blocks.view, .image_layout = .shader_read_only_optimal }},
+                .p_image_info = &.{.{
+                    .sampler = blocks.sampler,
+                    .image_view = blocks.view,
+                    .image_layout = .shader_read_only_optimal,
+                }},
                 .p_buffer_info = &.{},
                 .p_texel_buffer_view = &.{},
             },
@@ -181,7 +215,14 @@ pub fn setScene(self: *VoxelPipeline, frame: usize, scene: Scene) void {
 }
 
 /// Binds everything shared by the chunk draws of `pass`. Expects to be inside a rendering scope.
-pub fn bind(self: *const VoxelPipeline, cmd: vk.CommandBuffer, frame: usize, extent: vk.Extent2D, arena: *const MeshArena, pass: Pass) void {
+pub fn bind(
+    self: *const VoxelPipeline,
+    cmd: vk.CommandBuffer,
+    frame: usize,
+    extent: vk.Extent2D,
+    arena: *const MeshArena,
+    pass: Pass,
+) void {
     const device = self.device;
     device.cmdBindPipeline(cmd, .graphics, self.pipelines.get(pass));
     device.cmdSetViewport(cmd, 0, &.{.{
@@ -193,19 +234,46 @@ pub fn bind(self: *const VoxelPipeline, cmd: vk.CommandBuffer, frame: usize, ext
         .max_depth = 1,
     }});
     device.cmdSetScissor(cmd, 0, &.{.{ .offset = .{ .x = 0, .y = 0 }, .extent = extent }});
-    device.cmdBindDescriptorSets(cmd, .graphics, self.layout, 0, &.{self.descriptor_sets[frame]}, &.{});
+    device.cmdBindDescriptorSets(
+        cmd,
+        .graphics,
+        self.layout,
+        0,
+        &.{self.descriptor_sets[frame]},
+        &.{},
+    );
     device.cmdBindVertexBuffers(cmd, 0, &.{arena.vertices.handle}, &.{0});
     device.cmdBindIndexBuffer(cmd, arena.indices.handle, 0, .uint32);
 }
 
 /// `scale` is the size of a mesh unit in blocks: 1 for chunks, larger for distant terrain tiles.
-pub fn drawChunk(self: *const VoxelPipeline, cmd: vk.CommandBuffer, origin: math.Vec3, range: MeshArena.Range, scale: f32) void {
+pub fn drawChunk(
+    self: *const VoxelPipeline,
+    cmd: vk.CommandBuffer,
+    origin: math.Vec3,
+    range: MeshArena.Range,
+    scale: f32,
+) void {
     const push: PushConstants = .{ .origin = .{ origin[0], origin[1], origin[2], scale } };
-    self.device.cmdPushConstants(cmd, self.layout, .{ .vertex_bit = true }, 0, @sizeOf(PushConstants), &push);
+    self.device.cmdPushConstants(
+        cmd,
+        self.layout,
+        .{ .vertex = true },
+        0,
+        @sizeOf(PushConstants),
+        &push,
+    );
     self.device.cmdDrawIndexed(cmd, range.count / 4 * 6, 1, 0, @intCast(range.first), 0);
 }
 
-fn createPipeline(device: vk.DeviceProxy, assets: *const Assets, layout: vk.PipelineLayout, color_format: vk.Format, depth_format: vk.Format, pass: Pass) !vk.Pipeline {
+fn createPipeline(
+    device: vk.DeviceProxy,
+    assets: *const Assets,
+    layout: vk.PipelineLayout,
+    color_format: vk.Format,
+    depth_format: vk.Format,
+    pass: Pass,
+) !vk.Pipeline {
     const translucent = pass == .translucent;
     const vertex_module = try loadShaderModule(device, assets, "voxel.vert");
     defer device.destroyShaderModule(vertex_module, null);
@@ -221,19 +289,27 @@ fn createPipeline(device: vk.DeviceProxy, assets: *const Assets, layout: vk.Pipe
     };
 
     var pipeline: vk.Pipeline = undefined;
-    _ = try device.createGraphicsPipelines(.null_handle, &.{.{
+    _ = try device.createGraphicsPipelines(.null, &.{.{
         .p_next = &rendering_info,
         .stage_count = 2,
         .p_stages = &.{
-            .{ .stage = .{ .vertex_bit = true }, .module = vertex_module, .p_name = "main" },
             .{
-                .stage = .{ .fragment_bit = true },
+                .stage = .{ .vertex = true },
+                .module = vertex_module,
+                .p_name = "main",
+            },
+            .{
+                .stage = .{ .fragment = true },
                 .module = fragment_module,
                 .p_name = "main",
                 // constant_id 0 in voxel.frag
                 .p_specialization_info = &.{
                     .map_entry_count = 1,
-                    .p_map_entries = &.{.{ .constant_id = 0, .offset = 0, .size = @sizeOf(u32) }},
+                    .p_map_entries = &.{.{
+                        .constant_id = 0,
+                        .offset = 0,
+                        .size = @sizeOf(u32),
+                    }},
                     .data_size = @sizeOf(u32),
                     .p_data = &@as(u32, @intFromBool(translucent)),
                 },
@@ -248,8 +324,18 @@ fn createPipeline(device: vk.DeviceProxy, assets: *const Assets, layout: vk.Pipe
             }},
             .vertex_attribute_description_count = 2,
             .p_vertex_attribute_descriptions = &.{
-                .{ .location = 0, .binding = 0, .format = .r32_uint, .offset = @offsetOf(MeshArena.Vertex, "data") },
-                .{ .location = 1, .binding = 0, .format = .r32_uint, .offset = @offsetOf(MeshArena.Vertex, "color") },
+                .{
+                    .location = 0,
+                    .binding = 0,
+                    .format = .r32_uint,
+                    .offset = @offsetOf(MeshArena.Vertex, "data"),
+                },
+                .{
+                    .location = 1,
+                    .binding = 0,
+                    .format = .r32_uint,
+                    .offset = @offsetOf(MeshArena.Vertex, "color"),
+                },
             },
         },
         .p_input_assembly_state = &.{
@@ -265,7 +351,7 @@ fn createPipeline(device: vk.DeviceProxy, assets: *const Assets, layout: vk.Pipe
             .rasterizer_discard_enable = .false,
             .polygon_mode = .fill,
             // water surfaces are seen from below too
-            .cull_mode = .{ .back_bit = !translucent },
+            .cull_mode = .{ .back = !translucent },
             .front_face = .counter_clockwise,
             .depth_bias_enable = .false,
             .depth_bias_constant_factor = 0,
@@ -275,7 +361,7 @@ fn createPipeline(device: vk.DeviceProxy, assets: *const Assets, layout: vk.Pipe
         },
         .p_multisample_state = &.{
             .sample_shading_enable = .false,
-            .rasterization_samples = .{ .@"1_bit" = true },
+            .rasterization_samples = .{ .@"1" = true },
             .min_sample_shading = 1,
             .alpha_to_coverage_enable = .false,
             .alpha_to_one_enable = .false,
@@ -304,7 +390,12 @@ fn createPipeline(device: vk.DeviceProxy, assets: *const Assets, layout: vk.Pipe
                 .src_alpha_blend_factor = .one,
                 .dst_alpha_blend_factor = .zero,
                 .alpha_blend_op = .add,
-                .color_write_mask = .{ .r_bit = true, .g_bit = true, .b_bit = true, .a_bit = true },
+                .color_write_mask = .{
+                    .r = true,
+                    .g = true,
+                    .b = true,
+                    .a = true,
+                },
             }},
             .blend_constants = .{ 0, 0, 0, 0 },
         },
@@ -313,7 +404,7 @@ fn createPipeline(device: vk.DeviceProxy, assets: *const Assets, layout: vk.Pipe
             .p_dynamic_states = &.{ .viewport, .scissor },
         },
         .layout = layout,
-        .render_pass = .null_handle,
+        .render_pass = .null,
         .subpass = 0,
         .base_pipeline_index = -1,
     }}, null, @ptrCast(&pipeline));
@@ -321,13 +412,20 @@ fn createPipeline(device: vk.DeviceProxy, assets: *const Assets, layout: vk.Pipe
 }
 
 /// Shader module from `assets/shaders/<name>.spv`.
-pub fn loadShaderModule(device: vk.DeviceProxy, assets: *const Assets, name: []const u8) !vk.ShaderModule {
+pub fn loadShaderModule(
+    device: vk.DeviceProxy,
+    assets: *const Assets,
+    name: []const u8,
+) !vk.ShaderModule {
     const spv = try assets.readShader(name);
     defer assets.gpa.free(spv);
     return createShaderModule(device, spv);
 }
 
-fn createShaderModule(device: vk.DeviceProxy, spv: []align(@alignOf(u32)) const u8) !vk.ShaderModule {
+fn createShaderModule(
+    device: vk.DeviceProxy,
+    spv: []align(@alignOf(u32)) const u8,
+) !vk.ShaderModule {
     return device.createShaderModule(&.{
         .code_size = spv.len,
         .p_code = @ptrCast(spv.ptr),

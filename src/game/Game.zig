@@ -152,7 +152,12 @@ cursor: Stack = .{},
 rng: std.Random.DefaultPrng,
 
 pub fn init(allocator: Allocator, spawn: Pos) Game {
-    return .{ .allocator = allocator, .registry = .init(allocator), .spawn = spawn, .rng = .init(0x5eed) };
+    return .{
+        .allocator = allocator,
+        .registry = .init(allocator),
+        .spawn = spawn,
+        .rng = .init(0x5eed),
+    };
 }
 
 pub fn deinit(self: *Game) void {
@@ -220,7 +225,14 @@ pub fn step(self: *Game, world: anytype, player: *Player, dt: f64) Events {
 /// hit in survival unless peaceful. `world` as for `Mobs.step`; `daylight` 0 at night to 1 by day.
 pub fn stepMobs(self: *Game, world: anytype, player: *Player, daylight: f32, dt: f64) !void {
     self.attack_timer = @max(self.attack_timer - @as(f32, @floatCast(dt)), 0);
-    const ev = try self.mobs.step(&self.registry, world, player, self.mode == .survival and !self.peaceful, .{ .daylight = daylight }, dt);
+    const ev = try self.mobs.step(
+        &self.registry,
+        world,
+        player,
+        self.mode == .survival and !self.peaceful,
+        .{ .daylight = daylight },
+        dt,
+    );
     if (ev.damage == 0) return;
     self.hurt(self.inventory.absorb(ev.damage));
     player.velocity += ev.knock;
@@ -233,7 +245,13 @@ pub fn mobAt(self: *const Game, origin: Pos, dir: math.Vec3, reach: f32) ?Mobs.H
 }
 
 /// Adds the dropped items and the shades to `batch`, as `Items.draw` and `Mobs.draw`.
-pub fn drawEntities(self: *const Game, batch: *sprites.Batch, camera: Pos, alpha: f64, light: anytype) void {
+pub fn drawEntities(
+    self: *const Game,
+    batch: *sprites.Batch,
+    camera: Pos,
+    alpha: f64,
+    light: anytype,
+) void {
     Items.draw(&self.registry, batch, camera, alpha, light);
     Mobs.draw(&self.registry, batch, camera, alpha, light);
 }
@@ -252,7 +270,13 @@ pub fn attack(self: *Game, shade: Entity, forward: math.Vec3) !void {
     const coal = self.rng.random().uintAtMost(u8, shade_coal);
     if (coal == 0) return;
     const random = self.rng.random();
-    _ = try Items.spawn(&self.registry, .of(.coal, coal), at + Pos{ 0, 1, 0 }, .{ random.float(f64) * 2 - 1, 3, random.float(f64) * 2 - 1 }, drop_pickup_delay);
+    _ = try Items.spawn(
+        &self.registry,
+        .of(.coal, coal),
+        at + Pos{ 0, 1, 0 },
+        .{ random.float(f64) * 2 - 1, 3, random.float(f64) * 2 - 1 },
+        drop_pickup_delay,
+    );
 }
 
 /// Adds `amount` of exhaustion, taking a hunger point for every `exhaustion_per_point`.
@@ -318,7 +342,14 @@ pub fn decodeEntities(self: *Game, data: []const u8) !void {
 /// Breaks the block at `target`: in survival over time while `held` (returning to 0
 /// when the target changes or the button is let go), in creative at once when
 /// `clicked`. Returns whether it broke. `world.setBlock(x, y, z, BlockId) !void`.
-pub fn dig(self: *Game, world: anytype, target: ?raycast.Hit, held: bool, clicked: bool, dt: f32) !bool {
+pub fn dig(
+    self: *Game,
+    world: anytype,
+    target: ?raycast.Hit,
+    held: bool,
+    clicked: bool,
+    dt: f32,
+) !bool {
     const hit = target orelse {
         self.mining = null;
         return false;
@@ -352,7 +383,13 @@ pub fn dig(self: *Game, world: anytype, target: ?raycast.Hit, held: bool, clicke
     self.exhaust(exhaustion_dig);
     const drop = if (canHarvest(hit.id, tool)) ItemId.dropOf(hit.id) else null;
     if (drop) |id| try self.dropAt(b, .of(id, 1));
-    if (hit.id == .leaves and self.rng.random().uintLessThan(u32, apple_odds) == 0) try self.dropAt(b, .of(.apple, 1));
+    if (hit.id == .leaves and self.rng.random().uintLessThan(
+        u32,
+        apple_odds,
+    ) == 0) try self.dropAt(
+        b,
+        .of(.apple, 1),
+    );
     return true;
 }
 
@@ -419,7 +456,11 @@ pub fn crack(self: *const Game) ?struct { block: [3]i32, stage: usize } {
 /// was placed.
 pub fn use(self: *Game, world: anytype, player: *const Player, target: ?raycast.Hit) !bool {
     if (target) |hit| {
-        if (hit.id == .crafting_table or Containers.Kind.of(hit.id) != null) return self.place(world, player, hit);
+        if (hit.id == .crafting_table or Containers.Kind.of(hit.id) != null) return self.place(
+            world,
+            player,
+            hit,
+        );
     }
     if (self.eat()) return false;
     if (self.inventory.wear(self.inventory.selected)) return false;
@@ -676,7 +717,12 @@ const testing = std.testing;
 const test_dt = 1.0 / 60.0;
 
 fn hitAt(block: [3]i32, id: BlockId) raycast.Hit {
-    return .{ .block = block, .normal = .{ 0, 1, 0 }, .id = id, .distance = 2 };
+    return .{
+        .block = block,
+        .normal = .{ 0, 1, 0 },
+        .id = id,
+        .distance = 2,
+    };
 }
 
 test "survival: digging takes the block's time, and its drop is picked up" {
@@ -955,7 +1001,11 @@ test "a furnace takes fuel and smeltables by shift-click, and its output can onl
     try testing.expectEqual(Stack.of(.dirt, 5), game.cursor);
     game.clickSlot(.{ .inventory = Inventory.hotbar }, .left, false);
 
-    for (0..@as(usize, 2 * smelting.smelt_seconds) * 60 + 10) |_| _ = game.step(&world, &player, test_dt);
+    for (0..@as(usize, 2 * smelting.smelt_seconds) * 60 + 10) |_| _ = game.step(
+        &world,
+        &player,
+        test_dt,
+    );
     try testing.expectEqual(Stack.of(.iron_ingot, 2), slots[Furnace.output]);
     try testing.expectEqual(Stack.of(.coal, 2), slots[Furnace.fuel]);
     game.clickSlot(.{ .container = Furnace.output }, .right, false);
@@ -966,7 +1016,14 @@ test "a furnace takes fuel and smeltables by shift-click, and its output can onl
 test "chests, furnaces and dropped items survive saving" {
     var game = Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     defer game.deinit();
-    (try game.containers.getOrCreate(testing.allocator, .{ 4, 5, 6 }, .chest)).chest[3] = .of(.coal, 9);
+    (try game.containers.getOrCreate(
+        testing.allocator,
+        .{ 4, 5, 6 },
+        .chest,
+    )).chest[3] = .of(
+        .coal,
+        9,
+    );
     _ = try Items.spawn(&game.registry, .of(.dirt, 2), .{ 1, 2, 3 }, .{ 0, 0, 0 }, 0);
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
@@ -977,7 +1034,10 @@ test "chests, furnaces and dropped items survive saving" {
     try loaded.decodeEntities(data.items);
     try testing.expectEqual(Stack.of(.coal, 9), loaded.containers.get(.{ 4, 5, 6 }).?.chest[3]);
     try testing.expectEqual(1, Items.count(&loaded.registry));
-    try testing.expectEqual(Stack.of(.dirt, 2), loaded.registry.storage(Items.Item).values.items[0].stack);
+    try testing.expectEqual(
+        Stack.of(.dirt, 2),
+        loaded.registry.storage(Items.Item).values.items[0].stack,
+    );
 
     // a file from before dropped items were saved has only the containers
     var old: std.ArrayList(u8) = .empty;
@@ -1059,7 +1119,10 @@ test "leaves sometimes drop an apple" {
     }
     const apples = Items.count(&game.registry);
     try testing.expect(apples > 200 / apple_odds / 3 and apples < 200 / apple_odds * 3);
-    for (game.registry.storage(Items.Item).values.items) |it| try testing.expectEqual(ItemId.apple, it.stack.item);
+    for (game.registry.storage(Items.Item).values.items) |it| try testing.expectEqual(
+        ItemId.apple,
+        it.stack.item,
+    );
 }
 
 test "shades hurt and push the player; swords kill them faster and they drop coal" {
@@ -1098,7 +1161,10 @@ test "shades hurt and push the player; swords kill them faster and they drop coa
         drops += it.stack.count;
     }
     try testing.expect(drops > 5 and drops < 40);
-    try testing.expectEqual(ItemId.crystal_sword.tool().?.durability() - 60, game.inventory.slots[0].durability);
+    try testing.expectEqual(
+        ItemId.crystal_sword.tool().?.durability() - 60,
+        game.inventory.slots[0].durability,
+    );
 }
 
 test "peaceful clears the shades, and none spawn or hit" {
@@ -1154,7 +1220,10 @@ test "armor goes on by shift-click, right click or the cursor, and softens hits 
     _ = try game.mobs.spawn(&game.registry, .{ 1.5, 0, 0.5 });
     try game.stepMobs(&world, &player, 0, test_dt);
     try testing.expectEqual(max_health - 1, game.health);
-    try testing.expectEqual(ItemId.iron_chestplate.maxDurability().? - 1, game.inventory.armor[1].durability);
+    try testing.expectEqual(
+        ItemId.iron_chestplate.maxDurability().? - 1,
+        game.inventory.armor[1].durability,
+    );
 
     // shift-click takes it off again
     game.openScreen(.inventory);

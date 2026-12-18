@@ -22,7 +22,14 @@ pub const Options = struct {
     vertex_input: *const vk.PipelineVertexInputStateCreateInfo = &.{},
 };
 
-pub fn create(device: vk.DeviceProxy, assets: *const Assets, layout: vk.PipelineLayout, color_format: vk.Format, depth_format: vk.Format, options: Options) !vk.Pipeline {
+pub fn create(
+    device: vk.DeviceProxy,
+    assets: *const Assets,
+    layout: vk.PipelineLayout,
+    color_format: vk.Format,
+    depth_format: vk.Format,
+    options: Options,
+) !vk.Pipeline {
     const vertex_module = try VoxelPipeline.loadShaderModule(device, assets, options.vert);
     defer device.destroyShaderModule(vertex_module, null);
     const fragment_module = try VoxelPipeline.loadShaderModule(device, assets, options.frag);
@@ -37,12 +44,20 @@ pub fn create(device: vk.DeviceProxy, assets: *const Assets, layout: vk.Pipeline
     };
 
     var pipeline: vk.Pipeline = undefined;
-    _ = try device.createGraphicsPipelines(.null_handle, &.{.{
+    _ = try device.createGraphicsPipelines(.null, &.{.{
         .p_next = &rendering_info,
         .stage_count = 2,
         .p_stages = &.{
-            .{ .stage = .{ .vertex_bit = true }, .module = vertex_module, .p_name = "main" },
-            .{ .stage = .{ .fragment_bit = true }, .module = fragment_module, .p_name = "main" },
+            .{
+                .stage = .{ .vertex = true },
+                .module = vertex_module,
+                .p_name = "main",
+            },
+            .{
+                .stage = .{ .fragment = true },
+                .module = fragment_module,
+                .p_name = "main",
+            },
         },
         .p_vertex_input_state = options.vertex_input,
         .p_input_assembly_state = &.{
@@ -67,7 +82,7 @@ pub fn create(device: vk.DeviceProxy, assets: *const Assets, layout: vk.Pipeline
         },
         .p_multisample_state = &.{
             .sample_shading_enable = .false,
-            .rasterization_samples = .{ .@"1_bit" = true },
+            .rasterization_samples = .{ .@"1" = true },
             .min_sample_shading = 1,
             .alpha_to_coverage_enable = .false,
             .alpha_to_one_enable = .false,
@@ -95,7 +110,12 @@ pub fn create(device: vk.DeviceProxy, assets: *const Assets, layout: vk.Pipeline
                 .src_alpha_blend_factor = .one,
                 .dst_alpha_blend_factor = .zero,
                 .alpha_blend_op = .add,
-                .color_write_mask = .{ .r_bit = true, .g_bit = true, .b_bit = true, .a_bit = true },
+                .color_write_mask = .{
+                    .r = true,
+                    .g = true,
+                    .b = true,
+                    .a = true,
+                },
             }},
             .blend_constants = .{ 0, 0, 0, 0 },
         },
@@ -104,7 +124,7 @@ pub fn create(device: vk.DeviceProxy, assets: *const Assets, layout: vk.Pipeline
             .p_dynamic_states = &.{ .viewport, .scissor },
         },
         .layout = layout,
-        .render_pass = .null_handle,
+        .render_pass = .null,
         .subpass = 0,
         .base_pipeline_index = -1,
     }}, null, @ptrCast(&pipeline));

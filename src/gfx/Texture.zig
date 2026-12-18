@@ -51,7 +51,13 @@ pub fn initAtlas(up: Uploader, encoded: []const u8, tile: u32, count: u32) !Text
     var size: usize = 0;
     for (0..levels) |level| size += mipSize(tile, level) * count;
 
-    var staging = try Buffer.init(up.device, up.memory, size, .{ .transfer_src_bit = true }, .host_visible);
+    var staging = try Buffer.init(
+        up.device,
+        up.memory,
+        size,
+        .{ .transfer_src = true },
+        .host_visible,
+    );
     defer staging.deinit();
     const dst = staging.slice(u8);
 
@@ -81,7 +87,12 @@ pub fn initAtlas(up: Uploader, encoded: []const u8, tile: u32, count: u32) !Text
             .buffer_offset = offset,
             .buffer_row_length = 0,
             .buffer_image_height = 0,
-            .image_subresource = .{ .aspect_mask = .{ .color_bit = true }, .mip_level = @intCast(level), .base_array_layer = 0, .layer_count = count },
+            .image_subresource = .{
+                .aspect_mask = .{ .color = true },
+                .mip_level = @intCast(level),
+                .base_array_layer = 0,
+                .layer_count = count,
+            },
             .image_offset = .{ .x = 0, .y = 0, .z = 0 },
             .image_extent = .{ .width = dim, .height = dim, .depth = 1 },
         };
@@ -156,7 +167,13 @@ fn init(up: Uploader, layers: []const []const u8, cube: bool) !Texture {
     }
     const layer_size = @as(usize, width) * height * 4;
 
-    var staging = Buffer.init(device, up.memory, layer_size * layers.len, .{ .transfer_src_bit = true }, .host_visible) catch |err| {
+    var staging = Buffer.init(
+        device,
+        up.memory,
+        layer_size * layers.len,
+        .{ .transfer_src = true },
+        .host_visible,
+    ) catch |err| {
         first.deinit();
         return err;
     };
@@ -174,9 +191,18 @@ fn init(up: Uploader, layers: []const []const u8, cube: bool) !Texture {
         .buffer_offset = 0,
         .buffer_row_length = 0,
         .buffer_image_height = 0,
-        .image_subresource = .{ .aspect_mask = .{ .color_bit = true }, .mip_level = 0, .base_array_layer = 0, .layer_count = @intCast(layers.len) },
+        .image_subresource = .{
+            .aspect_mask = .{ .color = true },
+            .mip_level = 0,
+            .base_array_layer = 0,
+            .layer_count = @intCast(layers.len),
+        },
         .image_offset = .{ .x = 0, .y = 0, .z = 0 },
-        .image_extent = .{ .width = width, .height = height, .depth = 1 },
+        .image_extent = .{
+            .width = width,
+            .height = height,
+            .depth = 1,
+        },
     };
     return create(up, staging.handle, &.{region}, .{
         .width = width,
@@ -201,25 +227,38 @@ const CreateOptions = struct {
 
 /// Creates the image, fills it from `staging` with `regions` (which must cover every
 /// level and layer), and creates its view and sampler.
-fn create(up: Uploader, staging: vk.Buffer, regions: []const vk.BufferImageCopy, options: CreateOptions) !Texture {
+fn create(
+    up: Uploader,
+    staging: vk.Buffer,
+    regions: []const vk.BufferImageCopy,
+    options: CreateOptions,
+) !Texture {
     const device = up.device;
     const image = try device.createImage(&.{
-        .flags = .{ .cube_compatible_bit = options.cube },
+        .flags = .{ .cube_compatible = options.cube },
         .image_type = .@"2d",
         .format = format,
-        .extent = .{ .width = options.width, .height = options.height, .depth = 1 },
+        .extent = .{
+            .width = options.width,
+            .height = options.height,
+            .depth = 1,
+        },
         .mip_levels = options.levels,
         .array_layers = options.layers,
-        .samples = .{ .@"1_bit" = true },
+        .samples = .{ .@"1" = true },
         .tiling = .optimal,
-        .usage = .{ .transfer_dst_bit = true, .sampled_bit = true },
+        .usage = .{ .transfer_dst = true, .sampled = true },
         .sharing_mode = .exclusive,
         .initial_layout = .undefined,
     }, null);
     errdefer device.destroyImage(image, null);
 
     const requirements = device.getImageMemoryRequirements(image);
-    const type_index = up.memory.findMemoryType(requirements.memory_type_bits, .{ .device_local_bit = true }, .{}) orelse
+    const type_index = up.memory.findMemoryType(
+        requirements.memory_type_bits,
+        .{ .device_local = true },
+        .{},
+    ) orelse
         return error.NoCompatibleMemoryType;
     const memory = try device.allocateMemory(&.{
         .allocation_size = requirements.size,
@@ -229,7 +268,7 @@ fn create(up: Uploader, staging: vk.Buffer, regions: []const vk.BufferImageCopy,
     try device.bindImageMemory(image, memory, 0);
 
     const range: vk.ImageSubresourceRange = .{
-        .aspect_mask = .{ .color_bit = true },
+        .aspect_mask = .{ .color = true },
         .base_mip_level = 0,
         .level_count = options.levels,
         .base_array_layer = 0,
@@ -241,7 +280,12 @@ fn create(up: Uploader, staging: vk.Buffer, regions: []const vk.BufferImageCopy,
         .image = image,
         .view_type = if (options.cube) .cube else .@"2d_array",
         .format = format,
-        .components = .{ .r = .identity, .g = .identity, .b = .identity, .a = .identity },
+        .components = .{
+            .r = .identity,
+            .g = .identity,
+            .b = .identity,
+            .a = .identity,
+        },
         .subresource_range = range,
     }, null);
     errdefer device.destroyImageView(view, null);
@@ -264,7 +308,10 @@ fn create(up: Uploader, staging: vk.Buffer, regions: []const vk.BufferImageCopy,
         .unnormalized_coordinates = .false,
     }, null);
 
-    log.info("uploaded {d}x{d}x{d} texture ({d} mip levels)", .{ options.width, options.height, options.layers, options.levels });
+    log.info(
+        "uploaded {d}x{d}x{d} texture ({d} mip levels)",
+        .{ options.width, options.height, options.layers, options.levels },
+    );
     return .{
         .device = device,
         .image = image,
@@ -278,7 +325,13 @@ fn create(up: Uploader, staging: vk.Buffer, regions: []const vk.BufferImageCopy,
 
 /// Copies `regions` of `src` into `image` and leaves `range` ready for sampling.
 /// Blocks until the GPU is done.
-fn copyToImage(up: Uploader, src: vk.Buffer, image: vk.Image, regions: []const vk.BufferImageCopy, range: vk.ImageSubresourceRange) !void {
+fn copyToImage(
+    up: Uploader,
+    src: vk.Buffer,
+    image: vk.Image,
+    regions: []const vk.BufferImageCopy,
+    range: vk.ImageSubresourceRange,
+) !void {
     const device = up.device;
     var cmd: vk.CommandBuffer = undefined;
     try device.allocateCommandBuffers(&.{
@@ -288,14 +341,14 @@ fn copyToImage(up: Uploader, src: vk.Buffer, image: vk.Image, regions: []const v
     }, @ptrCast(&cmd));
     defer device.freeCommandBuffers(up.command_pool, &.{cmd});
 
-    try device.beginCommandBuffer(cmd, &.{ .flags = .{ .one_time_submit_bit = true } });
+    try device.beginCommandBuffer(cmd, &.{ .flags = .{ .one_time_submit = true } });
     device.cmdPipelineBarrier2(cmd, &.{
         .image_memory_barrier_count = 1,
         .p_image_memory_barriers = &.{.{
             .src_stage_mask = .{},
             .src_access_mask = .{},
-            .dst_stage_mask = .{ .copy_bit = true },
-            .dst_access_mask = .{ .transfer_write_bit = true },
+            .dst_stage_mask = .{ .copy = true },
+            .dst_access_mask = .{ .transfer_write = true },
             .old_layout = .undefined,
             .new_layout = .transfer_dst_optimal,
             .src_queue_family_index = vk.QUEUE_FAMILY_IGNORED,
@@ -308,10 +361,10 @@ fn copyToImage(up: Uploader, src: vk.Buffer, image: vk.Image, regions: []const v
     device.cmdPipelineBarrier2(cmd, &.{
         .image_memory_barrier_count = 1,
         .p_image_memory_barriers = &.{.{
-            .src_stage_mask = .{ .copy_bit = true },
-            .src_access_mask = .{ .transfer_write_bit = true },
-            .dst_stage_mask = .{ .fragment_shader_bit = true },
-            .dst_access_mask = .{ .shader_sampled_read_bit = true },
+            .src_stage_mask = .{ .copy = true },
+            .src_access_mask = .{ .transfer_write = true },
+            .dst_stage_mask = .{ .fragment_shader = true },
+            .dst_access_mask = .{ .shader_sampled_read = true },
             .old_layout = .transfer_dst_optimal,
             .new_layout = .shader_read_only_optimal,
             .src_queue_family_index = vk.QUEUE_FAMILY_IGNORED,
@@ -325,7 +378,7 @@ fn copyToImage(up: Uploader, src: vk.Buffer, image: vk.Image, regions: []const v
     try device.queueSubmit2(up.queue, &.{.{
         .command_buffer_info_count = 1,
         .p_command_buffer_infos = &.{.{ .command_buffer = cmd, .device_mask = 0 }},
-    }}, .null_handle);
+    }}, .null);
     try device.queueWaitIdle(up.queue);
 }
 
@@ -339,11 +392,22 @@ const Decoded = struct {
         var w: c_int = 0;
         var h: c_int = 0;
         var channels: c_int = 0;
-        const data = dvui.c.stbi_load_from_memory(encoded.ptr, @intCast(encoded.len), &w, &h, &channels, 4) orelse
+        const data = dvui.c.stbi_load_from_memory(
+            encoded.ptr,
+            @intCast(encoded.len),
+            &w,
+            &h,
+            &channels,
+            4,
+        ) orelse
             return error.ImageDecodeFailed;
         const width: u32 = @intCast(w);
         const height: u32 = @intCast(h);
-        return .{ .pixels = data[0 .. @as(usize, width) * height * 4], .width = width, .height = height };
+        return .{
+            .pixels = data[0 .. @as(usize, width) * height * 4],
+            .width = width,
+            .height = height,
+        };
     }
 
     fn deinit(self: *Decoded) void {

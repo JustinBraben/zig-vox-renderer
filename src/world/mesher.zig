@@ -68,12 +68,36 @@ pub const Face = struct {
 };
 
 pub const faces = [6]Face{
-    .{ .normal = .{ 1, 0, 0 }, .u = .{ 0, 1, 0 }, .v = .{ 0, 0, 1 } },
-    .{ .normal = .{ -1, 0, 0 }, .u = .{ 0, 0, 1 }, .v = .{ 0, 1, 0 } },
-    .{ .normal = .{ 0, 1, 0 }, .u = .{ 0, 0, 1 }, .v = .{ 1, 0, 0 } },
-    .{ .normal = .{ 0, -1, 0 }, .u = .{ 1, 0, 0 }, .v = .{ 0, 0, 1 } },
-    .{ .normal = .{ 0, 0, 1 }, .u = .{ 1, 0, 0 }, .v = .{ 0, 1, 0 } },
-    .{ .normal = .{ 0, 0, -1 }, .u = .{ 0, 1, 0 }, .v = .{ 1, 0, 0 } },
+    .{
+        .normal = .{ 1, 0, 0 },
+        .u = .{ 0, 1, 0 },
+        .v = .{ 0, 0, 1 },
+    },
+    .{
+        .normal = .{ -1, 0, 0 },
+        .u = .{ 0, 0, 1 },
+        .v = .{ 0, 1, 0 },
+    },
+    .{
+        .normal = .{ 0, 1, 0 },
+        .u = .{ 0, 0, 1 },
+        .v = .{ 1, 0, 0 },
+    },
+    .{
+        .normal = .{ 0, -1, 0 },
+        .u = .{ 1, 0, 0 },
+        .v = .{ 0, 0, 1 },
+    },
+    .{
+        .normal = .{ 0, 0, 1 },
+        .u = .{ 1, 0, 0 },
+        .v = .{ 0, 1, 0 },
+    },
+    .{
+        .normal = .{ 0, 0, -1 },
+        .u = .{ 0, 1, 0 },
+        .v = .{ 1, 0, 0 },
+    },
 };
 
 /// Texture layer of a vertex drawn with its flat color (`BlockId.color` has alpha 0xff).
@@ -84,10 +108,10 @@ const materials = blk: {
     @setEvalBranchQuota(10_000);
     var table: [256][6]u32 = undefined;
     for (&table, 0..) |*block_faces, id| {
-        const block: BlockId = @enumFromInt(id);
+        const block: BlockId = @fromBackingInt(@intCast(id));
         const rgb = block.color() & 0xffffff;
         for (block_faces, 0..) |*m, face| {
-            const layer: u32 = if (block.faceTiles()) |tiles| @intFromEnum(tiles[face]) else untextured;
+            const layer: u32 = if (block.faceTiles()) |tiles| @backingInt(tiles[face]) else untextured;
             m.* = rgb | layer << 24;
         }
     }
@@ -104,7 +128,7 @@ fn opaqueTable(fast_leaves: bool) OpaqueTable {
     @setEvalBranchQuota(10_000);
     var table: OpaqueTable = undefined;
     for (&table, 0..) |*o, id| {
-        const block: BlockId = @enumFromInt(id);
+        const block: BlockId = @fromBackingInt(@intCast(id));
         o.* = block.isOpaque() or (fast_leaves and block == .leaves);
     }
     return table;
@@ -112,7 +136,7 @@ fn opaqueTable(fast_leaves: bool) OpaqueTable {
 
 /// The vertex `color` word for `face` of `block`.
 pub fn material(block: BlockId, face: usize) u32 {
-    return materials[@intFromEnum(block)][face];
+    return materials[@backingInt(block)][face];
 }
 
 pub const corner_uv = [4][2]i32{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
@@ -137,9 +161,24 @@ const face_tables = blk: {
         for (corner_uv, 0..) |uv, ci| {
             const du = scale(face.u, uv[0] * 2 - 1);
             const dv = scale(face.v, uv[1] * 2 - 1);
-            t.ao[ci] = .{ paddedOffset(add(front, du)), paddedOffset(add(front, dv)), paddedOffset(add(add(front, du), dv)) };
+            t.ao[ci] = .{ paddedOffset(add(
+                front,
+                du,
+            )), paddedOffset(add(
+                front,
+                dv,
+            )), paddedOffset(add(
+                add(front, du),
+                dv,
+            )) };
             // face plane sits at the far side of the block for positive normals
-            const pos = add(add(.{ @max(face.normal[0], 0), @max(face.normal[1], 0), @max(face.normal[2], 0) }, scale(face.u, uv[0])), scale(face.v, uv[1]));
+            const pos = add(
+                add(
+                    .{ @max(face.normal[0], 0), @max(face.normal[1], 0), @max(face.normal[2], 0) },
+                    scale(face.u, uv[0]),
+                ),
+                scale(face.v, uv[1]),
+            );
             t.vertex[ci] = Vertex.init(pos[0], pos[1], pos[2], face_index, 0, 0).data;
         }
     }
@@ -170,7 +209,13 @@ pub const Output = struct {
 };
 
 /// Appends the meshes of the padded volume's inner chunk to `out`.
-pub fn meshChunk(allocator: Allocator, padded: *const Padded, light: *const PaddedLight, options: Options, out: *Output) !void {
+pub fn meshChunk(
+    allocator: Allocator,
+    padded: *const Padded,
+    light: *const PaddedLight,
+    options: Options,
+    out: *Output,
+) !void {
     const opaque_table = if (options.fast_leaves) &opaque_blocks_fast_leaves else &opaque_blocks;
     for (1..Chunk.size + 1) |y| {
         for (1..Chunk.size + 1) |z| {
@@ -181,25 +226,41 @@ pub fn meshChunk(allocator: Allocator, padded: *const Padded, light: *const Padd
                     .opaque_cube, .cutout => &out.solid,
                     .translucent => &out.translucent,
                 };
-                const block_materials = &materials[@intFromEnum(block)];
+                const block_materials = &materials[@backingInt(block)];
                 const translucent = block.layer() == .translucent;
                 const flags: u32 = if (options.fast_leaves and block == .leaves) solid_bit else 0;
                 const origin = paddedIndex(x - 1, y - 1, z - 1);
-                const packed_pos = Vertex.init(@intCast(x - 1), @intCast(y - 1), @intCast(z - 1), 0, 0, 0).data;
+                const packed_pos = Vertex.init(
+                    @intCast(x - 1),
+                    @intCast(y - 1),
+                    @intCast(z - 1),
+                    0,
+                    0,
+                    0,
+                ).data;
                 try list.ensureUnusedCapacity(allocator, 6 * 4);
 
                 inline for (face_tables, 0..) |t, face_index| {
                     // `BlockId.faceVisible`, unrolled
                     const front = padded[origin + t.front];
-                    if (!opaque_table[@intFromEnum(front)] and (front != block or !translucent)) {
+                    if (!opaque_table[@backingInt(front)] and (front != block or !translucent)) {
                         var ao: [4]u32 = undefined;
                         var corner_light: [4]u32 = undefined;
                         inline for (&ao, &corner_light, t.ao) |*corner_ao, *lit, n| {
-                            const side1 = opaque_table[@intFromEnum(padded[origin + n[0]])];
-                            const side2 = opaque_table[@intFromEnum(padded[origin + n[1]])];
-                            const corner = opaque_table[@intFromEnum(padded[origin + n[2]])];
+                            const side1 = opaque_table[@backingInt(padded[origin + n[0]])];
+                            const side2 = opaque_table[@backingInt(padded[origin + n[1]])];
+                            const corner = opaque_table[@backingInt(padded[origin + n[2]])];
                             corner_ao.* = vertexAo(side1, side2, corner);
-                            lit.* = vertexLight(light, origin + t.front, origin + n[0], origin + n[1], origin + n[2], side1, side2, corner);
+                            lit.* = vertexLight(
+                                light,
+                                origin + t.front,
+                                origin + n[0],
+                                origin + n[1],
+                                origin + n[2],
+                                side1,
+                                side2,
+                                corner,
+                            );
                         }
 
                         // flip the quad diagonal to avoid anisotropic AO interpolation
@@ -207,7 +268,10 @@ pub fn meshChunk(allocator: Allocator, padded: *const Padded, light: *const Padd
                         const quad = list.addManyAsArrayAssumeCapacity(4);
                         for (quad, 0..) |*vertex, i| {
                             const ci = (i + rotate) % 4;
-                            vertex.* = .{ .data = (packed_pos + t.vertex[ci]) | (ao[ci] << 21) | corner_light[ci] | flags, .color = block_materials[face_index] };
+                            vertex.* = .{
+                                .data = (packed_pos + t.vertex[ci]) | (ao[ci] << 21) | corner_light[ci] | flags,
+                                .color = block_materials[face_index],
+                            };
                         }
                     }
                 }
@@ -219,7 +283,16 @@ pub fn meshChunk(allocator: Allocator, padded: *const Padded, light: *const Padd
 /// Light of a face corner, as vertex `data` bits: the average of the block in front of
 /// the face and those of the corner's three other blocks that light can be in (the
 /// corner block only when it isn't walled off by both sides).
-inline fn vertexLight(light: *const PaddedLight, front: usize, s1: usize, s2: usize, c: usize, side1: bool, side2: bool, corner: bool) u32 {
+inline fn vertexLight(
+    light: *const PaddedLight,
+    front: usize,
+    s1: usize,
+    s2: usize,
+    c: usize,
+    side1: bool,
+    side2: bool,
+    corner: bool,
+) u32 {
     // sky and block light summed side by side: sky in bits 4..9, block in bits 0..5
     var sum: u32 = spreadNibbles(light[front]);
     var count: u32 = 1;
@@ -369,12 +442,22 @@ fn meshChunkReference(allocator: Allocator, padded: *const Padded, out: *Output)
                 const p = [3]i32{ @intCast(x), @intCast(y), @intCast(z) };
                 for (faces, 0..) |face, face_index| {
                     const front = add(p, face.normal);
-                    if (!block.faceVisible(padded[paddedIndex(@intCast(front[0]), @intCast(front[1]), @intCast(front[2]))])) continue;
+                    if (!block.faceVisible(padded[
+                        paddedIndex(
+                            @intCast(front[0]),
+                            @intCast(front[1]),
+                            @intCast(front[2]),
+                        )
+                    ])) continue;
                     var ao: [4]u32 = undefined;
                     for (corner_uv, &ao) |uv, *corner_ao| {
                         const du = scale(face.u, uv[0] * 2 - 1);
                         const dv = scale(face.v, uv[1] * 2 - 1);
-                        corner_ao.* = vertexAo(Ref.solid(padded, add(front, du)), Ref.solid(padded, add(front, dv)), Ref.solid(padded, add(add(front, du), dv)));
+                        corner_ao.* = vertexAo(
+                            Ref.solid(padded, add(front, du)),
+                            Ref.solid(padded, add(front, dv)),
+                            Ref.solid(padded, add(add(front, du), dv)),
+                        );
                     }
                     const rotate: usize = if (ao[0] + ao[2] > ao[1] + ao[3]) 1 else 0;
                     const base = [3]i32{
@@ -386,7 +469,17 @@ fn meshChunkReference(allocator: Allocator, padded: *const Padded, out: *Output)
                         const ci = (i + rotate) % 4;
                         const uv = corner_uv[ci];
                         const pos = add(add(base, scale(face.u, uv[0])), scale(face.v, uv[1]));
-                        try list.append(allocator, .init(@intCast(pos[0]), @intCast(pos[1]), @intCast(pos[2]), @intCast(face_index), ao[ci], material(block, face_index)));
+                        try list.append(
+                            allocator,
+                            .init(
+                                @intCast(pos[0]),
+                                @intCast(pos[1]),
+                                @intCast(pos[2]),
+                                @intCast(face_index),
+                                ao[ci],
+                                material(block, face_index),
+                            ),
+                        );
                     }
                 }
             }
@@ -430,7 +523,7 @@ test "faces get their block's texture layers" {
             3 => .dirt,
             else => .grass_side,
         };
-        try testing.expectEqual(@as(u32, @intFromEnum(expected)), v.color >> 24);
+        try testing.expectEqual(@as(u32, @backingInt(expected)), v.color >> 24);
         try testing.expectEqual(BlockId.grass.color() & 0xffffff, v.color & 0xffffff);
     }
 }
@@ -514,7 +607,7 @@ test "fast leaves hide the faces between leaves and draw their gaps" {
     // leaves: 10 outer faces but the one on the stone; stone: 5 (its top is covered by leaves)
     try testing.expectEqual(@as(usize, (9 + 5) * 4), out.solid.items.len);
     for (out.solid.items) |v| {
-        const is_leaves = v.color >> 24 == @intFromEnum(Tile.leaves);
+        const is_leaves = v.color >> 24 == @backingInt(Tile.leaves);
         try testing.expectEqual(is_leaves, v.data & solid_bit != 0);
     }
 }

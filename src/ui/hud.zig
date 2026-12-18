@@ -36,7 +36,14 @@ pub fn unit(height: f32) f32 {
 }
 
 pub fn build(batch: *Batch, width: f32, height: f32, state: State) void {
-    if (state.hurt > 0) batch.rect(0, 0, width, height, no_texture, rgba(200, 0, 0, @intFromFloat(90 * @min(state.hurt, 1))));
+    if (state.hurt > 0) batch.rect(
+        0,
+        0,
+        width,
+        height,
+        no_texture,
+        rgba(200, 0, 0, @intFromFloat(90 * @min(state.hurt, 1))),
+    );
 
     const u = unit(height);
     const x0 = @floor((width - hotbar_w * u) / 2);
@@ -59,9 +66,24 @@ pub fn build(batch: *Batch, width: f32, height: f32, state: State) void {
 
 /// A slot's background at (x, y) (its top-left, `slot` units square) and the stack in
 /// it, counts shown when `counts`; lighter when `hovered`.
-pub fn slotBox(batch: *Batch, x: f32, y: f32, u: f32, counts: bool, stack: Stack, hovered: bool) void {
+pub fn slotBox(
+    batch: *Batch,
+    x: f32,
+    y: f32,
+    u: f32,
+    counts: bool,
+    stack: Stack,
+    hovered: bool,
+) void {
     const shade: u8 = if (hovered) 170 else 110;
-    batch.rect(x + u, y + u, (slot - 2) * u, (slot - 2) * u, no_texture, rgba(shade, shade, shade, 90));
+    batch.rect(
+        x + u,
+        y + u,
+        (slot - 2) * u,
+        (slot - 2) * u,
+        no_texture,
+        rgba(shade, shade, shade, 90),
+    );
     stackIcon(batch, stack, x + slot / 2 * u, y + slot / 2 * u, u, counts);
 }
 
@@ -73,7 +95,14 @@ pub fn stackIcon(batch: *Batch, stack: Stack, cx: f32, cy: f32, u: f32, counts: 
     const corner = (slot / 2 - 1) * u;
     if (counts and stack.count > 1) number(batch, stack.count, cx + corner, cy + corner, u);
     if (stack.item.maxDurability()) |full| {
-        if (stack.durability < full) wearBar(batch, cx - 7 * u, cy + 6 * u, 14 * u, u, @as(f32, @floatFromInt(stack.durability)) / @as(f32, @floatFromInt(full)));
+        if (stack.durability < full) wearBar(
+            batch,
+            cx - 7 * u,
+            cy + 6 * u,
+            14 * u,
+            u,
+            @as(f32, @floatFromInt(stack.durability)) / @as(f32, @floatFromInt(full)),
+        );
     }
 }
 
@@ -83,7 +112,7 @@ pub fn itemIcon(batch: *Batch, id: game.ItemId, cx: f32, cy: f32, w: f32) void {
     if (id.block()) |b| {
         icon(batch, b, cx, cy, w);
     } else if (id.icon()) |tile| {
-        batch.rect(cx - w, cy - w, 2 * w, 2 * w, @intFromEnum(tile), sprites.white);
+        batch.rect(cx - w, cy - w, 2 * w, 2 * w, @backingInt(tile), sprites.white);
     }
 }
 
@@ -173,8 +202,30 @@ fn hearts(batch: *Batch, x0: f32, y0: f32, u: f32, health: u8, max_health: u8) v
             for (row, 0..) |ch, rx| {
                 if (ch != 'X') continue;
                 const shine = rx == 1 and ry == 1;
-                const color = if (rx < filled) (if (shine) rgba(255, 170, 170, 255) else rgba(215, 30, 30, 255)) else rgba(45, 12, 12, 200);
-                batch.rect(hx + @as(f32, @floatFromInt(rx)) * u, y0 + @as(f32, @floatFromInt(ry)) * u, u, u, no_texture, color);
+                const color = if (rx < filled) (if (shine) rgba(
+                    255,
+                    170,
+                    170,
+                    255,
+                ) else rgba(
+                    215,
+                    30,
+                    30,
+                    255,
+                )) else rgba(
+                    45,
+                    12,
+                    12,
+                    200,
+                );
+                batch.rect(
+                    hx + @as(f32, @floatFromInt(rx)) * u,
+                    y0 + @as(f32, @floatFromInt(ry)) * u,
+                    u,
+                    u,
+                    no_texture,
+                    color,
+                );
             }
         }
     }
@@ -199,8 +250,30 @@ fn shields(batch: *Batch, x0: f32, y0: f32, u: f32, points: u8) void {
         for (shield, 0..) |row, ry| {
             for (row, 0..) |ch, rx| {
                 if (ch != 'X') continue;
-                const color = if (rx < filled) (if (rx == 1 and ry == 1) rgba(250, 250, 255, 255) else rgba(190, 196, 206, 255)) else rgba(40, 40, 48, 200);
-                batch.rect(sx + @as(f32, @floatFromInt(rx)) * u, y0 + @as(f32, @floatFromInt(ry)) * u, u, u, no_texture, color);
+                const color = if (rx < filled) (if (rx == 1 and ry == 1) rgba(
+                    250,
+                    250,
+                    255,
+                    255,
+                ) else rgba(
+                    190,
+                    196,
+                    206,
+                    255,
+                )) else rgba(
+                    40,
+                    40,
+                    48,
+                    200,
+                );
+                batch.rect(
+                    sx + @as(f32, @floatFromInt(rx)) * u,
+                    y0 + @as(f32, @floatFromInt(ry)) * u,
+                    u,
+                    u,
+                    no_texture,
+                    color,
+                );
             }
         }
     }
@@ -231,7 +304,14 @@ fn food(batch: *Batch, right: f32, y0: f32, u: f32, hunger: u8, max_hunger: u8) 
                     (if (rx == 1 and ry == 2) rgba(255, 190, 150, 255) else rgba(200, 50, 30, 255))
                 else
                     rgba(45, 20, 12, 200);
-                batch.rect(ax + @as(f32, @floatFromInt(rx)) * u, y0 + @as(f32, @floatFromInt(ry)) * u, u, u, no_texture, color);
+                batch.rect(
+                    ax + @as(f32, @floatFromInt(rx)) * u,
+                    y0 + @as(f32, @floatFromInt(ry)) * u,
+                    u,
+                    u,
+                    no_texture,
+                    color,
+                );
             }
         }
     }
@@ -245,6 +325,20 @@ test "everything fits in a frame's batch" {
     inv.slots[0] = .of(.iron_pickaxe, 1);
     inv.slots[0].durability = 3;
     inv.slots[1] = .of(.coal, 12);
-    build(&batch, 1600, 900, .{ .inventory = &inv, .survival = true, .health = 13, .max_health = 20, .hunger = 7, .max_hunger = 20, .armor = 15, .hurt = 0.5 });
+    build(
+        &batch,
+        1600,
+        900,
+        .{
+            .inventory = &inv,
+            .survival = true,
+            .health = 13,
+            .max_health = 20,
+            .hunger = 7,
+            .max_hunger = 20,
+            .armor = 15,
+            .hurt = 0.5,
+        },
+    );
     try std.testing.expect(batch.len > 0 and batch.len < storage.len);
 }

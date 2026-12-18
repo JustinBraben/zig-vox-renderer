@@ -95,7 +95,15 @@ pub fn main(init: std.process.Init) !void {
             bench = .{};
             settings.vsync = false;
             settings.render_distance = 12;
-            if (std.mem.startsWith(u8, arg, "--bench=")) settings.render_distance = try std.fmt.parseInt(i32, arg["--bench=".len..], 10);
+            if (std.mem.startsWith(
+                u8,
+                arg,
+                "--bench=",
+            )) settings.render_distance = try std.fmt.parseInt(
+                i32,
+                arg["--bench=".len..],
+                10,
+            );
         }
     }
 
@@ -116,7 +124,7 @@ pub fn main(init: std.process.Init) !void {
     defer depth.deinit();
 
     const command_pool = try device.createCommandPool(&.{
-        .flags = .{ .reset_command_buffer_bit = true },
+        .flags = .{ .reset_command_buffer = true },
         .queue_family_index = ctx.graphics_queue_index,
     }, null);
     defer device.destroyCommandPool(command_pool, null);
@@ -133,16 +141,45 @@ pub fn main(init: std.process.Init) !void {
     var block_textures = try loadBlockTextures(&assets, uploader);
     defer block_textures.deinit();
 
-    var voxel = try VoxelPipeline.init(device, memory, &assets, &sky_texture, &block_textures, swapchain.surface_format.format, DepthBuffer.format, frames_in_flight);
+    var voxel = try VoxelPipeline.init(
+        device,
+        memory,
+        &assets,
+        &sky_texture,
+        &block_textures,
+        swapchain.surface_format.format,
+        DepthBuffer.format,
+        frames_in_flight,
+    );
     defer voxel.deinit();
 
-    var sky_pipeline = try SkyPipeline.init(device, &assets, &voxel, swapchain.surface_format.format, DepthBuffer.format);
+    var sky_pipeline = try SkyPipeline.init(
+        device,
+        &assets,
+        &voxel,
+        swapchain.surface_format.format,
+        DepthBuffer.format,
+    );
     defer sky_pipeline.deinit();
 
-    var outline = try OutlinePipeline.init(device, &assets, &voxel, swapchain.surface_format.format, DepthBuffer.format);
+    var outline = try OutlinePipeline.init(
+        device,
+        &assets,
+        &voxel,
+        swapchain.surface_format.format,
+        DepthBuffer.format,
+    );
     defer outline.deinit();
 
-    var overlay = try OverlayPipeline.init(device, memory, &assets, &voxel, swapchain.surface_format.format, DepthBuffer.format, frames_in_flight);
+    var overlay = try OverlayPipeline.init(
+        device,
+        memory,
+        &assets,
+        &voxel,
+        swapchain.surface_format.format,
+        DepthBuffer.format,
+        frames_in_flight,
+    );
     defer overlay.deinit();
 
     var gpu_timer = try GpuTimer.init(&ctx, frames_in_flight);
@@ -159,7 +196,7 @@ pub fn main(init: std.process.Init) !void {
             .command_buffer_count = 1,
         }, @ptrCast(&frame.cmd));
         frame.image_available = try device.createSemaphore(&.{}, null);
-        frame.in_flight = try device.createFence(&.{ .flags = .{ .signaled_bit = true } }, null);
+        frame.in_flight = try device.createFence(&.{ .flags = .{ .signaled = true } }, null);
     }
     defer for (frames) |frame| {
         device.destroySemaphore(frame.image_available, null);
@@ -201,7 +238,10 @@ pub fn main(init: std.process.Init) !void {
     var world = try World.init(gpa, init.io, settings.seed);
     defer world.deinit();
     world.startWorkers(World.defaultWorkerCount());
-    if (saves_dir) |dir| world.openSave(dir) catch |err| log.err("opening the saved world failed: {t}; edits won't be saved", .{err});
+    if (saves_dir) |dir| world.openSave(dir) catch |err| log.err(
+        "opening the saved world failed: {t}; edits won't be saved",
+        .{err},
+    );
     var lod = Lod.init(gpa, init.io);
     defer lod.deinit();
 
@@ -272,7 +312,12 @@ pub fn main(init: std.process.Init) !void {
                         mouse = .{ event.button.x * density, event.button.y * density };
                         if (button) |b| {
                             const ext = windowExtent(window);
-                            const layout = inventory_screen.Layout.init(@floatFromInt(ext.width), @floatFromInt(ext.height), screen, game.mode == .creative);
+                            const layout = inventory_screen.Layout.init(
+                                @floatFromInt(ext.width),
+                                @floatFromInt(ext.height),
+                                screen,
+                                game.mode == .creative,
+                            );
                             const shift = c.SDL_GetModState() & c.SDL_KMOD_SHIFT != 0;
                             inventory_screen.click(&game, layout, mouse[0], mouse[1], b, shift);
                         }
@@ -365,7 +410,12 @@ pub fn main(init: std.process.Init) !void {
         const gpu_times = gpu_timer.collect(frame_index);
         try arena.retire(frame_counter);
 
-        const acquired = device.acquireNextImageKHR(swapchain.handle, std.math.maxInt(u64), frame.image_available, .null_handle) catch |err| switch (err) {
+        const acquired = device.acquireNextImageKHR(
+            swapchain.handle,
+            std.math.maxInt(u64),
+            frame.image_available,
+            .null,
+        ) catch |err| switch (err) {
             error.OutOfDateKHR => {
                 needs_recreate = true;
                 continue;
@@ -444,7 +494,11 @@ pub fn main(init: std.process.Init) !void {
             var w: c_int = 0;
             var h: c_int = 0;
             _ = c.SDL_GetWindowSize(window, &w, &h);
-            _ = c.SDL_WarpMouseInWindow(window, @floatFromInt(@divTrunc(w, 2)), @floatFromInt(@divTrunc(h, 2)));
+            _ = c.SDL_WarpMouseInWindow(
+                window,
+                @floatFromInt(@divTrunc(w, 2)),
+                @floatFromInt(@divTrunc(h, 2)),
+            );
             const density = c.SDL_GetWindowPixelDensity(window);
             mouse = .{ @as(f32, @floatFromInt(@divTrunc(w, 2))) * density, @as(f32, @floatFromInt(@divTrunc(h, 2))) * density };
         }
@@ -495,7 +549,13 @@ pub fn main(init: std.process.Init) !void {
             const center: @Vector(3, f64) = .{ @as(f64, @floatFromInt(crack.block[0])) + 0.5, @as(f64, @floatFromInt(crack.block[1])) + 0.5, @as(f64, @floatFromInt(crack.block[2])) + 0.5 };
             const rel: math.Vec3 = @floatCast(center - camera.position);
             // a little larger than the block, so it doesn't z-fight with its faces
-            batch.cube(rel, 0.502, 0, @splat(@intFromEnum(Tile.crack(crack.stage))), @splat(sprites.white));
+            batch.cube(
+                rel,
+                0.502,
+                0,
+                @splat(@backingInt(Tile.crack(crack.stage))),
+                @splat(sprites.white),
+            );
         }
         const crack_range = batch.since(crack_first);
         const hud_first = batch.len;
@@ -512,7 +572,12 @@ pub fn main(init: std.process.Init) !void {
         if (bench == null) if (game.screen) |screen| {
             const width: f32 = @floatFromInt(swapchain.extent.width);
             const height: f32 = @floatFromInt(swapchain.extent.height);
-            const layout = inventory_screen.Layout.init(width, height, screen, game.mode == .creative);
+            const layout = inventory_screen.Layout.init(
+                width,
+                height,
+                screen,
+                game.mode == .creative,
+            );
             inventory_screen.build(&batch, width, height, layout, &game, mouse[0], mouse[1]);
         };
         const hud_range = batch.since(hud_first);
@@ -521,12 +586,18 @@ pub fn main(init: std.process.Init) !void {
         // record
         const cmd = frame.cmd;
         try device.resetCommandBuffer(cmd, .{});
-        try device.beginCommandBuffer(cmd, &.{ .flags = .{ .one_time_submit_bit = true } });
+        try device.beginCommandBuffer(cmd, &.{ .flags = .{ .one_time_submit = true } });
         gpu_timer.begin(cmd, frame_index);
         arena.recordUploads(cmd);
         gpu_timer.mark(cmd, frame_index, .uploads);
 
-        transitionImage(device, cmd, swapchain.images[image_index], .undefined, .color_attachment_optimal);
+        transitionImage(
+            device,
+            cmd,
+            swapchain.images[image_index],
+            .undefined,
+            .color_attachment_optimal,
+        );
         depth.transition(cmd);
 
         // the clear color is written as is (sRGB): scale it roughly like the linear sky
@@ -561,11 +632,25 @@ pub fn main(init: std.process.Init) !void {
         voxel.bind(cmd, frame_index, swapchain.extent, &arena, .solid);
         const frustum: ?math.Frustum = if (settings.frustum_culling) .fromViewProj(view_proj) else null;
         // near to far, so the chunks fill the depth buffer before the distant terrain
-        world.draw(cmd, &voxel, camera.position, frustum, world_config, if (settings.lod_enabled) &lod.columns else null);
+        world.draw(
+            cmd,
+            &voxel,
+            camera.position,
+            frustum,
+            world_config,
+            if (settings.lod_enabled) &lod.columns else null,
+        );
         if (settings.lod_enabled) lod.draw(cmd, &voxel, camera.position, frustum);
         gpu_timer.mark(cmd, frame_index, .world);
         overlay.draw(cmd, &voxel, frame_index, swapchain.extent, .world, items_range);
-        if (settings.skybox) sky_pipeline.draw(cmd, &voxel, frame_index, &camera, settings.fov_deg, aspect);
+        if (settings.skybox) sky_pipeline.draw(
+            cmd,
+            &voxel,
+            frame_index,
+            &camera,
+            settings.fov_deg,
+            aspect,
+        );
         // blended last, over the sky too
         voxel.bind(cmd, frame_index, swapchain.extent, &arena, .translucent);
         world.drawTranslucent(cmd, &voxel);
@@ -610,7 +695,13 @@ pub fn main(init: std.process.Init) !void {
         phases.lap(.ui, backend.nanoTime());
 
         device.cmdEndRendering(cmd);
-        transitionImage(device, cmd, swapchain.images[image_index], .color_attachment_optimal, .present_src_khr);
+        transitionImage(
+            device,
+            cmd,
+            swapchain.images[image_index],
+            .color_attachment_optimal,
+            .present_src_khr,
+        );
         try device.endCommandBuffer(cmd);
 
         // submit (dvui's texture upload prepass, if any, goes first)
@@ -629,7 +720,7 @@ pub fn main(init: std.process.Init) !void {
             .p_wait_semaphore_infos = &.{.{
                 .semaphore = frame.image_available,
                 .value = 0,
-                .stage_mask = .{ .color_attachment_output_bit = true },
+                .stage_mask = .{ .color_attachment_output = true },
                 .device_index = 0,
             }},
             .command_buffer_info_count = cmd_count,
@@ -638,7 +729,7 @@ pub fn main(init: std.process.Init) !void {
             .p_signal_semaphore_infos = &.{.{
                 .semaphore = render_finished,
                 .value = 0,
-                .stage_mask = .{ .all_commands_bit = true },
+                .stage_mask = .{ .all_commands = true },
                 .device_index = 0,
             }},
         }}, frame.in_flight);
@@ -668,7 +759,10 @@ pub fn main(init: std.process.Init) !void {
             .none => {},
             .play => |picked_world| {
                 // a new world starts in the mode picked; a saved one in the mode it was saved in
-                if (picked_world.creative) |creative| game.setMode(if (creative) .creative else .survival, &player);
+                if (picked_world.creative) |creative| game.setMode(
+                    if (creative) .creative else .survival,
+                    &player,
+                );
                 if (picked_world.seed != world.terrain.seed) {
                     settings.seed = picked_world.seed;
                     try world.regenerate(&arena, settings.seed, frame_counter);
@@ -706,9 +800,19 @@ pub fn main(init: std.process.Init) !void {
         if (actions.volume_changed) {
             sounds.setGain(settings.master_volume);
         }
-        if (bench) |*b| if (b.frame(&world.stats, &lod.stats, arena.used, dt_ms, now_ns)) break :main_loop;
+        if (bench) |*b| if (b.frame(
+            &world.stats,
+            &lod.stats,
+            arena.used,
+            dt_ms,
+            now_ns,
+        )) break :main_loop;
         phases.lap(.present, backend.nanoTime());
-        perf_history.push(.{ .frame_ms = dt_ms, .cpu = phases.take(), .gpu = gpu_times });
+        perf_history.push(.{
+            .frame_ms = dt_ms,
+            .cpu = phases.take(),
+            .gpu = gpu_times,
+        });
 
         frame_counter += 1;
     }
@@ -751,7 +855,13 @@ fn openSavesDir(io: std.Io, gpa: std.mem.Allocator) ?std.Io.Dir {
 
 /// Writes the edited chunks, the player, and the chests, furnaces and dropped items; failures are
 /// logged, not fatal.
-fn saveGame(world: *World, player: *const Player, camera: *const Camera, settings: *const Settings, game: *const Game) void {
+fn saveGame(
+    world: *World,
+    player: *const Player,
+    camera: *const Camera,
+    settings: *const Settings,
+    game: *const Game,
+) void {
     world.saveAll() catch |err| log.err("saving the world failed: {t}", .{err});
     // what's in an open screen's crafting grid and on the cursor counts as carried
     var inventory = game.inventory;
@@ -773,7 +883,10 @@ fn saveGame(world: *World, player: *const Player, camera: *const Camera, setting
         log.err("saving chests, furnaces and dropped items failed: {t}", .{err});
         return;
     };
-    world.saveEntities(entities.items) catch |err| log.err("saving chests, furnaces and dropped items failed: {t}", .{err});
+    world.saveEntities(entities.items) catch |err| log.err(
+        "saving chests, furnaces and dropped items failed: {t}",
+        .{err},
+    );
 }
 
 /// The world's saved chests, furnaces and dropped items, or none.
@@ -782,13 +895,22 @@ fn restoreEntities(world: *World, game: *Game) void {
     const data = world.savedEntities(game.allocator) orelse return;
     defer game.allocator.free(data);
     game.decodeEntities(data) catch |err| {
-        log.err("entities.dat is damaged ({t}); some chests, furnaces or dropped items are lost", .{err});
+        log.err(
+            "entities.dat is damaged ({t}); some chests, furnaces or dropped items are lost",
+            .{err},
+        );
     };
 }
 
 /// Puts the player where the world's save left it, or at the spawn point with an empty
 /// hotbar in a new world (keeping the game mode).
-fn restorePlayer(world: *World, player: *Player, camera: *Camera, settings: *Settings, game: *Game) void {
+fn restorePlayer(
+    world: *World,
+    player: *Player,
+    camera: *Camera,
+    settings: *Settings,
+    game: *Game,
+) void {
     game.mining = null;
     // shades and dropped items; the save brings the items back
     game.registry.clear();
@@ -837,7 +959,11 @@ const ItemLight = struct {
         const y: i32 = @intFromFloat(@floor(p[1] + 0.1));
         const z: i32 = @intFromFloat(@floor(p[2]));
         const light = self.world.getLight(x, y, z) orelse 0xf0;
-        const sky = @as(f32, @floatFromInt(light >> 4)) / 15 * std.math.lerp(night_ambient, 1, self.daylight);
+        const sky = @as(f32, @floatFromInt(light >> 4)) / 15 * std.math.lerp(
+            night_ambient,
+            1,
+            self.daylight,
+        );
         const block = @as(f32, @floatFromInt(light & 0xf)) / 15;
         const level = @max(sky, block);
         return 0.05 + 0.95 * level / (4 - 3 * level);
@@ -899,7 +1025,14 @@ const Bench = struct {
     draw_ms: f64 = 0,
 
     /// Returns true once the benchmark is done.
-    fn frame(self: *Bench, stats: *const World.Stats, lod: *const Lod.Stats, arena_used: u32, dt_ms: f32, now_ns: i128) bool {
+    fn frame(
+        self: *Bench,
+        stats: *const World.Stats,
+        lod: *const Lod.Stats,
+        arena_used: u32,
+        dt_ms: f32,
+        now_ns: i128,
+    ) bool {
         const start = self.load_start_ns orelse {
             self.load_start_ns = now_ns;
             return false;
@@ -927,9 +1060,18 @@ const Bench = struct {
         const mesh_us = debug_ui.perChunkUs(stats.mesh_total_ns, stats.mesh_total);
         const gen_ms = @as(f64, @floatFromInt(stats.gen_total_ns)) / std.time.ns_per_ms;
         const mesh_ms = @as(f64, @floatFromInt(stats.mesh_total_ns)) / std.time.ns_per_ms;
-        std.debug.print("bench: gen {d} chunks, {d:.1} us/chunk ({d:.0} ms total)\n", .{ stats.gen_total, gen_us, gen_ms });
-        std.debug.print("bench: mesh {d} chunks ({d} buried), {d:.1} us/chunk ({d:.0} ms total)\n", .{ stats.mesh_total, stats.mesh_skipped, mesh_us, mesh_ms });
-        std.debug.print("bench: steady frame {d:.3} ms, update {d:.3} ms, draw record {d:.3} ms\n", .{ self.frame_ms / n, self.update_ms / n, self.draw_ms / n });
+        std.debug.print(
+            "bench: gen {d} chunks, {d:.1} us/chunk ({d:.0} ms total)\n",
+            .{ stats.gen_total, gen_us, gen_ms },
+        );
+        std.debug.print(
+            "bench: mesh {d} chunks ({d} buried), {d:.1} us/chunk ({d:.0} ms total)\n",
+            .{ stats.mesh_total, stats.mesh_skipped, mesh_us, mesh_ms },
+        );
+        std.debug.print(
+            "bench: steady frame {d:.3} ms, update {d:.3} ms, draw record {d:.3} ms\n",
+            .{ self.frame_ms / n, self.update_ms / n, self.draw_ms / n },
+        );
         return true;
     }
 };
@@ -986,11 +1128,19 @@ fn skyBrightness(settings: *const Settings) f32 {
     return std.math.lerp(night_sky, 1, settings.daylight());
 }
 
-fn sceneUniforms(settings: *const Settings, view_proj: math.Mat4, underwater: bool) VoxelPipeline.Scene {
+fn sceneUniforms(
+    settings: *const Settings,
+    view_proj: math.Mat4,
+    underwater: bool,
+) VoxelPipeline.Scene {
     const sun_dir = math.fromDirection(settings.sunAzimuth(), settings.sunElevation());
     const fog = settings.fogRange() orelse .{ 0, 0 };
     const sky = skyBrightness(settings);
-    const ambient = settings.ambient_intensity * std.math.lerp(night_ambient, 1, settings.daylight());
+    const ambient = settings.ambient_intensity * std.math.lerp(
+        night_ambient,
+        1,
+        settings.daylight(),
+    );
     if (underwater) {
         var scene = sceneUniforms(settings, view_proj, false);
         scene.fog_color = .{ underwater_fog_color[0] * sky, underwater_fog_color[1] * sky, underwater_fog_color[2] * sky, 1 };
@@ -1033,15 +1183,24 @@ fn windowExtent(window: *c.SDL_Window) vk.Extent2D {
     return .{ .width = @intCast(@max(w, 0)), .height = @intCast(@max(h, 0)) };
 }
 
-fn transitionImage(device: vk.DeviceProxy, cmd: vk.CommandBuffer, image: vk.Image, old_layout: vk.ImageLayout, new_layout: vk.ImageLayout) void {
+fn transitionImage(
+    device: vk.DeviceProxy,
+    cmd: vk.CommandBuffer,
+    image: vk.Image,
+    old_layout: vk.ImageLayout,
+    new_layout: vk.ImageLayout,
+) void {
     const to_attachment = new_layout == .color_attachment_optimal;
     device.cmdPipelineBarrier2(cmd, &.{
         .image_memory_barrier_count = 1,
         .p_image_memory_barriers = &.{.{
-            .src_stage_mask = .{ .color_attachment_output_bit = true },
-            .src_access_mask = if (to_attachment) .{} else .{ .color_attachment_write_bit = true },
-            .dst_stage_mask = if (to_attachment) .{ .color_attachment_output_bit = true } else .{},
-            .dst_access_mask = if (to_attachment) .{ .color_attachment_write_bit = true, .color_attachment_read_bit = true } else .{},
+            .src_stage_mask = .{ .color_attachment_output = true },
+            .src_access_mask = if (to_attachment) .{} else .{ .color_attachment_write = true },
+            .dst_stage_mask = if (to_attachment) .{ .color_attachment_output = true } else .{},
+            .dst_access_mask = if (to_attachment) .{
+                .color_attachment_write = true,
+                .color_attachment_read = true,
+            } else .{},
             .old_layout = old_layout,
             .new_layout = new_layout,
             .src_queue_family_index = vk.QUEUE_FAMILY_IGNORED,

@@ -108,7 +108,15 @@ pub fn clear(registry: *Registry) void {
 /// spawn, chase and hit, otherwise they only wander. `world.isSolid`, `world.isWater`
 /// as for the player, and `world.getLight(x, y, z) ?u8` (sky light in the high 4 bits,
 /// block light in the low; null where nothing is loaded).
-pub fn step(self: *Mobs, registry: *Registry, world: anytype, player: *const Player, hostile: bool, env: Env, dt: f64) !Events {
+pub fn step(
+    self: *Mobs,
+    registry: *Registry,
+    world: anytype,
+    player: *const Player,
+    hostile: bool,
+    env: Env,
+    dt: f64,
+) !Events {
     const seconds: f32 = @floatCast(dt);
     if (hostile) {
         self.spawn_timer += seconds;
@@ -116,7 +124,14 @@ pub fn step(self: *Mobs, registry: *Registry, world: anytype, player: *const Pla
             self.spawn_timer = 0;
             for (0..spawn_tries) |_| {
                 if (count(registry) >= max_count) break;
-                if (self.findSpawn(world, player.position, env)) |p| _ = try self.spawn(registry, p);
+                if (self.findSpawn(
+                    world,
+                    player.position,
+                    env,
+                )) |p| _ = try self.spawn(
+                    registry,
+                    p,
+                );
             }
         }
     }
@@ -137,7 +152,17 @@ pub fn step(self: *Mobs, registry: *Registry, world: anytype, player: *const Pla
     return events;
 }
 
-fn think(self: *Mobs, body: *Body, mob: *Shade, world: anytype, player: *const Player, hostile: bool, env: Env, seconds: f32, events: *Events) void {
+fn think(
+    self: *Mobs,
+    body: *Body,
+    mob: *Shade,
+    world: anytype,
+    player: *const Player,
+    hostile: bool,
+    env: Env,
+    seconds: f32,
+    events: *Events,
+) void {
     const random = self.rng.random();
     mob.hurt_timer = @max(mob.hurt_timer - seconds, 0);
     mob.attack_timer = @max(mob.attack_timer - seconds, 0);
@@ -215,7 +240,19 @@ fn findSpawn(self: *Mobs, world: anytype, center: Pos, env: Env) ?Pos {
     var y: i32 = @as(i32, @intFromFloat(@floor(center[1]))) + random.intRangeAtMost(i32, -24, 12);
     const lowest = y - 16;
     while (y > lowest) : (y -= 1) {
-        if (!world.isSolid(x, y - 1, z) or world.isSolid(x, y, z) or world.isSolid(x, y + 1, z)) continue;
+        if (!world.isSolid(
+            x,
+            y - 1,
+            z,
+        ) or world.isSolid(
+            x,
+            y,
+            z,
+        ) or world.isSolid(
+            x,
+            y + 1,
+            z,
+        )) continue;
         if (world.isWater(x, y, z)) return null;
         const light = world.getLight(x, y, z) orelse return null;
         if (!dark(light, env)) return null;
@@ -263,7 +300,10 @@ pub fn raycast(registry: *const Registry, origin: Pos, dir: math.Vec3, reach: f3
         }
         if (missed or near > far) continue;
         const distance: f32 = @floatCast(near);
-        if (best == null or distance < best.?.distance) best = .{ .entity = e, .distance = distance };
+        if (best == null or distance < best.?.distance) best = .{
+            .entity = e,
+            .distance = distance,
+        };
     }
     return best;
 }
@@ -298,7 +338,13 @@ const Part = struct { half: [3]f32, at: [3]f32 };
 
 /// Adds the shades to `batch` relative to `camera`, `alpha` (0..1) of the way from
 /// their previous step. `light.at(position) f32` gives each one's brightness.
-pub fn draw(registry: *const Registry, batch: *sprites.Batch, camera: Pos, alpha: f64, light: anytype) void {
+pub fn draw(
+    registry: *const Registry,
+    batch: *sprites.Batch,
+    camera: Pos,
+    alpha: f64,
+    light: anytype,
+) void {
     var it = registry.viewConst(.{ Body, Shade });
     while (it.next()) |e| {
         const body = it.get(Body, e);
@@ -324,19 +370,35 @@ pub fn draw(registry: *const Registry, batch: *sprites.Batch, camera: Pos, alpha
             const part, const color = entry;
             const tint = if (red > 0) sprites.rgba(200, 40, 40, 255) else color;
             const center = place(origin, right, forward, part.at);
-            const faces: [6]u32 = sprites.Faces.shaded(.{ .layers = @splat(sprites.no_texture), .colors = @splat(tint) }, sprites.face_shade, brightness).colors;
+            const faces: [6]u32 = sprites.Faces.shaded(
+                .{ .layers = @splat(sprites.no_texture), .colors = @splat(tint) },
+                sprites.face_shade,
+                brightness,
+            ).colors;
             batch.box(center, part.half, rad, @splat(sprites.no_texture), faces);
         }
         // glowing eyes, unlit so they show in the dark
         for ([2]f32{ -0.08, 0.08 }) |side| {
             const center = place(origin, right, forward, .{ side, 1.72, 0.205 });
-            batch.box(center, .{ 0.045, 0.03, 0.01 }, rad, @splat(sprites.no_texture), @splat(eye_color));
+            batch.box(
+                center,
+                .{ 0.045, 0.03, 0.01 },
+                rad,
+                @splat(sprites.no_texture),
+                @splat(eye_color),
+            );
         }
     }
 }
 
 fn place(origin: math.Vec3, right: math.Vec3, forward: math.Vec3, at: [3]f32) [3]f32 {
-    const v = origin + math.scale(right, at[0]) + math.Vec3{ 0, at[1], 0 } + math.scale(forward, at[2]);
+    const v = origin + math.scale(
+        right,
+        at[0],
+    ) + math.Vec3{ 0, at[1], 0 } + math.scale(
+        forward,
+        at[2],
+    );
     return .{ v[0], v[1], v[2] };
 }
 
@@ -372,7 +434,14 @@ test "they spawn in the dark, away from the player, and no more than the cap" {
     const player = Player.init(.{ 0.5, 0, 0.5 });
 
     // daylight under the open sky: none
-    for (0..600) |_| _ = try mobs.step(&reg, TestWorld{ .light = 0xf0 }, &player, true, .{ .daylight = 1 }, test_dt);
+    for (0..600) |_| _ = try mobs.step(
+        &reg,
+        TestWorld{ .light = 0xf0 },
+        &player,
+        true,
+        .{ .daylight = 1 },
+        test_dt,
+    );
     try testing.expectEqual(0, count(&reg));
     // not in creative either
     for (0..600) |_| _ = try mobs.step(&reg, TestWorld{}, &player, false, night, test_dt);
@@ -410,7 +479,10 @@ test "a far away player isn't chased, and a very far one makes it vanish" {
     var mobs: Mobs = .{};
     var player = Player.init(.{ 0.5, 0, 0.5 });
     const shade = try mobs.spawn(&reg, .{ 40.5, 0, 0.5 });
-    for (0..60 * 3) |_| try testing.expectEqual(0, (try mobs.step(&reg, TestWorld{ .light = 0x0f }, &player, true, night, test_dt)).damage);
+    for (0..60 * 3) |_| try testing.expectEqual(
+        0,
+        (try mobs.step(&reg, TestWorld{ .light = 0x0f }, &player, true, night, test_dt)).damage,
+    );
     try testing.expect(reg.get(Body, shade).position[0] > 30);
     player.position = .{ 200, 0, 0 };
     _ = try mobs.step(&reg, TestWorld{ .light = 0x0f }, &player, true, night, test_dt);
@@ -424,7 +496,14 @@ test "daylight under the open sky burns them away" {
     var mobs: Mobs = .{};
     const player = Player.init(.{ 0.5, 0, 0.5 });
     _ = try mobs.spawn(&reg, .{ 30.5, 0, 0.5 });
-    for (0..60 * 10) |_| _ = try mobs.step(&reg, TestWorld{ .light = 0xf0 }, &player, true, .{ .daylight = 1 }, test_dt);
+    for (0..60 * 10) |_| _ = try mobs.step(
+        &reg,
+        TestWorld{ .light = 0xf0 },
+        &player,
+        true,
+        .{ .daylight = 1 },
+        test_dt,
+    );
     try testing.expectEqual(0, count(&reg));
 }
 

@@ -33,8 +33,8 @@ const Test = struct {
                 .ignored = std.mem.indexOf(u8, test_fn.name, "ignored") != null,
             }
         else
-            .{ 
-                .function = test_fn.func, 
+            .{
+                .function = test_fn.func,
                 .name = test_fn.name,
                 .ignored = std.mem.indexOf(u8, test_fn.name, "ignored") != null,
             };
@@ -94,7 +94,7 @@ const Test = struct {
                 try writer.writeAll(green("ok"));
                 if (self.leaked) try writer.writeAll(red(" [LEAKED]"));
             },
-            .failure => |_| {
+            .failure => {
                 try writer.writeAll(red("FAILED"));
             },
             .skipped => {
@@ -107,17 +107,17 @@ const Test = struct {
 
     fn printFailureDetail(self: Test, failure: Failure, writer: anytype) !void {
         try writer.print("\nfailures:\n\n", .{});
-        
+
         // Format similar to Rust's failure output
         const full_name = if (self.module) |module|
             try std.fmt.allocPrint(std.heap.page_allocator, "{s}::{s}", .{ module, self.name })
         else
             self.name;
         defer if (self.module != null) std.heap.page_allocator.free(full_name);
-        
+
         try writer.print("---- {s} ----\n", .{full_name});
         try writer.print("Error: {s}\n", .{@errorName(failure.err)});
-        
+
         if (failure.trace) |trace| {
             try writer.print("\n{s}\n", .{trace});
         }
@@ -135,7 +135,7 @@ pub fn main() !void {
     // Parse command line arguments
     const args = try std.process.argsAlloc(allocator);
     defer std.process.argsFree(allocator, args);
-    
+
     var run_ignored = false;
     if (args.len > 1) {
         for (args[1..]) |arg| {
@@ -149,7 +149,7 @@ pub fn main() !void {
     // Get built-in tests
     const test_fns = builtin.test_functions;
     try tests.ensureTotalCapacity(test_fns.len);
-    
+
     for (test_fns) |test_fn| {
         try tests.append(Test.init(test_fn));
     }
@@ -182,7 +182,7 @@ fn printSummary(tests: []const Test, start: i128) !void {
         }
         if (t.leaked) leaked += 1;
     }
-    
+
     const writer = std.io.getStdErr().writer();
     var total_duration_buf: [256]u8 = undefined;
     const total_duration = try duration(
@@ -202,7 +202,7 @@ fn printSummary(tests: []const Test, start: i128) !void {
             },
         }
     }
-    
+
     if (has_failures) {
         try writer.print("\nfailures:\n", .{});
         for (tests) |t| {
@@ -212,7 +212,7 @@ fn printSummary(tests: []const Test, start: i128) !void {
                 else
                     t.name;
                 defer if (t.module != null) std.heap.page_allocator.free(full_name);
-                
+
                 try writer.print("    {s}\n", .{full_name});
             }
         }
@@ -220,15 +220,17 @@ fn printSummary(tests: []const Test, start: i128) !void {
 
     // Print Rust-like summary line
     try writer.print("\ntest result: ", .{});
-    
+
     if (failure == 0 and leaked == 0) {
         try writer.print("{s}. ", .{green("ok")});
     } else {
         try writer.print("{s}. ", .{red("FAILED")});
     }
-    
-    try writer.print("{d} passed; {d} failed; {d} ignored; 0 measured; 0 filtered out; finished in {s}\n\n", 
-        .{success, failure, skipped, total_duration});
+
+    try writer.print(
+        "{d} passed; {d} failed; {d} ignored; 0 measured; 0 filtered out; finished in {s}\n\n",
+        .{ success, failure, skipped, total_duration },
+    );
 
     if (leaked > 0) {
         try writer.print("\n{d} tests leaked memory\n", .{leaked});
@@ -257,8 +259,8 @@ fn indent(message: []const u8, comptime indent_sequence: []const u8, writer: any
 
         // Preserve last color used in previous line (including reset) in case indent changes color.
         if (std.mem.lastIndexOf(u8, line, escape)) |index| {
-            inline for (std.meta.fields(@TypeOf(codes))) |field| {
-                const code = @field(codes, field.name);
+            inline for (std.meta.fieldNames(@TypeOf(codes))) |name| {
+                const code = @field(codes, name);
                 if (std.mem.startsWith(u8, line[index..], escape ++ code)) {
                     color = escape ++ code;
                 }
@@ -269,7 +271,12 @@ fn indent(message: []const u8, comptime indent_sequence: []const u8, writer: any
 
 /// Colorize a log message. Note that we force `.escape_codes` when we are a TTY even on Windows.
 /// Credit `jetzig`
-pub fn colorize(color: std.io.tty.Color, buf: []u8, input: []const u8, is_colorized: bool) ![]const u8 {
+pub fn colorize(
+    color: std.io.tty.Color,
+    buf: []u8,
+    input: []const u8,
+    is_colorized: bool,
+) ![]const u8 {
     if (!is_colorized) return input;
 
     const config: std.io.tty.Config = .escape_codes;

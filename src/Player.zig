@@ -135,7 +135,13 @@ pub fn setFlying(self: *Player, flying: bool) void {
 fn fly(self: *Player, input: Input, yaw: f32, pitch: f32, dt: f64) void {
     const forward = math.fromDirection(yaw, pitch);
     const right = math.normalize(math.cross(forward, .{ 0, 1, 0 }));
-    const dir = math.scale(forward, input.forward) + math.scale(right, input.right) + Vec3{ 0, input.up, 0 };
+    const dir = math.scale(
+        forward,
+        input.forward,
+    ) + math.scale(
+        right,
+        input.right,
+    ) + Vec3{ 0, input.up, 0 };
     if (math.length(dir) == 0) {
         self.velocity = .{ 0, 0, 0 };
         return;

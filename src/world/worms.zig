@@ -58,7 +58,11 @@ const entrance_tries = 0.6;
 /// systems in, and an `entranceHeight(x, z) ?i32` method: the surface height where a
 /// tunnel may break through it, or null.
 pub fn collect(terrain: anytype, x0: i32, z0: i32, x1: i32, z1: i32, out: []Sphere) usize {
-    var sink: Sink = .{ .lo = .{ x0, std.math.minInt(i32) / 2, z0 }, .hi = .{ x1, std.math.maxInt(i32) / 2, z1 }, .out = out };
+    var sink: Sink = .{
+        .lo = .{ x0, std.math.minInt(i32) / 2, z0 },
+        .hi = .{ x1, std.math.maxInt(i32) / 2, z1 },
+        .out = out,
+    };
     var cz = @divFloor(z0 - reach, Chunk.size);
     while (cz <= @divFloor(z1 + reach, Chunk.size)) : (cz += 1) {
         var cx = @divFloor(x0 - reach, Chunk.size);
@@ -85,7 +89,11 @@ pub const Cache = struct {
     systems: std.AutoHashMapUnmanaged([2]i32, []Sphere) = .empty,
 
     pub fn init(allocator: Allocator, io: Io, seed: u64) Cache {
-        return .{ .allocator = allocator, .io = io, .seed = seed };
+        return .{
+            .allocator = allocator,
+            .io = io,
+            .seed = seed,
+        };
     }
 
     pub fn deinit(self: *Cache) void {
@@ -136,7 +144,13 @@ pub const Cache = struct {
 
         // walk them without holding the lock
         var list: std.ArrayList(Sphere) = .empty;
-        var all: Sink = .{ .lo = undefined, .hi = undefined, .out = &.{}, .list = &list, .allocator = self.allocator };
+        var all: Sink = .{
+            .lo = undefined,
+            .hi = undefined,
+            .out = &.{},
+            .list = &list,
+            .allocator = self.allocator,
+        };
         system(terrain, column[0], column[1], &all);
         if (all.failed) {
             list.deinit(self.allocator);
@@ -207,7 +221,13 @@ fn system(terrain: anytype, cx: i32, cz: i32, sink: *Sink) void {
         if (rng.float(f32) < 0.3) {
             // a room for the tunnels to leave from
             const r = 3.5 + rng.float(f32) * 3.5;
-            sink.add(.{ .x = x, .y = y, .z = z, .r = r, .ry = r * 0.6 });
+            sink.add(.{
+                .x = x,
+                .y = y,
+                .z = z,
+                .r = r,
+                .ry = r * 0.6,
+            });
         }
         const tunnels = 2 + rng.uintLessThan(u32, 3);
         for (0..tunnels) |_| {
@@ -216,7 +236,17 @@ fn system(terrain: anytype, cx: i32, cz: i32, sink: *Sink) void {
             const width = 0.8 + rng.float(f32) * 2.2;
             // some tunnels keep their slope longer, and climb or drop steeply
             const keep: f32 = if (rng.uintLessThan(u32, 3) == 0) 0.94 else 0.7;
-            tunnel(rng, sink, .{ x, y, z }, yaw, pitch, keep, width, 70 + rng.uintLessThan(u32, 43), max_steps);
+            tunnel(
+                rng,
+                sink,
+                .{ x, y, z },
+                yaw,
+                pitch,
+                keep,
+                width,
+                70 + rng.uintLessThan(u32, 43),
+                max_steps,
+            );
         }
     }
 
@@ -237,7 +267,17 @@ fn system(terrain: anytype, cx: i32, cz: i32, sink: *Sink) void {
 /// Walks one tunnel of `steps` steps from `start`, branching once if `budget` (steps
 /// left for it and its branches) allows. `keep` is how much of its slope it keeps from
 /// one step to the next.
-fn tunnel(rng: std.Random, sink: *Sink, start: [3]f32, yaw0: f32, pitch0: f32, keep: f32, width: f32, steps: u32, budget: u32) void {
+fn tunnel(
+    rng: std.Random,
+    sink: *Sink,
+    start: [3]f32,
+    yaw0: f32,
+    pitch0: f32,
+    keep: f32,
+    width: f32,
+    steps: u32,
+    budget: u32,
+) void {
     var x, var y, var z = start;
     var yaw = yaw0;
     var pitch = pitch0;
@@ -249,7 +289,13 @@ fn tunnel(rng: std.Random, sink: *Sink, start: [3]f32, yaw0: f32, pitch0: f32, k
     while (i < steps) : (i += 1) {
         const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
         const r = 1.5 + width * @sin(t * std.math.pi);
-        sink.add(.{ .x = x, .y = y, .z = z, .r = r, .ry = r * 0.8 });
+        sink.add(.{
+            .x = x,
+            .y = y,
+            .z = z,
+            .r = r,
+            .ry = r * 0.8,
+        });
 
         const flat = @cos(pitch);
         x += @cos(yaw) * flat;
@@ -266,8 +312,28 @@ fn tunnel(rng: std.Random, sink: *Sink, start: [3]f32, yaw0: f32, pitch0: f32, k
         if (can_branch and i == branch_at) {
             const left = @min(budget - i - 1, 70 + rng.uintLessThan(u32, 43));
             const child_width = width * (0.6 + rng.float(f32) * 0.5);
-            tunnel(rng, sink, .{ x, y, z }, yaw - std.math.pi / 2.0, pitch / 3, keep, child_width, left, 0);
-            tunnel(rng, sink, .{ x, y, z }, yaw + std.math.pi / 2.0, pitch / 3, keep, child_width, left, 0);
+            tunnel(
+                rng,
+                sink,
+                .{ x, y, z },
+                yaw - std.math.pi / 2.0,
+                pitch / 3,
+                keep,
+                child_width,
+                left,
+                0,
+            );
+            tunnel(
+                rng,
+                sink,
+                .{ x, y, z },
+                yaw + std.math.pi / 2.0,
+                pitch / 3,
+                keep,
+                child_width,
+                left,
+                0,
+            );
             return;
         }
     }
@@ -303,7 +369,11 @@ test "tunnels stay within reach of their column" {
     while (cz <= 3) : (cz += 1) {
         var cx: i32 = -3;
         while (cx <= 3) : (cx += 1) {
-            var sink: Sink = .{ .lo = .{ -far, -far, -far }, .hi = .{ far, far, far }, .out = &out };
+            var sink: Sink = .{
+                .lo = .{ -far, -far, -far },
+                .hi = .{ far, far, far },
+                .out = &out,
+            };
             system(TestTerrain{ .seed = 42 }, cx, cz, &sink);
             try std.testing.expect(sink.count <= out.len);
             const x0: f32 = @floatFromInt(cx * Chunk.size);
@@ -318,7 +388,11 @@ test "tunnels stay within reach of their column" {
 
 test "every step of a tunnel overlaps the one before" {
     var out: [1024]Sphere = undefined;
-    var sink: Sink = .{ .lo = .{ -1 << 20, -1 << 20, -1 << 20 }, .hi = .{ 1 << 20, 1 << 20, 1 << 20 }, .out = &out };
+    var sink: Sink = .{
+        .lo = .{ -1 << 20, -1 << 20, -1 << 20 },
+        .hi = .{ 1 << 20, 1 << 20, 1 << 20 },
+        .out = &out,
+    };
     var prng = std.Random.DefaultPrng.init(5);
     tunnel(prng.random(), &sink, .{ 0, 0, 0 }, 0.3, 0.2, 0.94, 2, 100, 100);
     try std.testing.expectEqual(@as(usize, 100), sink.count);

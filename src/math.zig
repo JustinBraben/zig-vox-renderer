@@ -47,9 +47,10 @@ pub fn fromDirection(azimuth_deg: f32, elevation_deg: f32) Vec3 {
     return .{ @sin(az) * @cos(el), @sin(el), -@cos(az) * @cos(el) };
 }
 
-/// Column-major 4x4 matrix: `cols[c][r]`.
+/// Column-major 4x4 matrix: `cols[c][r]`. Columns are stored as arrays, not `Vec4`,
+/// so the layout is fixed for upload to the GPU (vectors can't be extern fields).
 pub const Mat4 = extern struct {
-    cols: [4]Vec4,
+    cols: [4][4]f32,
 
     pub const identity: Mat4 = .{ .cols = .{
         .{ 1, 0, 0, 0 },
@@ -66,7 +67,7 @@ pub const Mat4 = extern struct {
 
     pub fn mulVec(m: Mat4, v: Vec4) Vec4 {
         var result: Vec4 = @splat(0);
-        inline for (0..4) |k| result += m.cols[k] * @as(Vec4, @splat(v[k]));
+        inline for (0..4) |k| result += @as(Vec4, m.cols[k]) * @as(Vec4, @splat(v[k]));
         return result;
     }
 

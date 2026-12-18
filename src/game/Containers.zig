@@ -174,14 +174,19 @@ pub fn encode(self: *const Containers, allocator: Allocator, out: *std.ArrayList
     var it = self.map.iterator();
     while (it.next()) |entry| {
         for (entry.key_ptr.*) |v| try appendInt(allocator, out, i32, v);
-        try appendInt(allocator, out, u8, @intFromEnum(entry.value_ptr.*));
+        try appendInt(allocator, out, u8, @backingInt(entry.value_ptr.*));
         for (entry.value_ptr.slots()) |slot| {
-            try appendInt(allocator, out, u16, @intFromEnum(slot.item));
+            try appendInt(allocator, out, u16, @backingInt(slot.item));
             try appendInt(allocator, out, u8, slot.count);
             try appendInt(allocator, out, u16, slot.durability);
         }
         switch (entry.value_ptr.*) {
-            .furnace => |f| for ([_]f32{ f.burn_left, f.burn_total, f.progress }) |v| try appendInt(allocator, out, u32, @bitCast(v)),
+            .furnace => |f| for ([_]f32{ f.burn_left, f.burn_total, f.progress }) |v| try appendInt(
+                allocator,
+                out,
+                u32,
+                @bitCast(v),
+            ),
             .chest => {},
         }
     }
@@ -200,7 +205,7 @@ pub fn decode(self: *Containers, allocator: Allocator, data: []const u8) !usize 
         const kind = std.enums.fromInt(Kind, try r.int(u8)) orelse return error.UnknownKind;
         var e: Entity = .init(kind);
         for (e.slots()) |*slot| {
-            slot.item = @enumFromInt(try r.int(u16));
+            slot.item = @fromBackingInt(@intCast(try r.int(u16)));
             slot.count = try r.int(u8);
             slot.durability = try r.int(u16);
             slot.* = Inventory.sanitized(slot.*);
@@ -306,9 +311,16 @@ test "containers are created, replaced, removed, and survive encoding" {
     defer c.deinit(testing.allocator);
     const chest = try c.getOrCreate(testing.allocator, .{ 1, -2, 3 }, .chest);
     chest.chest[4] = .of(.coal, 12);
-    chest.chest[26] = .{ .item = .iron_pickaxe, .count = 1, .durability = 40 };
+    chest.chest[26] = .{
+        .item = .iron_pickaxe,
+        .count = 1,
+        .durability = 40,
+    };
     // the same kind keeps its contents
-    try testing.expectEqual(Stack.of(.coal, 12), (try c.getOrCreate(testing.allocator, .{ 1, -2, 3 }, .chest)).chest[4]);
+    try testing.expectEqual(
+        Stack.of(.coal, 12),
+        (try c.getOrCreate(testing.allocator, .{ 1, -2, 3 }, .chest)).chest[4],
+    );
     const furnace = try c.getOrCreate(testing.allocator, .{ -100, 64, 7 }, .furnace);
     furnace.furnace = testFurnace(.of(.iron_ore, 4), .of(.coal, 2));
     c.step(1);
@@ -327,7 +339,10 @@ test "containers are created, replaced, removed, and survive encoding" {
     try testing.expect(f.burning() and f.progress > 0);
 
     // a damaged file keeps what was read before the damage
-    try testing.expectError(error.EndOfData, loaded.decode(testing.allocator, data.items[0 .. data.items.len - 3]));
+    try testing.expectError(
+        error.EndOfData,
+        loaded.decode(testing.allocator, data.items[0 .. data.items.len - 3]),
+    );
     try testing.expectError(error.BadMagic, loaded.decode(testing.allocator, "nope"));
 
     // another kind of container replaces it; removing gives the contents back
@@ -341,7 +356,7 @@ test "unknown items in a saved container are dropped" {
     var c: Containers = .{};
     defer c.deinit(testing.allocator);
     const chest = try c.getOrCreate(testing.allocator, .{ 0, 0, 0 }, .chest);
-    chest.chest[0] = .{ .item = @enumFromInt(4000), .count = 3 };
+    chest.chest[0] = .{ .item = @fromBackingInt(@intCast(4000)), .count = 3 };
     chest.chest[1] = .{ .item = .dirt, .count = 200 };
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);

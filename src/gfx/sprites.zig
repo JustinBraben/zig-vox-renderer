@@ -43,26 +43,49 @@ pub const Batch = struct {
         const uvs = [4][2]f32{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
         if (self.len + 6 > self.vertices.len) return;
         for ([6]usize{ 0, 1, 2, 0, 2, 3 }) |i| {
-            self.vertices[self.len] = .{ .pos = corners[i], .uv = uvs[i], .layer = layer, .color = color };
+            self.vertices[self.len] = .{
+                .pos = corners[i],
+                .uv = uvs[i],
+                .layer = layer,
+                .color = color,
+            };
             self.len += 1;
         }
     }
 
     /// Axis-aligned rectangle in pixels (y down).
     pub fn rect(self: *Batch, x: f32, y: f32, w: f32, h: f32, layer: u32, color: u32) void {
-        self.quad(.{ .{ x, y, 0 }, .{ x + w, y, 0 }, .{ x + w, y + h, 0 }, .{ x, y + h, 0 } }, layer, color);
+        self.quad(
+            .{ .{ x, y, 0 }, .{ x + w, y, 0 }, .{ x + w, y + h, 0 }, .{ x, y + h, 0 } },
+            layer,
+            color,
+        );
     }
 
     /// A cube of half size `half` around `center`, turned `yaw` radians about the
     /// vertical axis. `layers` and `colors` are per face in mesher order (+X, -X, +Y,
     /// -Y, +Z, -Z), textured the way the chunk meshes are.
-    pub fn cube(self: *Batch, center: [3]f32, half: f32, yaw: f32, layers: [6]u32, colors: [6]u32) void {
+    pub fn cube(
+        self: *Batch,
+        center: [3]f32,
+        half: f32,
+        yaw: f32,
+        layers: [6]u32,
+        colors: [6]u32,
+    ) void {
         self.box(center, @splat(half), yaw, layers, colors);
     }
 
     /// A box `2 * half` in size around `center`, otherwise as `cube`; before turning,
     /// its local +X and +Z are the world's.
-    pub fn box(self: *Batch, center: [3]f32, half: [3]f32, yaw: f32, layers: [6]u32, colors: [6]u32) void {
+    pub fn box(
+        self: *Batch,
+        center: [3]f32,
+        half: [3]f32,
+        yaw: f32,
+        layers: [6]u32,
+        colors: [6]u32,
+    ) void {
         const s = @sin(yaw);
         const c = @cos(yaw);
         var corners: [8][3]f32 = undefined;
@@ -73,7 +96,11 @@ pub const Batch = struct {
             corner.* = .{ center[0] + x * c - z * s, center[1] + y, center[2] + x * s + z * c };
         }
         for (cube_faces, layers, colors) |face, layer, color| {
-            self.quad(.{ corners[face[0]], corners[face[1]], corners[face[2]], corners[face[3]] }, layer, color);
+            self.quad(
+                .{ corners[face[0]], corners[face[1]], corners[face[2]], corners[face[3]] },
+                layer,
+                color,
+            );
         }
     }
 
@@ -109,9 +136,12 @@ pub const Faces = struct {
     colors: [6]u32,
 
     pub fn of(id: BlockId) Faces {
-        const tiles = id.faceTiles() orelse return .{ .layers = @splat(no_texture), .colors = @splat(id.color()) };
+        const tiles = id.faceTiles() orelse return .{
+            .layers = @splat(no_texture),
+            .colors = @splat(id.color()),
+        };
         var faces: Faces = .{ .layers = undefined, .colors = @splat(white) };
-        for (tiles, &faces.layers) |tile, *layer| layer.* = @intFromEnum(tile);
+        for (tiles, &faces.layers) |tile, *layer| layer.* = @backingInt(tile);
         return faces;
     }
 
@@ -165,7 +195,10 @@ test "cube faces point outwards" {
     for (normals, 0..) |n, f| {
         const v = storage[f * 6 ..][0..3];
         // every corner lies on the face's side, and the first triangle winds counterclockwise seen from outside
-        for (v) |p| try testing.expectEqual(0.5, p.pos[0] * n[0] + p.pos[1] * n[1] + p.pos[2] * n[2]);
+        for (v) |p| try testing.expectEqual(
+            0.5,
+            p.pos[0] * n[0] + p.pos[1] * n[1] + p.pos[2] * n[2],
+        );
         const a: @Vector(3, f32) = v[1].pos - @as(@Vector(3, f32), v[0].pos);
         const b: @Vector(3, f32) = v[2].pos - @as(@Vector(3, f32), v[0].pos);
         const cross = [3]f32{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };

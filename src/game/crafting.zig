@@ -27,46 +27,122 @@ const Shapeless = struct {
 };
 
 const shaped = [_]Shaped{
-    .{ .rows = &.{ "P", "P" }, .key = &.{.{ 'P', .planks }}, .result = .stick, .count = 4 },
-    .{ .rows = &.{ "PP", "PP" }, .key = &.{.{ 'P', .planks }}, .result = .crafting_table },
+    .{
+        .rows = &.{ "P", "P" },
+        .key = &.{.{ 'P', .planks }},
+        .result = .stick,
+        .count = 4,
+    },
+    .{
+        .rows = &.{ "PP", "PP" },
+        .key = &.{.{ 'P', .planks }},
+        .result = .crafting_table,
+    },
     // a torch-like lamp, to light up caves
-    .{ .rows = &.{ "C", "S" }, .key = &.{ .{ 'C', .coal }, .{ 'S', .stick } }, .result = .lamp, .count = 4 },
+    .{
+        .rows = &.{ "C", "S" },
+        .key = &.{ .{ 'C', .coal }, .{ 'S', .stick } },
+        .result = .lamp,
+        .count = 4,
+    },
     ring(.cobblestone, .furnace),
     ring(.planks, .chest),
-    .{ .rows = &.{ "GGG", "GAG", "GGG" }, .key = &.{ .{ 'G', .gold_ingot }, .{ 'A', .apple } }, .result = .golden_apple },
+    .{
+        .rows = &.{ "GGG", "GAG", "GGG" },
+        .key = &.{ .{ 'G', .gold_ingot }, .{ 'A', .apple } },
+        .result = .golden_apple,
+    },
 } ++ armor(.iron_ingot, .iron_helmet, .iron_chestplate, .iron_leggings, .iron_boots) ++
-    armor(.gold_ingot, .gold_helmet, .gold_chestplate, .gold_leggings, .gold_boots) ++ tools(.planks, .wooden_pickaxe, .wooden_axe, .wooden_shovel, .wooden_sword) ++
+    armor(
+        .gold_ingot,
+        .gold_helmet,
+        .gold_chestplate,
+        .gold_leggings,
+        .gold_boots,
+    ) ++ tools(
+    .planks,
+    .wooden_pickaxe,
+    .wooden_axe,
+    .wooden_shovel,
+    .wooden_sword,
+) ++
     tools(.cobblestone, .stone_pickaxe, .stone_axe, .stone_shovel, .stone_sword) ++
     tools(.iron_ingot, .iron_pickaxe, .iron_axe, .iron_shovel, .iron_sword) ++
     tools(.gold_ingot, .gold_pickaxe, .gold_axe, .gold_shovel, .gold_sword) ++
     tools(.crystal, .crystal_pickaxe, .crystal_axe, .crystal_shovel, .crystal_sword);
 
 const shapeless = [_]Shapeless{
-    .{ .inputs = &.{.log}, .result = .planks, .count = 4 },
+    .{
+        .inputs = &.{.log},
+        .result = .planks,
+        .count = 4,
+    },
 };
 
 /// Eight of `material` around an empty middle.
 fn ring(material: ItemId, result: ItemId) Shaped {
-    return .{ .rows = &.{ "MMM", "M M", "MMM" }, .key = &.{.{ 'M', material }}, .result = result };
+    return .{
+        .rows = &.{ "MMM", "M M", "MMM" },
+        .key = &.{.{ 'M', material }},
+        .result = result,
+    };
 }
 
-fn armor(material: ItemId, helmet: ItemId, chestplate: ItemId, leggings: ItemId, boots: ItemId) [4]Shaped {
+fn armor(
+    material: ItemId,
+    helmet: ItemId,
+    chestplate: ItemId,
+    leggings: ItemId,
+    boots: ItemId,
+) [4]Shaped {
     const key: []const Key = &.{.{ 'M', material }};
     return .{
-        .{ .rows = &.{ "MMM", "M M" }, .key = key, .result = helmet },
-        .{ .rows = &.{ "M M", "MMM", "MMM" }, .key = key, .result = chestplate },
-        .{ .rows = &.{ "MMM", "M M", "M M" }, .key = key, .result = leggings },
-        .{ .rows = &.{ "M M", "M M" }, .key = key, .result = boots },
+        .{
+            .rows = &.{ "MMM", "M M" },
+            .key = key,
+            .result = helmet,
+        },
+        .{
+            .rows = &.{ "M M", "MMM", "MMM" },
+            .key = key,
+            .result = chestplate,
+        },
+        .{
+            .rows = &.{ "MMM", "M M", "M M" },
+            .key = key,
+            .result = leggings,
+        },
+        .{
+            .rows = &.{ "M M", "M M" },
+            .key = key,
+            .result = boots,
+        },
     };
 }
 
 fn tools(material: ItemId, pickaxe: ItemId, axe: ItemId, shovel: ItemId, sword: ItemId) [4]Shaped {
     const key: []const Key = &.{ .{ 'M', material }, .{ 'S', .stick } };
     return .{
-        .{ .rows = &.{ "MMM", " S ", " S " }, .key = key, .result = pickaxe },
-        .{ .rows = &.{ "MM", "MS", " S" }, .key = key, .result = axe },
-        .{ .rows = &.{ "M", "S", "S" }, .key = key, .result = shovel },
-        .{ .rows = &.{ "M", "M", "S" }, .key = key, .result = sword },
+        .{
+            .rows = &.{ "MMM", " S ", " S " },
+            .key = key,
+            .result = pickaxe,
+        },
+        .{
+            .rows = &.{ "MM", "MS", " S" },
+            .key = key,
+            .result = axe,
+        },
+        .{
+            .rows = &.{ "M", "S", "S" },
+            .key = key,
+            .result = shovel,
+        },
+        .{
+            .rows = &.{ "M", "M", "S" },
+            .key = key,
+            .result = sword,
+        },
     };
 }
 
@@ -75,7 +151,19 @@ pub fn match(grid: []const Stack, width: usize) ?Stack {
     std.debug.assert(grid.len == width * width);
     const box = bounds(grid, width) orelse return null;
     for (shaped) |recipe| {
-        if (matchesShaped(recipe, grid, width, box, false) or matchesShaped(recipe, grid, width, box, true))
+        if (matchesShaped(
+            recipe,
+            grid,
+            width,
+            box,
+            false,
+        ) or matchesShaped(
+            recipe,
+            grid,
+            width,
+            box,
+            true,
+        ))
             return .of(recipe.result, recipe.count);
     }
     for (shapeless) |recipe| {
@@ -111,7 +199,12 @@ fn bounds(grid: []const Stack, width: usize) ?Box {
         max_y = @max(max_y, y);
     }
     if (min_x == width) return null;
-    return .{ .x = min_x, .y = min_y, .w = max_x - min_x + 1, .h = max_y - min_y + 1 };
+    return .{
+        .x = min_x,
+        .y = min_y,
+        .w = max_x - min_x + 1,
+        .h = max_y - min_y + 1,
+    };
 }
 
 fn matchesShaped(recipe: Shaped, grid: []const Stack, width: usize, box: Box, mirrored: bool) bool {

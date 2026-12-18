@@ -16,7 +16,7 @@ const log = std.log.scoped(.vulkan);
 const VulkanContext = @This();
 
 pub const api_version = vk.API_VERSION_1_3;
-const enable_validation = builtin.mode == .Debug;
+const enable_validation = builtin.mode == .debug;
 const validation_layer = "VK_LAYER_KHRONOS_validation";
 
 allocator: Allocator,
@@ -26,7 +26,7 @@ vki: *vk.InstanceWrapper,
 vkd: *vk.DeviceWrapper,
 
 instance: vk.InstanceProxy,
-debug_messenger: vk.DebugUtilsMessengerEXT = .null_handle,
+debug_messenger: vk.DebugUtilsMessengerEXT = .null,
 surface: vk.SurfaceKHR,
 
 physical_device: vk.PhysicalDevice,
@@ -43,7 +43,7 @@ present_queue: vk.Queue,
 
 var get_instance_proc_addr: vk.PfnGetInstanceProcAddr = undefined;
 
-fn loader(instance: vk.Instance, name: [*:0]const u8) vk.PfnVoidFunction {
+fn loader(instance: ?vk.Instance, name: [*:0]const u8) vk.PfnVoidFunction {
     return get_instance_proc_addr(instance, name);
 }
 
@@ -57,7 +57,12 @@ pub fn init(allocator: Allocator, window: *c.SDL_Window) !VulkanContext {
     try self.createInstance();
     errdefer self.destroyInstance();
 
-    if (!c.SDL_Vulkan_CreateSurface(window, @ptrFromInt(@intFromEnum(self.instance.handle)), null, @ptrCast(&self.surface))) {
+    if (!c.SDL_Vulkan_CreateSurface(
+        window,
+        @ptrCast(self.instance.handle),
+        null,
+        @ptrCast(&self.surface),
+    )) {
         log.err("SDL_Vulkan_CreateSurface failed: {s}", .{c.SDL_GetError()});
         return error.SurfaceCreationFailed;
     }
@@ -67,7 +72,10 @@ pub fn init(allocator: Allocator, window: *c.SDL_Window) !VulkanContext {
     self.properties = self.instance.getPhysicalDeviceProperties(self.physical_device);
     self.memory_properties = self.instance.getPhysicalDeviceMemoryProperties(self.physical_device);
     {
-        const families = try self.instance.getPhysicalDeviceQueueFamilyPropertiesAlloc(self.physical_device, allocator);
+        const families = try self.instance.getPhysicalDeviceQueueFamilyPropertiesAlloc(
+            self.physical_device,
+            allocator,
+        );
         defer allocator.free(families);
         self.timestamp_valid_bits = families[self.graphics_queue_index].timestamp_valid_bits;
     }
@@ -108,12 +116,18 @@ fn createInstance(self: *VulkanContext) !void {
         for (layers) |layer| {
             if (std.mem.eql(u8, std.mem.sliceTo(&layer.layer_name, 0), validation_layer)) {
                 try enabled_layers.append(self.allocator, validation_layer);
-                try enabled_extensions.append(self.allocator, vk.extensions.ext_debug_utils.name);
+                try enabled_extensions.append(
+                    self.allocator,
+                    vk.instance_extensions.ext_debug_utils.name,
+                );
                 has_validation = true;
                 break;
             }
         }
-        if (!has_validation) log.warn("{s} not available, running without validation", .{validation_layer});
+        if (!has_validation) log.warn(
+            "{s} not available, running without validation",
+            .{validation_layer},
+        );
     }
 
     var has_portability = false;
@@ -121,8 +135,11 @@ fn createInstance(self: *VulkanContext) !void {
     defer self.allocator.free(extensions);
     for (extensions) |extension| {
         const name = std.mem.sliceTo(&extension.extension_name, 0);
-        if (std.mem.eql(u8, name, vk.extensions.khr_portability_enumeration.name)) {
-            try enabled_extensions.append(self.allocator, vk.extensions.khr_portability_enumeration.name);
+        if (std.mem.eql(u8, name, vk.instance_extensions.khr_portability_enumeration.name)) {
+            try enabled_extensions.append(
+                self.allocator,
+                vk.instance_extensions.khr_portability_enumeration.name,
+            );
             has_portability = true;
         }
     }
@@ -130,7 +147,7 @@ fn createInstance(self: *VulkanContext) !void {
     const debug_info = debugMessengerCreateInfo();
     const handle = try self.vkb.createInstance(&.{
         .p_next = if (has_validation) &debug_info else null,
-        .flags = .{ .enumerate_portability_bit_khr = has_portability },
+        .flags = .{ .enumerate_portability_khr = has_portability },
         .p_application_info = &.{
             .p_application_name = "zig-vox-renderer",
             .application_version = 0,
@@ -148,22 +165,29 @@ fn createInstance(self: *VulkanContext) !void {
     self.vki.* = .load(handle, loader);
     self.instance = .init(handle, self.vki);
 
-    self.debug_messenger = .null_handle;
+    self.debug_messenger = .null;
     if (has_validation) {
         self.debug_messenger = try self.instance.createDebugUtilsMessengerEXT(&debug_info, null);
     }
 }
 
 fn destroyInstance(self: *VulkanContext) void {
-    if (self.debug_messenger != .null_handle) self.instance.destroyDebugUtilsMessengerEXT(self.debug_messenger, null);
+    if (self.debug_messenger != .null) self.instance.destroyDebugUtilsMessengerEXT(
+        self.debug_messenger,
+        null,
+    );
     self.instance.destroyInstance(null);
     self.allocator.destroy(self.vki);
 }
 
 fn debugMessengerCreateInfo() vk.DebugUtilsMessengerCreateInfoEXT {
     return .{
-        .message_severity = .{ .warning_bit_ext = true, .error_bit_ext = true },
-        .message_type = .{ .general_bit_ext = true, .validation_bit_ext = true, .performance_bit_ext = true },
+        .message_severity = .{ .warning_ext = true, .error_ext = true },
+        .message_type = .{
+            .general_ext = true,
+            .validation_ext = true,
+            .performance_ext = true,
+        },
         .pfn_user_callback = debugCallback,
     };
 }
@@ -175,7 +199,7 @@ fn debugCallback(
     _: ?*anyopaque,
 ) callconv(vk.vulkan_call_conv) vk.Bool32 {
     const message: [*:0]const u8 = if (data) |d| d.p_message orelse "(null)" else "(null)";
-    if (severity.error_bit_ext) {
+    if (severity.error_ext) {
         log.err("{s}", .{message});
     } else {
         log.warn("{s}", .{message});
@@ -205,29 +229,54 @@ fn pickPhysicalDevice(self: *VulkanContext) !void {
         }
 
         var has_swapchain = false;
-        const extensions = try self.instance.enumerateDeviceExtensionPropertiesAlloc(handle, null, self.allocator);
+        const extensions = try self.instance.enumerateDeviceExtensionPropertiesAlloc(
+            handle,
+            null,
+            self.allocator,
+        );
         defer self.allocator.free(extensions);
         for (extensions) |extension| {
-            if (std.mem.eql(u8, std.mem.sliceTo(&extension.extension_name, 0), vk.extensions.khr_swapchain.name)) {
+            if (std.mem.eql(
+                u8,
+                std.mem.sliceTo(&extension.extension_name, 0),
+                vk.device_extensions.khr_swapchain.name,
+            )) {
                 has_swapchain = true;
             }
         }
         if (!has_swapchain) continue;
 
         var surface_format_count: u32 = 0;
-        _ = try self.instance.getPhysicalDeviceSurfaceFormatsKHR(handle, self.surface, &surface_format_count, null);
+        _ = try self.instance.getPhysicalDeviceSurfaceFormatsKHR(
+            handle,
+            self.surface,
+            &surface_format_count,
+            null,
+        );
         var present_mode_count: u32 = 0;
-        _ = try self.instance.getPhysicalDeviceSurfacePresentModesKHR(handle, self.surface, &present_mode_count, null);
+        _ = try self.instance.getPhysicalDeviceSurfacePresentModesKHR(
+            handle,
+            self.surface,
+            &present_mode_count,
+            null,
+        );
         if (surface_format_count == 0 or present_mode_count == 0) continue;
 
         var graphics: ?u32 = null;
         var present: ?u32 = null;
-        const queue_families = try self.instance.getPhysicalDeviceQueueFamilyPropertiesAlloc(handle, self.allocator);
+        const queue_families = try self.instance.getPhysicalDeviceQueueFamilyPropertiesAlloc(
+            handle,
+            self.allocator,
+        );
         defer self.allocator.free(queue_families);
         for (queue_families, 0..) |queue_family, i| {
             const index: u32 = @intCast(i);
-            const supports_graphics = queue_family.queue_flags.graphics_bit;
-            const supports_present = try self.instance.getPhysicalDeviceSurfaceSupportKHR(handle, index, self.surface) == .true;
+            const supports_graphics = queue_family.queue_flags.graphics;
+            const supports_present = try self.instance.getPhysicalDeviceSurfaceSupportKHR(
+                handle,
+                index,
+                self.surface,
+            ) == .true;
             // prefer a single family that does both
             if (supports_graphics and supports_present) {
                 graphics = index;
@@ -246,7 +295,11 @@ fn pickPhysicalDevice(self: *VulkanContext) !void {
             self.present_queue_index = present.?;
             return;
         }
-        if (fallback == null) fallback = .{ .device = handle, .graphics = graphics.?, .present = present.? };
+        if (fallback == null) fallback = .{
+            .device = handle,
+            .graphics = graphics.?,
+            .present = present.?,
+        };
     }
 
     const f = fallback orelse return error.NoSuitableDevice;
@@ -258,20 +311,39 @@ fn pickPhysicalDevice(self: *VulkanContext) !void {
 fn createLogicalDevice(self: *VulkanContext) !void {
     var enabled_extensions: std.ArrayList([*:0]const u8) = .empty;
     defer enabled_extensions.deinit(self.allocator);
-    try enabled_extensions.append(self.allocator, vk.extensions.khr_swapchain.name);
+    try enabled_extensions.append(self.allocator, vk.device_extensions.khr_swapchain.name);
 
-    const extensions = try self.instance.enumerateDeviceExtensionPropertiesAlloc(self.physical_device, null, self.allocator);
+    const extensions = try self.instance.enumerateDeviceExtensionPropertiesAlloc(
+        self.physical_device,
+        null,
+        self.allocator,
+    );
     defer self.allocator.free(extensions);
     for (extensions) |extension| {
-        if (std.mem.eql(u8, std.mem.sliceTo(&extension.extension_name, 0), vk.extensions.khr_portability_subset.name)) {
-            try enabled_extensions.append(self.allocator, vk.extensions.khr_portability_subset.name);
+        if (std.mem.eql(
+            u8,
+            std.mem.sliceTo(&extension.extension_name, 0),
+            vk.device_extensions.khr_portability_subset.name,
+        )) {
+            try enabled_extensions.append(
+                self.allocator,
+                vk.device_extensions.khr_portability_subset.name,
+            );
         }
     }
 
     const priorities = [_]f32{1};
     const queue_infos = [_]vk.DeviceQueueCreateInfo{
-        .{ .queue_family_index = self.graphics_queue_index, .queue_count = 1, .p_queue_priorities = &priorities },
-        .{ .queue_family_index = self.present_queue_index, .queue_count = 1, .p_queue_priorities = &priorities },
+        .{
+            .queue_family_index = self.graphics_queue_index,
+            .queue_count = 1,
+            .p_queue_priorities = &priorities,
+        },
+        .{
+            .queue_family_index = self.present_queue_index,
+            .queue_count = 1,
+            .p_queue_priorities = &priorities,
+        },
     };
 
     var vulkan13_features = vk.PhysicalDeviceVulkan13Features{

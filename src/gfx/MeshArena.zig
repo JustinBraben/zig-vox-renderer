@@ -54,8 +54,20 @@ const Staging = struct {
     copies: std.ArrayList(vk.BufferCopy) = .empty,
 };
 
-pub fn init(allocator: Allocator, device: vk.DeviceProxy, memory: VkMemory, vertex_capacity: u32, frames_in_flight: u64) !MeshArena {
-    var vertices = try Buffer.init(device, memory, @as(vk.DeviceSize, vertex_capacity) * @sizeOf(Vertex), .{ .vertex_buffer_bit = true, .transfer_dst_bit = true }, .device_local);
+pub fn init(
+    allocator: Allocator,
+    device: vk.DeviceProxy,
+    memory: VkMemory,
+    vertex_capacity: u32,
+    frames_in_flight: u64,
+) !MeshArena {
+    var vertices = try Buffer.init(
+        device,
+        memory,
+        @as(vk.DeviceSize, vertex_capacity) * @sizeOf(Vertex),
+        .{ .vertex_buffer = true, .transfer_dst = true },
+        .device_local,
+    );
     errdefer vertices.deinit();
 
     const staging = try allocator.alloc(Staging, frames_in_flight);
@@ -63,11 +75,23 @@ pub fn init(allocator: Allocator, device: vk.DeviceProxy, memory: VkMemory, vert
     var staged: usize = 0;
     errdefer for (staging[0..staged]) |*s| s.buffer.deinit();
     for (staging) |*s| {
-        s.* = .{ .buffer = try Buffer.init(device, memory, staging_vertices * @sizeOf(Vertex), .{ .transfer_src_bit = true }, .host_visible) };
+        s.* = .{ .buffer = try Buffer.init(
+            device,
+            memory,
+            staging_vertices * @sizeOf(Vertex),
+            .{ .transfer_src = true },
+            .host_visible,
+        ) };
         staged += 1;
     }
 
-    var indices = try Buffer.init(device, memory, max_quads_per_chunk * 6 * @sizeOf(u32), .{ .index_buffer_bit = true }, .host_visible);
+    var indices = try Buffer.init(
+        device,
+        memory,
+        max_quads_per_chunk * 6 * @sizeOf(u32),
+        .{ .index_buffer = true },
+        .host_visible,
+    );
     errdefer indices.deinit();
     for (indices.slice([6]u32), 0..) |*quad, i| {
         const base: u32 = @intCast(i * 4);
@@ -139,10 +163,10 @@ pub fn recordUploads(self: *MeshArena, cmd: vk.CommandBuffer) void {
     self.device.cmdPipelineBarrier2(cmd, &.{
         .memory_barrier_count = 1,
         .p_memory_barriers = &.{.{
-            .src_stage_mask = .{ .copy_bit = true },
-            .src_access_mask = .{ .transfer_write_bit = true },
-            .dst_stage_mask = .{ .vertex_attribute_input_bit = true },
-            .dst_access_mask = .{ .vertex_attribute_read_bit = true },
+            .src_stage_mask = .{ .copy = true },
+            .src_access_mask = .{ .transfer_write = true },
+            .dst_stage_mask = .{ .vertex_attribute_input = true },
+            .dst_access_mask = .{ .vertex_attribute_read = true },
         }},
     });
     s.copies.clearRetainingCapacity();

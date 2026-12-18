@@ -52,13 +52,13 @@ const emissions = blockTable(BlockId.lightEmission);
 fn blockTable(comptime property: fn (BlockId) u4) [256]u4 {
     @setEvalBranchQuota(10_000);
     var table: [256]u4 = undefined;
-    for (&table, 0..) |*v, id| v.* = property(@enumFromInt(id));
+    for (&table, 0..) |*v, id| v.* = property(@fromBackingInt(@intCast(id)));
     return table;
 }
 
 /// The level light at `from` reaches in the next block, `to`, moving in direction `dir`.
 pub inline fn spread(from: u4, to: BlockId, channel: Channel, dir: usize) u4 {
-    const opacity = opacities[@intFromEnum(to)];
+    const opacity = opacities[@backingInt(to)];
     if (opacity == max) return 0;
     if (channel == .sky and dir == down and from == max and opacity == 0) return max;
     return from -| @max(1, opacity);
@@ -116,7 +116,11 @@ const Space = struct {
     column: []const *Chunk = &.{},
 
     fn of(world: *World) Space {
-        return .{ .allocator = world.allocator, .queues = world.light_queues, .world = world };
+        return .{
+            .allocator = world.allocator,
+            .queues = world.light_queues,
+            .world = world,
+        };
     }
 
     /// The chunk next to `c` in direction `dir`, if there is one.
@@ -145,8 +149,17 @@ pub fn initChunk(world: *World, c: *Chunk, map: *const Terrain.Heightmap) !void 
 /// Lights a column of new chunks, top to bottom, that aren't in the world yet (on a
 /// worker): the light falling in from above and spreading inside the column. Once
 /// they are added to the world, `integrateChunk` spreads light to and from the rest.
-pub fn initColumn(allocator: std.mem.Allocator, queues: *Queues, column: []const *Chunk, map: *const Terrain.Heightmap) !void {
-    const s: Space = .{ .allocator = allocator, .queues = queues, .column = column };
+pub fn initColumn(
+    allocator: std.mem.Allocator,
+    queues: *Queues,
+    column: []const *Chunk,
+    map: *const Terrain.Heightmap,
+) !void {
+    const s: Space = .{
+        .allocator = allocator,
+        .queues = queues,
+        .column = column,
+    };
     var emitters = false;
     for (column, 0..) |c, k| {
         if (try seed(s, c, if (k > 0) column[k - 1] else null, map)) emitters = true;
@@ -199,7 +212,10 @@ fn seed(s: Space, c: *Chunk, above: ?*const Chunk, map: *const Terrain.Heightmap
 /// Queues the blocks of `c` that give off light, to spread their block light.
 fn queueEmitters(s: Space, c: *Chunk) !void {
     for (0..Chunk.volume) |i| {
-        if (emissions[@intFromEnum(c.getIndex(i))] > 0) try s.queues.add.append(s.allocator, .{ .c = c, .i = @intCast(i) });
+        if (emissions[@backingInt(c.getIndex(i))] > 0) try s.queues.add.append(
+            s.allocator,
+            .{ .c = c, .i = @intCast(i) },
+        );
     }
 }
 
@@ -223,7 +239,12 @@ fn uniformSeed(c: *const Chunk, above: ?*const Chunk, map: *const Terrain.Height
 
 /// Sky levels of a new chunk from the light falling into it, plus block light of
 /// its emitters, written into `out`. Returns whether there are any emitters.
-fn seedSky(c: *const Chunk, above: ?*const Chunk, map: *const Terrain.Heightmap, out: *Chunk.Light) bool {
+fn seedSky(
+    c: *const Chunk,
+    above: ?*const Chunk,
+    map: *const Terrain.Heightmap,
+    out: *Chunk.Light,
+) bool {
     const y0 = c.pos.y * size;
     var emitters = false;
     for (0..size) |z| {
@@ -239,7 +260,7 @@ fn seedSky(c: *const Chunk, above: ?*const Chunk, map: *const Terrain.Heightmap,
                 const i = Chunk.index(x, y, z);
                 const block = if (c.blocks) |blocks| blocks[i] else c.uniform;
                 v = spread(v, block, .sky, down);
-                const emission = emissions[@intFromEnum(block)];
+                const emission = emissions[@backingInt(block)];
                 emitters = emitters or emission > 0;
                 out[i] = withLevel(emission, .sky, v);
             }
@@ -299,7 +320,17 @@ fn exchangeFaces(s: Space, c: *Chunk, channel: Channel) !void {
         if (c.blocks == null and c.light == null and n.blocks == null and n.light == null) {
             const a = level(c.uniform_light, channel);
             const b = level(n.uniform_light, channel);
-            if (spread(a, n.uniform, channel, dir) <= b and spread(b, c.uniform, channel, dir ^ 1) <= a) continue;
+            if (spread(
+                a,
+                n.uniform,
+                channel,
+                dir,
+            ) <= b and spread(
+                b,
+                c.uniform,
+                channel,
+                dir ^ 1,
+            ) <= a) continue;
         }
         const axis = axisOf(dir);
         const positive = d[axis] > 0;
@@ -387,7 +418,7 @@ fn unpropagate(s: Space, channel: Channel) !void {
             const n = neighbor(s, r.node, dir) orelse continue;
             const v = get(n, channel);
             if (v == 0) continue;
-            const emitter = channel == .block and emissions[@intFromEnum(n.c.getIndex(n.i))] > 0;
+            const emitter = channel == .block and emissions[@backingInt(n.c.getIndex(n.i))] > 0;
             // light the removed block could have given it
             const dependent = v < r.level or (channel == .sky and dir == down and r.level == max and v == max);
             if (dependent and !emitter) {
@@ -437,7 +468,19 @@ fn finish(world: *World, mode: Mode) !void {
                     while (dx <= 1) : (dx += 1) {
                         if (dx == 0 and dy == 0 and dz == 0) continue;
                         // an edge or corner neighbor only when each of its sides changed (approximately)
-                        if (!sideChanged(c.relit_sides, 0, dx) or !sideChanged(c.relit_sides, 1, dy) or !sideChanged(c.relit_sides, 2, dz)) continue;
+                        if (!sideChanged(
+                            c.relit_sides,
+                            0,
+                            dx,
+                        ) or !sideChanged(
+                            c.relit_sides,
+                            1,
+                            dy,
+                        ) or !sideChanged(
+                            c.relit_sides,
+                            2,
+                            dz,
+                        )) continue;
                         const n = world.chunks.get(c.pos.offset(dx, dy, dz)) orelse continue;
                         try remesh(world, n, mode);
                     }

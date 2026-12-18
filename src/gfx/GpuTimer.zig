@@ -9,7 +9,7 @@ const vk = VulkanContext.vk;
 const GpuTimer = @This();
 
 pub const Mark = enum(u32) { start, uploads, world, scene, ui };
-const marks: u32 = @typeInfo(Mark).@"enum".fields.len;
+const marks: u32 = @typeInfo(Mark).@"enum".field_names.len;
 
 /// GPU time between consecutive marks: uploads, world (chunks and distant terrain),
 /// the rest of the scene, and the dvui UI.
@@ -41,7 +41,10 @@ pub fn init(ctx: *const VulkanContext, frames_in_flight: u32) !GpuTimer {
         .valid_mask = if (bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(bits)) - 1,
     };
     if (!supported) {
-        std.log.scoped(.vulkan).warn("the graphics queue has no timestamps; GPU timing is off", .{});
+        std.log.scoped(.vulkan).warn(
+            "the graphics queue has no timestamps; GPU timing is off",
+            .{},
+        );
         return self;
     }
     self.pool = try ctx.device.createQueryPool(&.{
@@ -66,7 +69,12 @@ pub fn begin(self: *GpuTimer, cmd: vk.CommandBuffer, frame_index: usize) void {
 
 pub fn mark(self: *GpuTimer, cmd: vk.CommandBuffer, frame_index: usize, m: Mark) void {
     const pool = self.pool orelse return;
-    self.device.cmdWriteTimestamp2(cmd, .{ .all_commands_bit = true }, pool, @intCast(frame_index * marks + @intFromEnum(m)));
+    self.device.cmdWriteTimestamp2(
+        cmd,
+        .{ .all_commands = true },
+        pool,
+        @intCast(frame_index * marks + @backingInt(m)),
+    );
 }
 
 /// The section times of the frame last recorded in this slot; call after its fence
@@ -83,7 +91,7 @@ pub fn collect(self: *GpuTimer, frame_index: usize) ?Times {
         @sizeOf(@TypeOf(ticks)),
         &ticks,
         @sizeOf(u64),
-        .{ .@"64_bit" = true },
+        .{ .@"64" = true },
     ) catch return null;
     if (result != .success) return null;
     var times: Times = undefined;

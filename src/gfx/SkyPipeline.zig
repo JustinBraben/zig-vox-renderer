@@ -25,13 +25,19 @@ device: vk.DeviceProxy,
 layout: vk.PipelineLayout,
 pipeline: vk.Pipeline,
 
-pub fn init(device: vk.DeviceProxy, assets: *const Assets, voxel: *const VoxelPipeline, color_format: vk.Format, depth_format: vk.Format) !SkyPipeline {
+pub fn init(
+    device: vk.DeviceProxy,
+    assets: *const Assets,
+    voxel: *const VoxelPipeline,
+    color_format: vk.Format,
+    depth_format: vk.Format,
+) !SkyPipeline {
     const layout = try device.createPipelineLayout(&.{
         .set_layout_count = 1,
         .p_set_layouts = &.{voxel.set_layout},
         .push_constant_range_count = 1,
         .p_push_constant_ranges = &.{.{
-            .stage_flags = .{ .vertex_bit = true },
+            .stage_flags = .{ .vertex = true },
             .offset = 0,
             .size = @sizeOf(PushConstants),
         }},
@@ -45,7 +51,11 @@ pub fn init(device: vk.DeviceProxy, assets: *const Assets, voxel: *const VoxelPi
         // reverse-Z: only passes where the depth is still at the cleared 0
         .depth_compare = .greater_or_equal,
     });
-    return .{ .device = device, .layout = layout, .pipeline = pipeline };
+    return .{
+        .device = device,
+        .layout = layout,
+        .pipeline = pipeline,
+    };
 }
 
 pub fn deinit(self: *SkyPipeline) void {
@@ -55,7 +65,15 @@ pub fn deinit(self: *SkyPipeline) void {
 
 /// Draws the sky behind everything already rendered. Viewport and scissor are
 /// expected to be set already (`VoxelPipeline.bind` does that).
-pub fn draw(self: *const SkyPipeline, cmd: vk.CommandBuffer, voxel: *const VoxelPipeline, frame: usize, camera: *const Camera, fov_deg: f32, aspect: f32) void {
+pub fn draw(
+    self: *const SkyPipeline,
+    cmd: vk.CommandBuffer,
+    voxel: *const VoxelPipeline,
+    frame: usize,
+    camera: *const Camera,
+    fov_deg: f32,
+    aspect: f32,
+) void {
     const forward = camera.forward();
     const right = camera.right();
     const up = math.cross(right, forward);
@@ -68,7 +86,21 @@ pub fn draw(self: *const SkyPipeline, cmd: vk.CommandBuffer, voxel: *const Voxel
 
     const device = self.device;
     device.cmdBindPipeline(cmd, .graphics, self.pipeline);
-    device.cmdBindDescriptorSets(cmd, .graphics, self.layout, 0, &.{voxel.descriptor_sets[frame]}, &.{});
-    device.cmdPushConstants(cmd, self.layout, .{ .vertex_bit = true }, 0, @sizeOf(PushConstants), &push);
+    device.cmdBindDescriptorSets(
+        cmd,
+        .graphics,
+        self.layout,
+        0,
+        &.{voxel.descriptor_sets[frame]},
+        &.{},
+    );
+    device.cmdPushConstants(
+        cmd,
+        self.layout,
+        .{ .vertex = true },
+        0,
+        @sizeOf(PushConstants),
+        &push,
+    );
     device.cmdDraw(cmd, 3, 1, 0, 0);
 }

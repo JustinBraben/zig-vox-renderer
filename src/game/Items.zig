@@ -46,7 +46,13 @@ pub const Item = struct {
     pickup_delay: f32,
 };
 
-pub fn spawn(registry: *Registry, stack: Stack, position: Pos, velocity: Pos, pickup_delay: f32) !Entity {
+pub fn spawn(
+    registry: *Registry,
+    stack: Stack,
+    position: Pos,
+    velocity: Pos,
+    pickup_delay: f32,
+) !Entity {
     const e = try registry.create();
     errdefer registry.destroy(e);
     _ = try registry.emplace(Item, e, .{
@@ -167,7 +173,13 @@ fn inReach(player: *const Player, p: Pos) bool {
 
 /// Adds the items to `batch` as cubes (or flat icons) relative to `camera`, `alpha` (0..1) of the way
 /// from their previous step. `light(item_position) f32` gives each one's brightness.
-pub fn draw(registry: *const Registry, batch: *sprites.Batch, camera: Pos, alpha: f64, light: anytype) void {
+pub fn draw(
+    registry: *const Registry,
+    batch: *sprites.Batch,
+    camera: Pos,
+    alpha: f64,
+    light: anytype,
+) void {
     for (registry.storageConst(Item).values.items) |item| {
         const p = item.prev_position + (item.position - item.prev_position) * @as(Pos, @splat(alpha));
         const bob = 0.05 * (1 + @sin(item.age * 2.5));
@@ -178,7 +190,13 @@ pub fn draw(registry: *const Registry, batch: *sprites.Batch, camera: Pos, alpha
             const faces = sprites.Faces.of(id).shaded(sprites.face_shade, brightness);
             batch.cube(center, half, item.age * 1.2, faces.layers, faces.colors);
         } else if (item.stack.item.icon()) |tile| {
-            batch.flat(center, 1.6 * half, item.age * 1.2, @intFromEnum(tile), sprites.shade(sprites.white, brightness));
+            batch.flat(
+                center,
+                1.6 * half,
+                item.age * 1.2,
+                @backingInt(tile),
+                sprites.shade(sprites.white, brightness),
+            );
         }
     }
 }
@@ -192,7 +210,7 @@ pub fn encode(registry: *const Registry, allocator: Allocator, out: *std.ArrayLi
     try appendInt(allocator, out, u32, version);
     try appendInt(allocator, out, u32, @intCast(items.len));
     for (items) |item| {
-        try appendInt(allocator, out, u16, @intFromEnum(item.stack.item));
+        try appendInt(allocator, out, u16, @backingInt(item.stack.item));
         try appendInt(allocator, out, u8, item.stack.count);
         try appendInt(allocator, out, u16, item.stack.durability);
         inline for (0..3) |i| try appendInt(allocator, out, u64, @bitCast(item.position[i]));
@@ -211,7 +229,7 @@ pub fn decode(registry: *Registry, data: []const u8) !void {
     if (try r.int(u32) != version) return error.UnsupportedVersion;
     const saved = try r.int(u32);
     for (0..saved) |_| {
-        var stack: Stack = .{ .item = @enumFromInt(try r.int(u16)) };
+        var stack: Stack = .{ .item = @fromBackingInt(@intCast(try r.int(u16))) };
         stack.count = try r.int(u8);
         stack.durability = try r.int(u16);
         var position: Pos = undefined;
@@ -225,7 +243,13 @@ pub fn decode(registry: *Registry, data: []const u8) !void {
         var finite = std.math.isFinite(age) and std.math.isFinite(delay);
         inline for (0..3) |i| finite = finite and std.math.isFinite(position[i]) and std.math.isFinite(velocity[i]);
         if (!finite) continue;
-        const e = try spawn(registry, stack, position, velocity, std.math.clamp(delay, 0, max_pickup_delay));
+        const e = try spawn(
+            registry,
+            stack,
+            position,
+            velocity,
+            std.math.clamp(delay, 0, max_pickup_delay),
+        );
         registry.get(Item, e).age = std.math.clamp(age, 0, lifetime);
     }
 }
@@ -356,8 +380,24 @@ test "survive encoding, leaving out unknown items" {
     var reg: Registry = .init(testing.allocator);
     defer reg.deinit();
     const coal = try spawn(&reg, .of(.coal, 7), .{ 1.5, 64, -3.25 }, .{ 0.5, 2, 0 }, 0.25);
-    _ = try spawn(&reg, .{ .item = .iron_pickaxe, .count = 1, .durability = 33 }, .{ -100, 3, 8 }, .{ 0, 0, 0 }, 1.5);
-    _ = try spawn(&reg, .{ .item = @enumFromInt(4000), .count = 1 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, 0);
+    _ = try spawn(
+        &reg,
+        .{
+            .item = .iron_pickaxe,
+            .count = 1,
+            .durability = 33,
+        },
+        .{ -100, 3, 8 },
+        .{ 0, 0, 0 },
+        1.5,
+    );
+    _ = try spawn(
+        &reg,
+        .{ .item = @fromBackingInt(@intCast(4000)), .count = 1 },
+        .{ 0, 0, 0 },
+        .{ 0, 0, 0 },
+        0,
+    );
     reg.get(Item, coal).age = 12;
 
     var data: std.ArrayList(u8) = .empty;
@@ -367,7 +407,10 @@ test "survive encoding, leaving out unknown items" {
     defer loaded.deinit();
     try decode(&loaded, data.items);
     try testing.expectEqual(2, count(&loaded));
-    try testing.expectEqualDeep(reg.storage(Item).values.items[0..2], loaded.storage(Item).values.items);
+    try testing.expectEqualDeep(
+        reg.storage(Item).values.items[0..2],
+        loaded.storage(Item).values.items,
+    );
 
     try testing.expectError(error.EndOfData, decode(&loaded, data.items[0 .. data.items.len - 3]));
     try testing.expectError(error.BadMagic, decode(&loaded, "nope"));

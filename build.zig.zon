@@ -2,15 +2,15 @@
     .name = .zig_vox_renderer,
     .fingerprint = 0xe05da49543749f42,
     .version = "0.1.0",
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .dvui = .{
-            .url = "https://github.com/jedugsem/dvui/archive/b3e1113c7f9b7a416a4c29ed3532267278828172.tar.gz",
-            .hash = "dvui-0.5.0-dev-AQFJmU1eAwFCeyCTtKeM0725C5p9xr6DeuvCB7RQP124",
+            .url = "https://github.com/david-vanderson/dvui/archive/9b3b721599987afaf1581daf61f66afdc90f4ad4.tar.gz",
+            .hash = "dvui-0.6.0-dev-AQFJmR85BAGO2fOE_uN3PVCwCIQAL7UULn_Ldel2x7FG",
         },
         .sdl3 = .{
-            .url = "git+https://github.com/nat3Github/lib-sdl3-dev-fork#3aec7d397ca8997725dcb624f7470a60c9b33734",
-            .hash = "sdl-0.4.2+3.4.4-SDL--gqNpQF1CjofImvjmIBRf7mkJns3eCFIsRbucO1m",
+            .url = "git+https://github.com/allyourcodebase/SDL#c487899ddf4fb116e090b6c03d1acf190190124c",
+            .hash = "sdl-1.0.12+3.4.18-i4QD0RgPqgDRMeF4ALfge3F7OdExzop5V1Qer82VQuOm",
         },
     },
     .paths = .{

@@ -4,7 +4,7 @@ Voxel renderer written in Zig, using Vulkan 1.3 (dynamic rendering), SDL3 and dv
 
 # Build the Project
 
-You will need Zig 0.16.0 and `glslc` (from the Vulkan SDK) on your `PATH` to compile the shaders.
+You will need Zig 0.17.1 and `glslc` (from the Vulkan SDK) on your `PATH` to compile the shaders.
 
 On macOS you also need a Vulkan loader and **MoltenVK 1.3 or newer** (older versions only report Vulkan 1.2
 and will be rejected with `NoSuitableDevice`). `brew install vulkan-loader molten-vk` is the easiest way to get

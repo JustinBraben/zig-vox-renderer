@@ -12,7 +12,7 @@ const Sounds = @This();
 
 /// sounds that can play at once
 const voices = 6;
-const effect_count = @typeInfo(synth.Effect).@"enum".fields.len;
+const effect_count = @typeInfo(synth.Effect).@"enum".field_names.len;
 
 allocator: std.mem.Allocator,
 device: c.SDL_AudioDeviceID = 0,
@@ -40,7 +40,11 @@ pub fn init(allocator: std.mem.Allocator, gain: f32) Sounds {
         log.err("opening the audio device failed: {s}; no sound effects", .{c.SDL_GetError()});
         return self;
     }
-    const spec: c.SDL_AudioSpec = .{ .format = c.SDL_AUDIO_F32, .channels = 1, .freq = synth.sample_rate };
+    const spec: c.SDL_AudioSpec = .{
+        .format = c.SDL_AUDIO_F32,
+        .channels = 1,
+        .freq = synth.sample_rate,
+    };
     for (&self.streams) |*stream| {
         const s = c.SDL_CreateAudioStream(&spec, &spec) orelse {
             log.err("creating an audio stream failed: {s}", .{c.SDL_GetError()});
@@ -95,7 +99,7 @@ pub fn setGain(self: *Sounds, gain: f32) void {
 
 /// Starts `effect` on a free voice, or cuts off the oldest one.
 pub fn play(self: *Sounds, effect: synth.Effect) void {
-    const clip = self.clips[@intFromEnum(effect)];
+    const clip = self.clips[@backingInt(effect)];
     if (self.device == 0 or clip.len == 0) return;
     const voice = for (self.streams, 0..) |stream, i| {
         const s = stream orelse continue;

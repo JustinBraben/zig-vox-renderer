@@ -9,7 +9,7 @@ pub fn build(b: *std.Build) !void {
         .target = target,
         .optimize = optimize,
         .backend = .custom,
-        .renderer = .vulkan,
+        .renderer = .vulkan_external,
         .libc = true,
         .@"stb-image" = true,
         .freetype = false,
@@ -17,6 +17,7 @@ pub fn build(b: *std.Build) !void {
     });
     const dvui_mod = dvui_dep.module("dvui");
     const vk_renderer_mod = dvui_dep.module("dvui_vulkan_renderer");
+    addDvuiVulkanShaders(b, dvui_dep, vk_renderer_mod);
 
     // SDL3 built from source
     const sdl3_dep = b.dependency("sdl3", .{
@@ -87,7 +88,10 @@ pub fn build(b: *std.Build) !void {
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
             .imports = &.{
-                .{ .name = "block", .module = b.createModule(.{ .root_source_file = b.path("src/world/block.zig") }) },
+                .{
+                    .name = "block",
+                    .module = b.createModule(.{ .root_source_file = b.path("src/world/block.zig") }),
+                },
             },
         }),
     });
@@ -100,7 +104,7 @@ pub fn build(b: *std.Build) !void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run_cmd.addArgs(args);
+    run_cmd.addPassthruArgs();
 
     const run_step = b.step("run", "Run the app");
     run_step.dependOn(&run_cmd.step);
@@ -116,14 +120,53 @@ pub fn build(b: *std.Build) !void {
     test_step.dependOn(&b.addRunArtifact(tests).step);
 }
 
+/// dvui's exported `dvui_vulkan_renderer` module (`.renderer = .vulkan_external`) embeds
+/// `dvui.vert.spv` / `dvui.frag.spv` but dvui's build.zig doesn't attach them to that
+/// module, only to its built-in wio one. Compile them the same way dvui does.
+fn addDvuiVulkanShaders(
+    b: *std.Build,
+    dvui_dep: *std.Build.Dependency,
+    renderer_mod: *std.Build.Module,
+) void {
+    // spirv32: spirv64 would require PhysicalStorageBufferAddresses and Int64
+    const shader_target = b.resolveTargetQuery(.{
+        .cpu_arch = .spirv32,
+        .os_tag = .vulkan,
+        .cpu_model = .{ .explicit = &std.Target.spirv.cpu.generic },
+        .ofmt = .spirv,
+    });
+    for ([_][]const u8{ "vert", "frag" }) |stage| {
+        const obj = b.addObject(.{
+            .name = b.fmt("dvui.{s}", .{stage}),
+            .root_module = b.createModule(.{
+                .root_source_file = dvui_dep.path(b.fmt(
+                    "src/backends/render/vulkan/dvui.{s}.zig",
+                    .{stage},
+                )),
+                .target = shader_target,
+                .optimize = .small,
+            }),
+            .use_llvm = false,
+        });
+        renderer_mod.addAnonymousImport(
+            b.fmt("dvui.{s}.spv", .{stage}),
+            .{ .root_source_file = obj.getEmittedBin() },
+        );
+    }
+}
+
 /// Compiles a GLSL shader to SPIR-V with glslc (from the Vulkan SDK) and installs it
 /// as `bin/assets/shaders/<file name>.spv`, e.g. `voxel.vert.spv`.
 fn addShader(b: *std.Build, optimize: std.builtin.OptimizeMode, source: []const u8) void {
     const name = b.fmt("{s}.spv", .{std.fs.path.basename(source)});
     const glslc = b.addSystemCommand(&.{ "glslc", "--target-env=vulkan1.3" });
-    if (optimize != .Debug) glslc.addArg("-O") else glslc.addArg("-g");
+    if (optimize != .debug) glslc.addArg("-O") else glslc.addArg("-g");
     glslc.addArg("-o");
     const spv = glslc.addOutputFileArg(name);
     glslc.addFileArg(b.path(source));
-    b.getInstallStep().dependOn(&b.addInstallFileWithDir(spv, .bin, b.fmt("assets/shaders/{s}", .{name})).step);
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(
+        spv,
+        .bin,
+        b.fmt("assets/shaders/{s}", .{name}),
+    ).step);
 }
