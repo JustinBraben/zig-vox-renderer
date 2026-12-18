@@ -15,6 +15,8 @@
 //! u16 item, u8 count, u16 durability for every inventory slot; since version 4, u8 hunger;
 //! since version 5, the four armor slots like the inventory's.
 //!
+//! `listWorlds` finds the worlds that were played, for the world picker.
+//!
 //! entities.dat holds the chests and furnaces, as game/Containers.zig encodes them,
 //! then the dropped items, as game/Items.zig does.
 
@@ -175,8 +177,12 @@ pub fn writePlayer(self: *Save, player: Player) !void {
 /// The player as last written, or null when there is none (or it can't be read).
 pub fn readPlayer(self: *Save) ?Player {
     const dir = self.dir orelse return null;
+    return readPlayerIn(self.io, dir);
+}
+
+fn readPlayerIn(io: Io, dir: Io.Dir) ?Player {
     var buf: [2 * player_size]u8 = undefined;
-    const data = dir.readFile(self.io, "player.dat", &buf) catch return null;
+    const data = dir.readFile(io, "player.dat", &buf) catch return null;
     var r: Reader = .{ .data = data };
     const player = readPlayerData(&r) catch {
         log.warn("player.dat is damaged; starting at the spawn point", .{});
@@ -223,6 +229,50 @@ fn readPlayerData(r: *Reader) !Player {
     }
     player.inventory.sanitize();
     return player;
+}
+
+/// A saved world, for the world picker.
+pub const WorldInfo = struct {
+    seed: u64,
+    creative: bool,
+    /// when its player was last saved
+    played: Io.Timestamp,
+};
+
+/// The seed of a world folder's name ("world-<seed>"), or null for any other name.
+pub fn parseWorldName(name: []const u8) ?u64 {
+    const prefix = "world-";
+    if (!std.mem.startsWith(u8, name, prefix)) return null;
+    const digits = name[prefix.len..];
+    if (digits.len == 0) return null;
+    for (digits) |ch| if (!std.ascii.isDigit(ch)) return null;
+    return std.fmt.parseInt(u64, digits, 10) catch null;
+}
+
+/// The worlds in `saves` with a saved player, most recently played first.
+/// Free the result with `allocator`.
+pub fn listWorlds(io: Io, allocator: Allocator, saves: Io.Dir) ![]WorldInfo {
+    var list: std.ArrayList(WorldInfo) = .empty;
+    errdefer list.deinit(allocator);
+    const dir = try saves.openDir(io, ".", .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .directory) continue;
+        const seed = parseWorldName(entry.name) orelse continue;
+        const world = dir.openDir(io, entry.name, .{}) catch continue;
+        defer world.close(io);
+        const player = readPlayerIn(io, world) orelse continue;
+        const stat = world.statFile(io, "player.dat", .{}) catch continue;
+        try list.append(allocator, .{ .seed = seed, .creative = player.creative, .played = stat.mtime });
+    }
+    std.mem.sort(WorldInfo, list.items, {}, playedLater);
+    return list.toOwnedSlice(allocator);
+}
+
+fn playedLater(_: void, a: WorldInfo, b: WorldInfo) bool {
+    if (a.played.nanoseconds != b.played.nanoseconds) return a.played.nanoseconds > b.played.nanoseconds;
+    return a.seed < b.seed;
 }
 
 /// Writes `data` as entities.dat (see game/Containers.zig).
@@ -456,6 +506,40 @@ test "saved chunks and the player come back after reopening" {
     defer other.deinit();
     try testing.expectEqual(null, try other.load(testing.allocator, .{ .x = 3, .y = 0, .z = 3 }));
     try testing.expectEqual(null, other.readPlayer());
+}
+
+test "world folder names" {
+    try testing.expectEqual(42, parseWorldName("world-42"));
+    try testing.expectEqual(0, parseWorldName("world-0"));
+    try testing.expectEqual(null, parseWorldName("world-"));
+    try testing.expectEqual(null, parseWorldName("world-+5"));
+    try testing.expectEqual(null, parseWorldName("world-12a"));
+    try testing.expectEqual(null, parseWorldName("world-99999999999999999999999"));
+    try testing.expectEqual(null, parseWorldName("other"));
+}
+
+test "only worlds with a player are listed" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        var a = try open(testing.io, testing.allocator, tmp.dir, 7);
+        defer a.deinit();
+        try a.writePlayer(.{ .position = .{ 0, 0, 0 }, .yaw = 0, .pitch = 0, .flying = false, .time_of_day = 12, .creative = false });
+        var b = try open(testing.io, testing.allocator, tmp.dir, 8);
+        defer b.deinit();
+        try b.writePlayer(.{ .position = .{ 0, 0, 0 }, .yaw = 0, .pitch = 0, .flying = false, .time_of_day = 12 });
+        // opened but never played
+        var c = try open(testing.io, testing.allocator, tmp.dir, 9);
+        defer c.deinit();
+    }
+    try tmp.dir.createDirPath(testing.io, "not-a-world");
+    const worlds = try listWorlds(testing.io, testing.allocator, tmp.dir);
+    defer testing.allocator.free(worlds);
+    try testing.expectEqual(2, worlds.len);
+    for (worlds) |w| {
+        try testing.expect(w.seed == 7 or w.seed == 8);
+        try testing.expectEqual(w.seed == 8, w.creative);
+    }
 }
 
 test "a version 1 player loads in creative with full health" {
