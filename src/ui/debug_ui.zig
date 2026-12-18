@@ -179,8 +179,8 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         );
         // after peaceful, which may take shades and so move the player's body
         const player = game.body();
-        const p = player.position;
-        const v = player.velocity;
+        const p = player.motion.position;
+        const v = player.motion.velocity;
         dvui.label(@src(), "feet {d:.2} {d:.2} {d:.2}", .{ p[0], p[1], p[2] }, .{});
         dvui.label(
             @src(),

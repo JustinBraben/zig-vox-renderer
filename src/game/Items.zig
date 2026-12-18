@@ -12,6 +12,7 @@ const Stack = @import("item.zig").Stack;
 const Inventory = @import("Inventory.zig");
 const sprites = @import("../gfx.zig").sprites;
 const Player = @import("../Player.zig");
+const Motion = @import("../Motion.zig");
 const entities = @import("entities.zig");
 const Entity = entities.Entity;
 const Registry = entities.Registry;
@@ -36,10 +37,8 @@ const reach_vertical = 1.0;
 
 pub const Item = struct {
     stack: Stack,
-    /// bottom center
-    position: Pos,
-    prev_position: Pos,
-    velocity: Pos,
+    /// position: the bottom center
+    motion: Motion,
     /// seconds since it was dropped
     age: f32 = 0,
     /// seconds after dropping before it can be picked up
@@ -57,9 +56,7 @@ pub fn spawn(
     errdefer registry.destroy(e);
     _ = try registry.emplace(Item, e, .{
         .stack = stack,
-        .position = position,
-        .prev_position = position,
-        .velocity = velocity,
+        .motion = .init(position, velocity),
         .pickup_delay = pickup_delay,
     });
     return e;
@@ -92,9 +89,9 @@ pub fn step(registry: *Registry, world: anytype, dt: f64) void {
 }
 
 fn move(item: *Item, world: anytype, dt: f64) void {
-    item.prev_position = item.position;
-    const p = &item.position;
-    const v = &item.velocity;
+    item.motion.startStep();
+    const p = &item.motion.position;
+    const v = &item.motion.velocity;
     const cell = floor3(p.* + Pos{ 0, half, 0 });
     // a block placed on top of it pushes it up out of the way
     if (world.isSolid(cell[0], cell[1], cell[2])) {
@@ -152,7 +149,7 @@ pub fn collect(registry: *Registry, player: *const Player, inventory: *Inventory
     var it = registry.view(.{Item});
     while (it.next()) |e| {
         const item = it.get(Item, e);
-        if (item.age < item.pickup_delay or !inReach(player, item.position)) continue;
+        if (item.age < item.pickup_delay or !inReach(player, item.motion.position)) continue;
         const left = inventory.addStack(item.stack);
         picked += item.stack.count - left;
         if (left == 0) {
@@ -165,7 +162,7 @@ pub fn collect(registry: *Registry, player: *const Player, inventory: *Inventory
 }
 
 fn inReach(player: *const Player, p: Pos) bool {
-    const d = p - player.position;
+    const d = p - player.motion.position;
     const side = Player.half_width + reach_side;
     return @abs(d[0]) <= side and @abs(d[2]) <= side and
         d[1] >= -reach_vertical and d[1] <= Player.height + reach_vertical;
@@ -181,7 +178,7 @@ pub fn draw(
     light: anytype,
 ) void {
     for (registry.storageConst(Item).values.items) |item| {
-        const p = item.prev_position + (item.position - item.prev_position) * @as(Pos, @splat(alpha));
+        const p = item.motion.interpolated(alpha);
         const bob = 0.05 * (1 + @sin(item.age * 2.5));
         const rel: @Vector(3, f32) = @floatCast(p - camera);
         const center = [3]f32{ rel[0], rel[1] + half + bob, rel[2] };
@@ -213,8 +210,8 @@ pub fn encode(registry: *const Registry, allocator: Allocator, out: *std.ArrayLi
         try appendInt(allocator, out, u16, @backingInt(item.stack.item));
         try appendInt(allocator, out, u8, item.stack.count);
         try appendInt(allocator, out, u16, item.stack.durability);
-        inline for (0..3) |i| try appendInt(allocator, out, u64, @bitCast(item.position[i]));
-        inline for (0..3) |i| try appendInt(allocator, out, u64, @bitCast(item.velocity[i]));
+        inline for (0..3) |i| try appendInt(allocator, out, u64, @bitCast(item.motion.position[i]));
+        inline for (0..3) |i| try appendInt(allocator, out, u64, @bitCast(item.motion.velocity[i]));
         try appendInt(allocator, out, u32, @bitCast(item.age));
         try appendInt(allocator, out, u32, @bitCast(item.pickup_delay));
     }
@@ -311,9 +308,9 @@ test "falls, lands and slides to a stop" {
     const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 3, 0.5 }, .{ 0, 2, -3 }, 0);
     simulate(&reg, 3);
     const item = reg.get(Item, e);
-    try testing.expectEqual(0, item.position[1]);
-    try testing.expectApproxEqAbs(0, item.velocity[2], 1e-3);
-    try testing.expect(item.position[2] < 0);
+    try testing.expectEqual(0, item.motion.position[1]);
+    try testing.expectApproxEqAbs(0, item.motion.velocity[2], 1e-3);
+    try testing.expect(item.motion.position[2] < 0);
 }
 
 test "a wall stops it" {
@@ -321,7 +318,7 @@ test "a wall stops it" {
     defer reg.deinit();
     const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 10, 0, 0 }, 0);
     simulate(&reg, 1);
-    try testing.expect(reg.get(Item, e).position[0] <= 2 - half);
+    try testing.expect(reg.get(Item, e).motion.position[0] <= 2 - half);
 }
 
 test "sinks slowly in water" {
@@ -329,8 +326,8 @@ test "sinks slowly in water" {
     defer reg.deinit();
     const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 4.5, 10.5 }, .{ 0, 0, 0 }, 0);
     simulate(&reg, 1);
-    try testing.expect(reg.get(Item, e).position[1] > 4.5 - water_sink_speed - 0.01);
-    try testing.expect(reg.get(Item, e).velocity[1] >= -water_sink_speed);
+    try testing.expect(reg.get(Item, e).motion.position[1] > 4.5 - water_sink_speed - 0.01);
+    try testing.expect(reg.get(Item, e).motion.velocity[1] >= -water_sink_speed);
 }
 
 test "is pushed up out of a block placed on it" {
@@ -346,7 +343,7 @@ test "is pushed up out of a block placed on it" {
     defer reg.deinit();
     const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
     step(&reg, Walled{}, 1.0 / 60.0);
-    try testing.expectEqual(1, reg.get(Item, e).position[1]);
+    try testing.expectEqual(1, reg.get(Item, e).motion.position[1]);
 }
 
 test "picked up after the delay, partly when the inventory is nearly full" {

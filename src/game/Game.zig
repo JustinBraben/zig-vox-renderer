@@ -237,7 +237,7 @@ pub fn step(self: *Game, world: anytype, dt: f64) Events {
     const seconds: f32 = @floatCast(dt);
     hp.tick(seconds);
     if (self.mode == .survival and !player.flying) {
-        const d = player.position - player.prev_position;
+        const d = player.motion.moved();
         const moved: f32 = @floatCast(@sqrt(d[0] * d[0] + d[2] * d[2]));
         const sprinting = moved / seconds > (Player.walk_speed + Player.sprint_speed) / 2.0;
         self.exhaust(seconds * exhaustion_idle + moved * @as(f32, if (sprinting) exhaustion_sprint else exhaustion_walk));
@@ -280,7 +280,7 @@ pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
     self.hurt(self.inventory.absorb(ev.damage));
     // shades spawning or going away may have moved the player's body
     const player = self.body();
-    player.velocity += ev.knock;
+    player.motion.velocity += ev.knock;
     player.on_ground = false;
 }
 
@@ -880,7 +880,7 @@ test "falls hurt in survival only; dying respawns with full health" {
     }
     try testing.expect(died);
     try testing.expectEqual(max_health, game.health().points);
-    try testing.expectEqual(0.5, game.body().position[0]);
+    try testing.expectEqual(0.5, game.body().motion.position[0]);
 }
 
 test "heals over time in survival" {
@@ -1177,7 +1177,7 @@ test "shades hurt and push the player; swords kill them faster and they drop coa
     const first = try game.mobs.spawn(&game.registry, .{ 1.5, 0, 0.5 });
     try game.stepMobs(&world, 1, test_dt);
     try testing.expectEqual(max_health - Mobs.attack_damage, game.health().points);
-    try testing.expect(game.body().velocity[0] < 0);
+    try testing.expect(game.body().motion.velocity[0] < 0);
 
     // by hand it takes a hit per health point; a crystal sword three
     var hits: usize = 0;
@@ -1301,7 +1301,7 @@ test "the player's entity outlives shades coming and going, and clearing the res
     );
     _ = try Items.spawn(&game.registry, .of(.dirt, 1), .{ 1, 2, 3 }, .{ 0, 0, 0 }, 0);
     _ = try game.containers.getOrCreate(&game.registry, .{ 4, 5, 6 }, .chest);
-    try testing.expectEqual(Pos{ 7.5, 3, 0.5 }, game.body().position);
+    try testing.expectEqual(Pos{ 7.5, 3, 0.5 }, game.body().motion.position);
 
     game.clearEntities();
     try testing.expect(game.registry.valid(game.player));
@@ -1309,6 +1309,6 @@ test "the player's entity outlives shades coming and going, and clearing the res
     try testing.expectEqual(0, Mobs.count(&game.registry));
     try testing.expectEqual(0, Items.count(&game.registry));
     try testing.expectEqual(null, game.containers.get(.{ 4, 5, 6 }));
-    try testing.expectEqual(Pos{ 7.5, 3, 0.5 }, game.body().position);
+    try testing.expectEqual(Pos{ 7.5, 3, 0.5 }, game.body().motion.position);
     try testing.expectEqual(9, game.health().points);
 }

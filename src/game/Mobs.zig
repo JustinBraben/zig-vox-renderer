@@ -127,7 +127,7 @@ pub fn step(
                 if (count(registry) >= max_count) break;
                 if (self.findSpawn(
                     world,
-                    player.position,
+                    player.motion.position,
                     env,
                 )) |p| _ = try self.spawn(
                     registry,
@@ -142,7 +142,7 @@ pub fn step(
     while (it.next()) |e| {
         const body = it.get(Body, e);
         const health = it.get(Health, e);
-        const d = player.position - body.position;
+        const d = player.motion.position - body.motion.position;
         const far = @sqrt(d[0] * d[0] + d[2] * d[2]) > despawn_distance;
         if (far or health.dead()) {
             registry.destroy(e);
@@ -179,7 +179,7 @@ fn think(
     health.tick(seconds);
     mob.attack_timer = @max(mob.attack_timer - seconds, 0);
 
-    const d = player.position - body.position;
+    const d = player.motion.position - body.motion.position;
     const flat: f32 = @floatCast(@sqrt(d[0] * d[0] + d[2] * d[2]));
     const chasing = hostile and !player.flying and flat < chase_distance and @abs(d[1]) < chase_height;
     var input: Player.Input = .{};
@@ -200,9 +200,9 @@ fn think(
     if (health.hurting()) input.forward = 0;
     input.jump = mob.stuck or body.in_water;
 
-    const before = body.position;
+    const before = body.motion.position;
     body.step(world, input, mob.yaw, 0, seconds);
-    const moved = body.position - before;
+    const moved = body.motion.position - before;
     const walked: f32 = @floatCast(@sqrt(moved[0] * moved[0] + moved[2] * moved[2]));
     mob.stride += walked;
     // walking into a wall: barely moving although it means to
@@ -211,7 +211,7 @@ fn think(
 
     // burns away in daylight under the open sky
     if (env.daylight > 0.5) {
-        const head = floor3(body.position + Pos{ 0, Player.height - 0.1, 0 });
+        const head = floor3(body.motion.position + Pos{ 0, Player.height - 0.1, 0 });
         const light = world.getLight(head[0], head[1], head[2]) orelse 0;
         if (light >> 4 == 15) {
             mob.burn_timer += seconds;
@@ -223,7 +223,7 @@ fn think(
         }
     }
 
-    if (chasing and mob.attack_timer == 0 and inReach(body.position, player.position)) {
+    if (chasing and mob.attack_timer == 0 and inReach(body.motion.position, player.motion.position)) {
         mob.attack_timer = attack_cooldown;
         events.damage += attack_damage;
         const away = if (flat > 0.01) d / @as(Pos, @splat(flat)) else Pos{ 0, 0, 0 };
@@ -292,7 +292,7 @@ pub fn raycast(registry: *const Registry, origin: Pos, dir: math.Vec3, reach: f3
     var best: ?Hit = null;
     var it = registry.viewConst(.{ Body, Shade });
     while (it.next()) |e| {
-        const p = it.get(Body, e).position;
+        const p = it.get(Body, e).motion.position;
         const lo = Pos{ p[0] - Player.half_width, p[1], p[2] - Player.half_width };
         const hi = Pos{ p[0] + Player.half_width, p[1] + Player.height, p[2] + Player.half_width };
         var near: f64 = 0;
@@ -329,13 +329,13 @@ pub fn hit(registry: *Registry, e: Entity, damage: u8, dir: math.Vec3) ?Pos {
     health.hurt(damage, hurt_seconds);
     const flat = @sqrt(dir[0] * dir[0] + dir[2] * dir[2]);
     if (flat > 0.01) {
-        body.velocity[0] = dir[0] / flat * knockback;
-        body.velocity[2] = dir[2] / flat * knockback;
+        body.motion.velocity[0] = dir[0] / flat * knockback;
+        body.motion.velocity[2] = dir[2] / flat * knockback;
     }
-    body.velocity[1] = knockback_up;
+    body.motion.velocity[1] = knockback_up;
     body.on_ground = false;
     if (!health.dead()) return null;
-    const at = body.position;
+    const at = body.motion.position;
     registry.destroy(e);
     return at;
 }
@@ -362,7 +362,7 @@ pub fn draw(
         const body = it.get(Body, e);
         const mob = it.get(Shade, e);
         const health = it.get(Health, e);
-        const p = body.prev_position + (body.position - body.prev_position) * @as(Pos, @splat(alpha));
+        const p = body.motion.interpolated(alpha);
         const origin: math.Vec3 = @floatCast(p - camera);
         const brightness = light.at(p + Pos{ 0, 1, 0 });
         const rad = std.math.degreesToRadians(mob.yaw);
@@ -496,8 +496,8 @@ test "a far away player isn't chased, and a very far one makes it vanish" {
         0,
         (try mobs.step(&reg, TestWorld{ .light = 0x0f }, player, true, night, test_dt)).damage,
     );
-    try testing.expect(reg.get(Body, shade).position[0] > 30);
-    player.position = .{ 200, 0, 0 };
+    try testing.expect(reg.get(Body, shade).motion.position[0] > 30);
+    player.motion.position = .{ 200, 0, 0 };
     _ = try mobs.step(&reg, TestWorld{ .light = 0x0f }, player, true, night, test_dt);
     try testing.expect(!reg.valid(shade));
     try testing.expectEqual(0, count(&reg));
@@ -534,7 +534,7 @@ test "the ray finds the nearest shade; hits push it back and kill it" {
     try testing.expectEqual(null, raycast(&reg, eye, .{ 1, 0, 0 }, 5));
 
     try testing.expectEqual(null, hit(&reg, near, 10, .{ 0, 0, -1 }));
-    try testing.expect(reg.get(Body, near).velocity[2] < 0);
+    try testing.expect(reg.get(Body, near).motion.velocity[2] < 0);
     try testing.expect(hit(&reg, near, 10, .{ 0, 0, -1 }) != null);
     try testing.expect(!reg.valid(near) and reg.valid(far));
     try testing.expectEqual(1, count(&reg));

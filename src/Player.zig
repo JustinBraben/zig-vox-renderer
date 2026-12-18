@@ -5,6 +5,7 @@
 const std = @import("std");
 const math = @import("math.zig");
 const Vec3 = math.Vec3;
+const Motion = @import("Motion.zig");
 const Pos = @Vector(3, f64);
 
 const Player = @This();
@@ -43,10 +44,8 @@ pub const Input = struct {
     fly_speed: f32 = 24,
 };
 
-/// feet: center of the bottom of the box
-position: Pos,
-prev_position: Pos,
-velocity: Pos = .{ 0, 0, 0 },
+/// position: the feet, at the center of the bottom of the box
+motion: Motion,
 on_ground: bool = false,
 /// some of the body is in water (as of the last step)
 in_water: bool = false,
@@ -57,15 +56,15 @@ fall_peak: ?f64 = null,
 landing: ?f64 = null,
 
 pub fn init(position: Pos) Player {
-    return .{ .position = position, .prev_position = position };
+    return .{ .motion = .init(position, .{ 0, 0, 0 }) };
 }
 
 /// Advances one fixed step. `world.isSolid(x, y, z) bool` decides what blocks movement,
 /// `world.isWater(x, y, z) bool` where the player swims.
 pub fn step(self: *Player, world: anytype, input: Input, yaw: f32, pitch: f32, dt: f64) void {
-    self.prev_position = self.position;
+    self.motion.startStep();
     if (self.flying) return self.fly(input, yaw, pitch, dt);
-    self.in_water = touchesWater(world, self.position);
+    self.in_water = touchesWater(world, self.motion.position);
 
     // horizontal movement only follows the yaw, so looking down doesn't slow you down
     const forward = math.fromDirection(yaw, 0);
@@ -78,29 +77,29 @@ pub fn step(self: *Player, world: anytype, input: Input, yaw: f32, pitch: f32, d
     const blend = 1 - @exp(-accel * dt);
     inline for (.{ 0, 2 }) |axis| {
         const target = @as(f64, wish[axis]) * speed;
-        self.velocity[axis] += (target - self.velocity[axis]) * blend;
+        self.motion.velocity[axis] += (target - self.motion.velocity[axis]) * blend;
     }
 
     if (self.in_water) {
         // sink slowly; holding jump swims up
-        self.velocity[1] = @max(self.velocity[1] - water_gravity * dt, -sink_speed);
-        if (input.jump) self.velocity[1] = @min(self.velocity[1] + swim_up_accel * dt, swim_up_speed);
+        self.motion.velocity[1] = @max(self.motion.velocity[1] - water_gravity * dt, -sink_speed);
+        if (input.jump) self.motion.velocity[1] = @min(self.motion.velocity[1] + swim_up_accel * dt, swim_up_speed);
     } else {
-        if (input.jump and self.on_ground) self.velocity[1] = jump_speed;
-        self.velocity[1] = @max(self.velocity[1] - gravity * dt, -terminal_speed);
+        if (input.jump and self.on_ground) self.motion.velocity[1] = jump_speed;
+        self.motion.velocity[1] = @max(self.motion.velocity[1] - gravity * dt, -terminal_speed);
     }
 
     // one axis at a time, so blocked movement slides along walls
     self.on_ground = false;
-    inline for (.{ 1, 0, 2 }) |axis| self.moveAxis(world, axis, self.velocity[axis] * dt);
+    inline for (.{ 1, 0, 2 }) |axis| self.moveAxis(world, axis, self.motion.velocity[axis] * dt);
 
     if (self.in_water) {
         self.fall_peak = null;
     } else if (self.on_ground) {
-        if (self.fall_peak) |peak| self.landing = peak - self.position[1];
+        if (self.fall_peak) |peak| self.landing = peak - self.motion.position[1];
         self.fall_peak = null;
     } else {
-        self.fall_peak = @max(self.fall_peak orelse self.prev_position[1], self.position[1]);
+        self.fall_peak = @max(self.fall_peak orelse self.motion.prev_position[1], self.motion.position[1]);
     }
 }
 
@@ -112,13 +111,13 @@ pub fn takeLanding(self: *Player) ?f64 {
 
 /// Camera position, interpolated `alpha` (0..1) of the way from the previous step.
 pub fn eye(self: *const Player, alpha: f64) Pos {
-    const p = self.prev_position + (self.position - self.prev_position) * @as(Pos, @splat(alpha));
+    const p = self.motion.interpolated(alpha);
     return p + Pos{ 0, eye_height, 0 };
 }
 
 /// Whether the block at (x, y, z) overlaps the player's box.
 pub fn intersectsBlock(self: *const Player, x: i32, y: i32, z: i32) bool {
-    const b = bounds(self.position);
+    const b = bounds(self.motion.position);
     const cell = [3]f64{ @floatFromInt(x), @floatFromInt(y), @floatFromInt(z) };
     inline for (0..3) |i| {
         if (b.max[i] <= cell[i] or b.min[i] >= cell[i] + 1) return false;
@@ -143,12 +142,12 @@ fn fly(self: *Player, input: Input, yaw: f32, pitch: f32, dt: f64) void {
         input.right,
     ) + Vec3{ 0, input.up, 0 };
     if (math.length(dir) == 0) {
-        self.velocity = .{ 0, 0, 0 };
+        self.motion.velocity = .{ 0, 0, 0 };
         return;
     }
     const speed = input.fly_speed * @as(f32, if (input.sprint) 4 else 1);
-    self.velocity = @floatCast(math.scale(math.normalize(dir), speed));
-    self.position += self.velocity * @as(Pos, @splat(dt));
+    self.motion.velocity = @floatCast(math.scale(math.normalize(dir), speed));
+    self.motion.position += self.motion.velocity * @as(Pos, @splat(dt));
 }
 
 /// Whether the water reaches the feet or the middle of the body at `p`.
@@ -174,8 +173,8 @@ fn bounds(p: Pos) Box {
 /// (at most 1 block at terminal speed and 60 Hz), so nothing is skipped over.
 fn moveAxis(self: *Player, world: anytype, comptime axis: usize, delta: f64) void {
     if (delta == 0) return;
-    self.position[axis] += delta;
-    const b = bounds(self.position);
+    self.motion.position[axis] += delta;
+    const b = bounds(self.motion.position);
 
     // blocks overlapping the box; the epsilon keeps flush contact from counting as overlap
     const eps = 1e-6;
@@ -208,12 +207,12 @@ fn moveAxis(self: *Player, world: anytype, comptime axis: usize, delta: f64) voi
     const cell: f64 = @floatFromInt(blocked orelse return);
     const extent: [2]f64 = if (axis == 1) .{ 0, height } else .{ half_width, half_width };
     if (delta > 0) {
-        self.position[axis] = cell - extent[1];
+        self.motion.position[axis] = cell - extent[1];
     } else {
-        self.position[axis] = cell + 1 + extent[0];
+        self.motion.position[axis] = cell + 1 + extent[0];
         if (axis == 1) self.on_ground = true;
     }
-    self.velocity[axis] = 0;
+    self.motion.velocity[axis] = 0;
 }
 
 /// Solid below y = 0, a wall at x >= 3 and a ceiling at y >= 4 for z >= 5.
@@ -247,9 +246,9 @@ fn simulate(p: *Player, input: Input, seconds: f64) void {
 test "falls and lands on the floor" {
     var p = Player.init(.{ 0.5, 10, 0.5 });
     simulate(&p, .{}, 2);
-    try std.testing.expectEqual(@as(f64, 0), p.position[1]);
+    try std.testing.expectEqual(@as(f64, 0), p.motion.position[1]);
     try std.testing.expect(p.on_ground);
-    try std.testing.expectEqual(@as(f64, 0), p.velocity[1]);
+    try std.testing.expectEqual(@as(f64, 0), p.motion.velocity[1]);
 }
 
 test "a wall stops walking" {
@@ -257,7 +256,7 @@ test "a wall stops walking" {
     // yaw 90 faces +X
     const dt = 1.0 / 60.0;
     for (0..180) |_| p.step(TestWorld{}, .{ .forward = 1 }, 90, 0, dt);
-    try std.testing.expectApproxEqAbs(@as(f64, 3 - half_width), p.position[0], 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 3 - half_width), p.motion.position[0], 1e-9);
     try std.testing.expect(p.on_ground);
 }
 
@@ -272,7 +271,7 @@ test "jumps only from the ground, about 1.25 blocks high" {
     for (0..60) |_| {
         // holding jump in the air does nothing
         p.step(TestWorld{}, .{ .jump = true }, 0, 0, dt);
-        peak = @max(peak, p.position[1]);
+        peak = @max(peak, p.motion.position[1]);
         if (p.on_ground) break;
     }
     try std.testing.expect(peak > 1.1 and peak < 1.4);
@@ -284,7 +283,7 @@ test "bumps its head on a ceiling" {
     p.on_ground = true;
     p.step(TestWorld{}, .{ .jump = true }, 0, 0, 1.0 / 60.0);
     simulate(&p, .{}, 0.3);
-    try std.testing.expect(p.position[1] + height <= 4);
+    try std.testing.expect(p.motion.position[1] + height <= 4);
 }
 
 test "block intersection" {
@@ -322,12 +321,12 @@ test "sinks slowly in water and swims up while jump is held" {
     var p = Player.init(.{ 0.5, 6, 0.5 });
     for (0..30) |_| {
         p.step(PoolWorld{}, .{}, 0, 0, dt);
-        try std.testing.expect(p.velocity[1] >= -sink_speed);
+        try std.testing.expect(p.motion.velocity[1] >= -sink_speed);
     }
     try std.testing.expect(p.in_water);
-    const sunk = p.position[1];
+    const sunk = p.motion.position[1];
     try std.testing.expect(sunk < 6 and sunk > 6 - sink_speed * 0.5);
 
     for (0..60) |_| p.step(PoolWorld{}, .{ .jump = true }, 0, 0, dt);
-    try std.testing.expect(p.position[1] > sunk + 1);
+    try std.testing.expect(p.motion.position[1] > sunk + 1);
 }

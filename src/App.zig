@@ -1008,7 +1008,7 @@ fn saveGame(
     for (game.craft ++ [1]@import("game.zig").Stack{game.cursor}) |stack| _ = inventory.addStack(stack);
     const player = game.bodyConst();
     world.savePlayer(.{
-        .position = player.position,
+        .position = player.motion.position,
         .yaw = camera.yaw,
         .pitch = camera.pitch,
         .flying = player.flying,
