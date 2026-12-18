@@ -1247,7 +1247,7 @@ fn loadVulkanLibrary(environ: *std.process.Environ.Map) bool {
 
     if (environ.get("VULKAN_SDK")) |sdk| {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
-        if (std.fmt.bufPrintZ(&buf, "{s}/lib/libvulkan.1.dylib", .{sdk})) |path| {
+        if (std.mem.printSentinel(&buf, "{s}/lib/libvulkan.1.dylib", .{sdk}, 0)) |path| {
             if (c.SDL_Vulkan_LoadLibrary(path.ptr)) {
                 log.info("loaded Vulkan loader from {s}", .{path});
                 return true;

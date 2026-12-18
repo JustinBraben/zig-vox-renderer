@@ -319,16 +319,16 @@ fn createLogicalDevice(self: *VulkanContext) !void {
         self.allocator,
     );
     defer self.allocator.free(extensions);
+    // Hard-coded: some vk.xml registries mark this extension disabled, so the generated
+    // bindings may lack it, yet MoltenVK still reports it and requires it to be enabled.
+    const portability_subset_name = "VK_KHR_portability_subset";
     for (extensions) |extension| {
         if (std.mem.eql(
             u8,
             std.mem.sliceTo(&extension.extension_name, 0),
-            vk.device_extensions.khr_portability_subset.name,
+            portability_subset_name,
         )) {
-            try enabled_extensions.append(
-                self.allocator,
-                vk.device_extensions.khr_portability_subset.name,
-            );
+            try enabled_extensions.append(self.allocator, portability_subset_name);
         }
     }
 
