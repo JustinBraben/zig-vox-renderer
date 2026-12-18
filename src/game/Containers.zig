@@ -126,12 +126,6 @@ pub fn clear(self: *Containers, registry: *Registry) void {
     self.map.clearRetainingCapacity();
 }
 
-/// Forgets every container without destroying them, for when the whole registry was
-/// cleared.
-pub fn forget(self: *Containers) void {
-    self.map.clearRetainingCapacity();
-}
-
 /// The container at `pos`, if there is one.
 pub fn get(self: *const Containers, pos: [3]i32) ?Entity {
     return self.map.get(pos);

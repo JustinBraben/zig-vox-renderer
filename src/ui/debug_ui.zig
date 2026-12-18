@@ -10,7 +10,6 @@ const Lod = @import("../world.zig").Lod;
 const Chunk = @import("../world.zig").Chunk;
 const ItemId = @import("../game.zig").ItemId;
 const raycast = @import("../world.zig").raycast;
-const Player = @import("../Player.zig");
 const Game = @import("../game.zig").Game;
 const Items = @import("../game.zig").Items;
 const Mobs = @import("../game.zig").Mobs;
@@ -33,7 +32,7 @@ pub const Actions = struct {
     volume_changed: bool = false,
 };
 
-pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Actions {
+pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
     var actions: Actions = .{};
 
     var float = dvui.floatingWindow(@src(), .{}, .{
@@ -149,19 +148,13 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
                 game.mode == .survival,
                 "Survival",
                 .{},
-            )) game.setMode(
-                .survival,
-                player,
-            );
+            )) game.setMode(.survival);
             if (dvui.radio(
                 @src(),
                 game.mode == .creative,
                 "Creative",
                 .{},
-            )) game.setMode(
-                .creative,
-                player,
-            );
+            )) game.setMode(.creative);
         }
         {
             var peaceful = game.peaceful;
@@ -175,15 +168,17 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
         if (game.mode == .survival) dvui.label(
             @src(),
             "health {d} / {d}",
-            .{ game.health.points, Game.max_health },
+            .{ game.health().points, Game.max_health },
             .{},
         );
         if (game.mode == .survival) dvui.label(
             @src(),
             "hunger {d} / {d}",
-            .{ game.hunger, Game.max_hunger },
+            .{ game.hunger().points, Game.max_hunger },
             .{},
         );
+        // after peaceful, which may take shades and so move the player's body
+        const player = game.body();
         const p = player.position;
         const v = player.velocity;
         dvui.label(@src(), "feet {d:.2} {d:.2} {d:.2}", .{ p[0], p[1], p[2] }, .{});
@@ -221,8 +216,8 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
             .{},
         );
         if (game.mode == .creative) {
-            var flying = player.flying;
-            if (dvui.checkbox(@src(), &flying, "Fly (F)", .{})) player.setFlying(flying);
+            var flying = game.body().flying;
+            if (dvui.checkbox(@src(), &flying, "Fly (F)", .{})) game.body().setFlying(flying);
             dvui.labelNoFmt(@src(), "Put in the selected slot:", .{}, .{});
             var grid = dvui.flexbox(@src(), .{}, .{ .expand = .horizontal });
             defer grid.deinit();

@@ -295,7 +295,7 @@ fn arrow(batch: *Batch, x: f32, y: f32, u: f32) void {
 const testing = std.testing;
 
 test "every slot is hit where it's drawn, and a full screen fits in a frame's batch" {
-    var game = Game.init(testing.allocator, .{ 0, 0, 0 });
+    var game = try Game.init(testing.allocator, .{ 0, 0, 0 });
     defer game.deinit();
     for (0..Inventory.size) |_| _ = game.inventory.add(.dirt, 64);
     for (std.enums.values(Game.Screen)) |screen| {
@@ -322,7 +322,7 @@ test "every slot is hit where it's drawn, and a full screen fits in a frame's ba
 }
 
 test "clicking moves stacks" {
-    var game = Game.init(testing.allocator, .{ 0, 0, 0 });
+    var game = try Game.init(testing.allocator, .{ 0, 0, 0 });
     defer game.deinit();
     game.inventory.slots[Inventory.hotbar] = .of(.log, 2);
     game.openScreen(.inventory);

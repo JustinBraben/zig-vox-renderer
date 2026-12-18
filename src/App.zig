@@ -100,7 +100,6 @@ menu: menu_ui.State,
 world: World,
 lod: Lod,
 game: Game,
-player: Player,
 camera: Camera,
 /// whether a world was picked; the title screen only shows the world, and never saves it
 in_world: bool,
@@ -324,17 +323,17 @@ pub fn init(
     errdefer self.lod.deinit();
 
     // stand on the terrain at the origin; the benchmark flies high above it instead
-    self.game = Game.init(gpa, spawnPoint(&self.world));
+    self.game = try Game.init(gpa, spawnPoint(&self.world));
     errdefer self.game.deinit();
-    self.player = Player.init(self.game.spawn);
-    self.camera = .{ .position = self.player.eye(1) };
+    self.camera = .{ .position = self.game.body().eye(1) };
     if (self.bench != null) {
-        self.game.setMode(.creative, &self.player);
-        self.player = .init(self.game.spawn + @Vector(3, f64){ 0, 40, 0 });
-        self.player.setFlying(true);
-        self.camera.position = self.player.eye(1);
+        self.game.setMode(.creative);
+        const player = self.game.body();
+        player.* = .init(self.game.spawn + @Vector(3, f64){ 0, 40, 0 });
+        player.setFlying(true);
+        self.camera.position = player.eye(1);
     } else {
-        restorePlayer(&self.world, &self.player, &self.camera, &self.settings, &self.game);
+        restorePlayer(&self.world, &self.camera, &self.settings, &self.game);
     }
     self.in_world = self.bench != null;
 
@@ -363,7 +362,7 @@ pub fn deinit(self: *App) void {
     // wait for the GPU before anything is destroyed
     device.deviceWaitIdle() catch {};
     // saved again on the way out, and every `autosave_interval_ns`
-    if (self.in_world) saveGame(&self.world, &self.player, &self.camera, &self.settings, &self.game);
+    if (self.in_world) saveGame(&self.world, &self.camera, &self.settings, &self.game);
 
     self.game.deinit();
     self.lod.deinit();
@@ -427,7 +426,6 @@ pub fn iterate(self: *App) !bool {
     const window = self.window;
     const gpa = self.gpa;
     const settings = &self.settings;
-    const player = &self.player;
     const camera = &self.camera;
     const game = &self.game;
     const world = &self.world;
@@ -492,7 +490,7 @@ pub fn iterate(self: *App) !bool {
             c.SDL_EVENT_KEY_DOWN => if (in_screen and !event.key.repeat) {
                 const sc = event.key.scancode;
                 if (sc == c.SDL_SCANCODE_ESCAPE or sc == c.SDL_SCANCODE_E) {
-                    try game.closeScreen(player, camera.forward());
+                    try game.closeScreen(camera.forward());
                     self.captured = setCaptured(window, true);
                 }
             } else if (self.captured and !event.key.repeat) {
@@ -503,9 +501,9 @@ pub fn iterate(self: *App) !bool {
                 } else if (sc == c.SDL_SCANCODE_E) {
                     game.openScreen(.inventory);
                 } else if (sc == c.SDL_SCANCODE_F) {
-                    if (game.mode == .creative) player.setFlying(!player.flying);
+                    if (game.mode == .creative) game.body().setFlying(!game.body().flying);
                 } else if (sc == c.SDL_SCANCODE_G) {
-                    game.setMode(if (game.mode == .creative) .survival else .creative, player);
+                    game.setMode(if (game.mode == .creative) .survival else .creative);
                 } else if (sc == c.SDL_SCANCODE_P) {
                     game.setPeaceful(!game.peaceful);
                 } else if (sc == c.SDL_SCANCODE_Q) {
@@ -590,19 +588,19 @@ pub fn iterate(self: *App) !bool {
         const hours = @min(dt_ms, 250) / 1000 / (settings.day_minutes * 60) * 24;
         settings.time_of_day = @mod(settings.time_of_day + hours, 24);
     }
-    const health_before = game.health.points;
+    const health_before = game.health().points;
     var picked = false;
     var died = false;
     while (self.physics_time >= physics_dt) : (self.physics_time -= physics_dt) {
-        player.step(world, input, camera.yaw, camera.pitch, physics_dt);
-        const events = game.step(world, player, physics_dt);
+        game.body().step(world, input, camera.yaw, camera.pitch, physics_dt);
+        const events = game.step(world, physics_dt);
         picked = picked or events.picked > 0;
         died = died or events.died;
-        try game.stepMobs(world, player, settings.daylight(), physics_dt);
+        try game.stepMobs(world, settings.daylight(), physics_dt);
     }
     if (picked) self.sounds.play(.pickup);
-    if (died or game.health.points < health_before) self.sounds.play(.hurt);
-    camera.position = player.eye(self.physics_time / physics_dt);
+    if (died or game.health().points < health_before) self.sounds.play(.hurt);
+    camera.position = game.body().eye(self.physics_time / physics_dt);
     if (!self.captured) self.break_held = false;
 
     // block interaction
@@ -623,15 +621,15 @@ pub fn iterate(self: *App) !bool {
         self.sounds.playDig();
     }
     if (self.place_block and !changed) {
-        const fed = .{ game.hunger, game.health.points };
-        changed = try game.use(world, player, self.target);
+        const fed = .{ game.hunger().points, game.health().points };
+        changed = try game.use(world, self.target);
         if (changed) self.sounds.play(.place);
-        if (game.hunger > fed[0] or game.health.points > fed[1]) self.sounds.play(.eat);
+        if (game.hunger().points > fed[0] or game.health().points > fed[1]) self.sounds.play(.eat);
     }
     if (self.target) |hit| {
         if (self.pick_block) game.pick(hit);
     }
-    if (self.throw_block) try game.throwHeld(player, camera.forward());
+    if (self.throw_block) try game.throwHeld(camera.forward());
     // a screen just opened (E, or right click on a crafting table) frees the mouse
     if (game.screen != null and self.captured) {
         self.captured = setCaptured(window, false);
@@ -708,12 +706,12 @@ pub fn iterate(self: *App) !bool {
     if (self.bench == null and menu.screen != .title) hud.build(&batch, @floatFromInt(swap_extent.width), @floatFromInt(swap_extent.height), .{
         .inventory = &game.inventory,
         .survival = game.mode == .survival,
-        .health = game.health.points,
+        .health = game.health().points,
         .max_health = Game.max_health,
-        .hunger = game.hunger,
+        .hunger = game.hunger().points,
         .max_hunger = Game.max_hunger,
         .armor = game.inventory.armorPoints(),
-        .hurt = game.health.hurt_timer / Game.hurt_seconds,
+        .hurt = game.health().hurt_timer / Game.hurt_seconds,
     });
     if (self.bench == null) if (game.screen) |screen| {
         const width: f32 = @floatFromInt(swap_extent.width);
@@ -819,7 +817,7 @@ pub fn iterate(self: *App) !bool {
     try self.win.begin(self.backend.nanoTime());
     // the debug windows are hidden behind the menus
     var actions: debug_ui.Actions = .{};
-    if (menu.screen == null) actions = debug_ui.draw(settings, player, game, .{
+    if (menu.screen == null) actions = debug_ui.draw(settings, game, .{
         .frame_ms = self.frame_ms,
         .camera = camera,
         .world = world.stats,
@@ -894,31 +892,28 @@ pub fn iterate(self: *App) !bool {
 
     if (actions.regenerate) {
         // the player stays with the world it was in, and returns to where it was in the new one
-        saveGame(world, player, camera, settings, game);
+        saveGame(world, camera, settings, game);
         try world.regenerate(&self.arena, settings.seed, self.frame_counter);
         try self.lod.clear(&self.arena, self.frame_counter);
         game.spawn = spawnPoint(world);
-        restorePlayer(world, player, camera, settings, game);
+        restorePlayer(world, camera, settings, game);
         self.last_save_ns = now_ns;
     }
     switch (menu_action) {
         .none => {},
         .play => |picked_world| {
             // a new world starts in the mode picked; a saved one in the mode it was saved in
-            if (picked_world.creative) |creative| game.setMode(
-                if (creative) .creative else .survival,
-                player,
-            );
+            if (picked_world.creative) |creative| game.setMode(if (creative) .creative else .survival);
             if (picked_world.seed != world.terrain.seed) {
                 settings.seed = picked_world.seed;
                 try world.regenerate(&self.arena, settings.seed, self.frame_counter);
                 try self.lod.clear(&self.arena, self.frame_counter);
                 game.spawn = spawnPoint(world);
             }
-            restorePlayer(world, player, camera, settings, game);
+            restorePlayer(world, camera, settings, game);
             self.in_world = true;
             // written now, so the world is listed even if the game doesn't exit cleanly
-            saveGame(world, player, camera, settings, game);
+            saveGame(world, camera, settings, game);
             self.last_save_ns = now_ns;
             menu.screen = null;
             self.captured = setCaptured(window, true);
@@ -930,7 +925,7 @@ pub fn iterate(self: *App) !bool {
         .show_debug => menu.screen = null,
         .toggle_peaceful => game.setPeaceful(!game.peaceful),
         .to_title => {
-            saveGame(world, player, camera, settings, game);
+            saveGame(world, camera, settings, game);
             self.in_world = false;
             gpa.free(menu.worlds);
             menu.worlds = listWorlds(self.io, gpa, self.saves_dir);
@@ -940,7 +935,7 @@ pub fn iterate(self: *App) !bool {
         .quit => return false,
     }
     if (self.in_world and now_ns - self.last_save_ns > autosave_interval_ns) {
-        saveGame(world, player, camera, settings, game);
+        saveGame(world, camera, settings, game);
         self.last_save_ns = now_ns;
     }
     if (actions.volume_changed) {
@@ -1003,7 +998,6 @@ fn openSavesDir(io: std.Io, gpa: std.mem.Allocator) ?std.Io.Dir {
 /// logged, not fatal.
 fn saveGame(
     world: *World,
-    player: *const Player,
     camera: *const Camera,
     settings: *const Settings,
     game: *const Game,
@@ -1012,6 +1006,7 @@ fn saveGame(
     // what's in an open screen's crafting grid and on the cursor counts as carried
     var inventory = game.inventory;
     for (game.craft ++ [1]@import("game.zig").Stack{game.cursor}) |stack| _ = inventory.addStack(stack);
+    const player = game.bodyConst();
     world.savePlayer(.{
         .position = player.position,
         .yaw = camera.yaw,
@@ -1019,8 +1014,8 @@ fn saveGame(
         .flying = player.flying,
         .time_of_day = settings.time_of_day,
         .creative = game.mode == .creative,
-        .health = game.health.points,
-        .hunger = game.hunger,
+        .health = game.healthConst().points,
+        .hunger = game.hungerConst().points,
         .inventory = inventory,
     }) catch |err| log.err("saving the player failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
@@ -1052,7 +1047,6 @@ fn restoreEntities(world: *World, game: *Game) void {
 /// hotbar in a new world (keeping the game mode).
 fn restorePlayer(
     world: *World,
-    player: *Player,
     camera: *Camera,
     settings: *Settings,
     game: *Game,
@@ -1064,16 +1058,17 @@ fn restorePlayer(
     game.craft = @splat(.{});
     game.cursor = .{};
     game.container = null;
-    game.health.hurt_timer = 0;
+    game.health().hurt_timer = 0;
     restoreEntities(world, game);
+    // shades are gone, so the player's body stays put from here on
+    const player = game.body();
     const saved = world.savedPlayer() orelse {
         player.* = .init(game.spawn);
         camera.position = player.eye(1);
-        game.health = .full(Game.max_health);
-        game.hunger = Game.max_hunger;
-        game.exhaustion = 0;
+        game.health().* = .full(Game.max_health);
+        game.hunger().* = .{ .points = Game.max_hunger };
         game.inventory = .{};
-        game.setMode(game.mode, player);
+        game.setMode(game.mode);
         return;
     };
     player.* = .init(saved.position);
@@ -1081,11 +1076,10 @@ fn restorePlayer(
     camera.pitch = saved.pitch;
     camera.position = player.eye(1);
     settings.time_of_day = saved.time_of_day;
-    game.health.points = if (saved.health == 0) Game.max_health else @min(saved.health, Game.max_health);
-    game.hunger = @min(saved.hunger, Game.max_hunger);
-    game.exhaustion = 0;
+    game.health().points = if (saved.health == 0) Game.max_health else @min(saved.health, Game.max_health);
+    game.hunger().* = .{ .points = @min(saved.hunger, Game.max_hunger) };
     game.inventory = saved.inventory;
-    game.setMode(if (saved.creative) .creative else .survival, player);
+    game.setMode(if (saved.creative) .creative else .survival);
     if (game.mode == .creative) player.setFlying(saved.flying);
 }
 

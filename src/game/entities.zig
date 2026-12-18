@@ -1,10 +1,12 @@
 //! The game's entities, all in one registry (ecs.zig) that `Game` owns:
 //!
+//! - the player: `Body` + `Health` + `Hunger`, whose handle `Game` keeps (Game.zig)
 //! - shades: `Body` + `Shade` + `Health` (Mobs.zig)
 //! - dropped items: `Item` (Items.zig)
 //! - chests: `Chest`, and furnaces: `Furnace`, found by block position (Containers.zig)
 //!
-//! The player isn't one of them, though its health is a `Health` too (in `Game`).
+//! A view of `Body` alone walks the player and the shades; a shade is told apart by
+//! its `Shade`.
 
 const ecs = @import("../ecs.zig");
 const Player = @import("../Player.zig");
@@ -59,10 +61,20 @@ pub const Health = struct {
     }
 };
 
+/// How full the player is, and the effort that empties it.
+pub const Hunger = struct {
+    points: u8,
+    /// builds up with effort; every so much costs a point (Game.zig)
+    exhaustion: f32 = 0,
+    /// counts up to the next health point regained, or lost starving
+    regen_timer: f32 = 0,
+};
+
 pub const Registry = ecs.Registry(.{
     Body,
     Shade,
     Health,
+    Hunger,
     Item,
     Chest,
     Furnace,

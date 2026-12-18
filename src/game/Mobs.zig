@@ -107,12 +107,13 @@ pub fn clear(registry: *Registry) void {
 /// Advances every shade one fixed step around `player`; with `hostile` (survival) they
 /// spawn, chase and hit, otherwise they only wander. `world.isSolid`, `world.isWater`
 /// as for the player, and `world.getLight(x, y, z) ?u8` (sky light in the high 4 bits,
-/// block light in the low; null where nothing is loaded).
+/// block light in the low; null where nothing is loaded). `player` is a copy, since
+/// the player's own body may be in `registry` and move as shades come and go.
 pub fn step(
     self: *Mobs,
     registry: *Registry,
     world: anytype,
-    player: *const Player,
+    player: Player,
     hostile: bool,
     env: Env,
     dt: f64,
@@ -152,7 +153,7 @@ pub fn step(
             it.get(Shade, e),
             health,
             world,
-            player,
+            &player,
             hostile,
             env,
             seconds,
@@ -449,17 +450,17 @@ test "they spawn in the dark, away from the player, and no more than the cap" {
     for (0..600) |_| _ = try mobs.step(
         &reg,
         TestWorld{ .light = 0xf0 },
-        &player,
+        player,
         true,
         .{ .daylight = 1 },
         test_dt,
     );
     try testing.expectEqual(0, count(&reg));
     // not in creative either
-    for (0..600) |_| _ = try mobs.step(&reg, TestWorld{}, &player, false, night, test_dt);
+    for (0..600) |_| _ = try mobs.step(&reg, TestWorld{}, player, false, night, test_dt);
     try testing.expectEqual(0, count(&reg));
 
-    for (0..60 * 120) |_| _ = try mobs.step(&reg, TestWorld{}, &player, true, night, test_dt);
+    for (0..60 * 120) |_| _ = try mobs.step(&reg, TestWorld{}, player, true, night, test_dt);
     try testing.expectEqual(max_count, count(&reg));
     try testing.expect(dark(0xf0, night));
     try testing.expect(!dark(0x0e, night));
@@ -475,7 +476,7 @@ test "a shade chases the player and hits it, not more than once a second" {
     var knock: Pos = .{ 0, 0, 0 };
     // spawning is kept out of it by the light
     for (0..60 * 5) |_| {
-        const ev = try mobs.step(&reg, TestWorld{ .light = 0x0f }, &player, true, night, test_dt);
+        const ev = try mobs.step(&reg, TestWorld{ .light = 0x0f }, player, true, night, test_dt);
         damage += ev.damage;
         knock += ev.knock;
     }
@@ -493,11 +494,11 @@ test "a far away player isn't chased, and a very far one makes it vanish" {
     const shade = try mobs.spawn(&reg, .{ 40.5, 0, 0.5 });
     for (0..60 * 3) |_| try testing.expectEqual(
         0,
-        (try mobs.step(&reg, TestWorld{ .light = 0x0f }, &player, true, night, test_dt)).damage,
+        (try mobs.step(&reg, TestWorld{ .light = 0x0f }, player, true, night, test_dt)).damage,
     );
     try testing.expect(reg.get(Body, shade).position[0] > 30);
     player.position = .{ 200, 0, 0 };
-    _ = try mobs.step(&reg, TestWorld{ .light = 0x0f }, &player, true, night, test_dt);
+    _ = try mobs.step(&reg, TestWorld{ .light = 0x0f }, player, true, night, test_dt);
     try testing.expect(!reg.valid(shade));
     try testing.expectEqual(0, count(&reg));
 }
@@ -511,7 +512,7 @@ test "daylight under the open sky burns them away" {
     for (0..60 * 10) |_| _ = try mobs.step(
         &reg,
         TestWorld{ .light = 0xf0 },
-        &player,
+        player,
         true,
         .{ .daylight = 1 },
         test_dt,
