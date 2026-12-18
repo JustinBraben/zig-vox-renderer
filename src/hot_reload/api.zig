@@ -1,4 +1,4 @@
-//! What the hot-reload host (`hot_host.zig`) and the game library (`hot_guest.zig`)
+//! What the hot-reload host (`host.zig`) and the game library (`guest.zig`)
 //! agree on: the library's name, its exported functions, and what the host hands it.
 //! Only built with `-Dhot`.
 
@@ -10,7 +10,7 @@ pub const guest_name = "vox_game";
 /// What `App.init` needs from the process, owned by the host so it outlives every
 /// reload. The allocator's vtable points into the host, which is never unloaded; its
 /// calls return no errors, so it is safe to share. The game makes its own `Io` (see
-/// `hot_guest.State`), since the errors `Io` returns can't cross between builds.
+/// `guest.State`), since the errors `Io` returns can't cross between builds.
 pub const HostContext = struct {
     gpa: std.mem.Allocator,
     environ: *std.process.Environ.Map,

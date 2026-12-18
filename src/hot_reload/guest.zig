@@ -1,14 +1,14 @@
 //! Root of the hot-reloadable game library (`-Dhot`): exports `App` behind the C ABI
-//! that `hot_api.Api` describes. The host owns the state's memory, so it survives a
+//! that `api.Api` describes. The host owns the state's memory, so it survives a
 //! reload; only this library's code is swapped.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const dvui = @import("dvui");
 
-const App = @import("App.zig");
+const App = @import("app");
 const layout = @import("layout.zig");
-const HostContext = @import("hot_api.zig").HostContext;
+const HostContext = @import("api.zig").HostContext;
 
 const log = std.log.scoped(.hot);
 
@@ -57,7 +57,7 @@ fn stateLayout() callconv(.c) u64 {
 
 fn init(ptr: *anyopaque, ctx: *const HostContext) callconv(.c) bool {
     if (builtin.os.tag == .windows) {
-        // see main.zig
+        // see src/main.zig
         dvui.Backend.Common.windowsAttachConsole() catch {};
     }
     const s = state(ptr);

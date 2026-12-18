@@ -966,7 +966,7 @@ pub fn iterate(self: *App) !bool {
 
 const autosave_interval_ns = 30 * std.time.ns_per_s;
 /// how fast the title screen's camera turns, in degrees per second
-const title_turn_speed = 15;
+const title_turn_speed = 2;
 
 /// The saved worlds, for the title screen; none (logged) when they can't be listed.
 /// Free the result with `gpa`.

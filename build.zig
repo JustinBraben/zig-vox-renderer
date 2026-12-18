@@ -133,7 +133,7 @@ pub fn build(b: *std.Build) !void {
 
 /// `-Dhot`: a thin host exe (`zig_vox_renderer_hot`) and the game as a library next to it
 /// (`vox_game.dll`), plus `SDL3.dll`. Rebuilding with `-Dhot` while the host runs swaps in
-/// the library's new code (see `src/hot_host.zig`). Returns the host, or null while the
+/// the library's new code (see `src/hot_reload/host.zig`). Returns the host, or null while the
 /// `rl` package is still being fetched.
 fn addHotReload(
     b: *std.Build,
@@ -150,16 +150,24 @@ fn addHotReload(
     const hr = rl.HotReload.add(b, .{
         .name = "vox_game",
         .host_name = "zig_vox_renderer_hot",
-        .host_root = b.path("src/hot_host.zig"),
-        .guest_root = b.path("src/hot_guest.zig"),
+        .host_root = b.path("src/hot_reload/host.zig"),
+        .guest_root = b.path("src/hot_reload/guest.zig"),
         .target = target,
         .optimize = optimize,
         .rl_module = rl_dep.module("rl"),
-        // the host keeps old builds loaded through rl's rollback history (hot_host.zig)
+        // the host keeps old builds loaded as rl's rollback history (src/hot_reload/host.zig)
         .crash_handling = true,
     });
-    // only the game uses dvui and SDL; the host just loads it
+    // the game, as a module: the library's root in src/hot_reload/ can't import
+    // ../App.zig by path. Only the game uses dvui and SDL; the host just loads it.
+    const app_mod = b.createModule(.{
+        .root_source_file = b.path("src/App.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = game_imports,
+    });
     for (game_imports) |import| hr.guest.root_module.addImport(import.name, import.module);
+    hr.guest.root_module.addImport("app", app_mod);
     // Windows can't overwrite the running host exe, so rebuilding for a running game
     // must install the library alone
     b.step(

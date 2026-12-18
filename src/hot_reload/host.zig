@@ -1,5 +1,5 @@
 //! The hot-reload host (`zig build run -Dhot`): a thin exe that loads the game as a
-//! library (`hot_guest.zig`), owns the `App`'s memory, and swaps in the library's new
+//! library (`guest.zig`), owns the `App`'s memory, and swaps in the library's new
 //! code whenever `zig build game -Dhot` rewrites it. It never imports the game itself.
 //! This file is not reloadable: changing it needs the game closed and rebuilt, since
 //! Windows can't overwrite the running exe.
@@ -11,14 +11,14 @@
 
 const std = @import("std");
 const rl = @import("rl");
-const hot_api = @import("hot_api.zig");
+const api = @import("api.zig");
 
 const log = std.log.scoped(.hot);
 
 /// Replaced builds kept loaded (about 18 MB each in Debug); one more reload than this
 /// needs a restart.
 const kept_builds = 16;
-const Reloader = rl.Reloader(hot_api.Api, .{
+const Reloader = rl.Reloader(api.Api, .{
     .crash_handling = true,
     .rollback_depth = kept_builds,
 });
@@ -32,11 +32,11 @@ pub fn main(init: std.process.Init) !void {
 
     const exe_dir = try std.process.executableDirPathAlloc(io, gpa);
     defer gpa.free(exe_dir);
-    const guest_path = try std.fs.path.join(gpa, &.{ exe_dir, rl.libName(hot_api.guest_name) });
+    const guest_path = try std.fs.path.join(gpa, &.{ exe_dir, rl.libName(api.guest_name) });
     defer gpa.free(guest_path);
     const probe_path = try std.fs.path.join(gpa, &.{
         exe_dir,
-        rl.lib_prefix ++ hot_api.guest_name ++ ".probe" ++ rl.lib_suffix,
+        rl.lib_prefix ++ api.guest_name ++ ".probe" ++ rl.lib_suffix,
     });
     defer gpa.free(probe_path);
 
@@ -48,7 +48,7 @@ pub fn main(init: std.process.Init) !void {
     var state = try rl.State.alloc(gpa, reloader.get().state_size(), reloader.get().state_align());
     defer state.free(gpa);
 
-    const ctx: hot_api.HostContext = .{
+    const ctx: api.HostContext = .{
         .gpa = gpa,
         .environ = init.environ_map,
         .args = try init.minimal.args.toSlice(init.arena.allocator()),
@@ -84,7 +84,10 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         if (reloader.history_len == kept_builds) {
-            log.err("{d} replaced builds are loaded already; restart the game to reload", .{kept_builds});
+            log.err(
+                "{d} replaced builds are loaded already; restart the game to reload",
+                .{kept_builds},
+            );
             continue;
         }
 
@@ -109,7 +112,7 @@ fn probeLayout(io: std.Io, guest_path: []const u8, probe_path: []const u8) !u64 
     defer lib.close();
     const stateLayout = lib.lookup(
         *const fn () callconv(.c) u64,
-        hot_api.Api.symbol_prefix ++ "state_layout",
+        api.Api.symbol_prefix ++ "state_layout",
     ) orelse return error.SymbolNotFound;
     return stateLayout();
 }

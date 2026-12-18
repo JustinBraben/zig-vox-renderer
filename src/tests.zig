@@ -13,5 +13,5 @@ test {
     _ = @import("ui.zig").hud;
     _ = @import("ui.zig").inventory_screen;
     _ = @import("ui/perf_history.zig");
-    _ = @import("layout.zig");
+    _ = @import("hot_reload/layout.zig");
 }

@@ -140,12 +140,12 @@ Close the game, then `zig build run -Dhot` again, for:
 - **A change to the game's data layout:** adding, removing or retyping a field of a struct the game keeps (`App`, `Game`, `World`, `Player`, `Settings`, ...), or adding an enum member. The game detects this, logs `the new build changes App's memory layout; restart the game to use it`, and keeps running the old code.
 - **Initial values:** a field's default value or anything set in `App.init` only takes effect on a fresh start, since the running game already has its values. Change them live in the debug UI instead, or restart.
 - **Shaders and textures:** they're loaded at startup (and `zig build game` doesn't install them).
-- **The host:** `src/hot_host.zig` and `src/hot_api.zig` belong to the exe, not the library.
+- **The host:** `src/hot_reload/host.zig` and `src/hot_reload/api.zig` belong to the exe, not the library.
 - **More than 16 reloads:** each replaced build stays loaded (the running game may still point into it), so after 16 the game asks for a restart.
 
 ### How it works
 
-`src/App.zig` holds the whole game in one struct with `init`, `iterate` (one frame) and `deinit`. `src/main.zig` runs it directly. With `-Dhot`, `src/hot_guest.zig` exports it from the library and `src/hot_host.zig` keeps its memory, so only the code changes on a reload. Around a reload the world's worker threads stop and restart on the new code (`App.beforeReload` / `App.reloaded`), and the game's `Io` is restarted by the new build. `src/layout.zig` fingerprints the layout of the game's data, so a build that can't take over the running game's data is refused.
+`src/App.zig` holds the whole game in one struct with `init`, `iterate` (one frame) and `deinit`. `src/main.zig` runs it directly. With `-Dhot`, the files in `src/hot_reload/` take over from `main.zig`: `guest.zig` exports the game from the library and `host.zig` keeps its memory, so only the code changes on a reload. Around a reload the world's worker threads stop and restart on the new code (`App.beforeReload` / `App.reloaded`), and the game's `Io` is restarted by the new build. `src/hot_reload/layout.zig` fingerprints the layout of the game's data, so a build that can't take over the running game's data is refused.
 
 ## Benchmark
 
