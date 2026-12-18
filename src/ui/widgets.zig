@@ -191,6 +191,46 @@ pub const Ui = struct {
         });
     }
 
+    /// A box with `title` and, dimmer and smaller under it, `detail`, its top-left just
+    /// right of and above `anchor`; flipped left of it or moved up to stay inside a
+    /// `width` × `height` window. Returns where it went.
+    pub fn tooltip(
+        self: *Ui,
+        anchor: [2]f32,
+        width: f32,
+        height: f32,
+        title: []const u8,
+        detail: ?[]const u8,
+    ) Rect {
+        const pad = self.px(10);
+        const title_h = self.px(22);
+        const detail_h = self.px(18);
+        var w = self.font.measure(title, self.px(theme.body_size));
+        if (detail) |d| w = @max(w, self.font.measure(d, self.px(theme.heading_size)));
+        w = @round(w + 2 * pad);
+        const h = @round(2 * self.px(4) + title_h + if (detail != null) detail_h else 0);
+        const gap = self.px(14);
+        var x = @round(anchor[0] + gap);
+        if (x + w > width) x = @round(anchor[0] - gap - w);
+        const y = @round(std.math.clamp(anchor[1] - self.px(12), 0, @max(0, height - h)));
+        const r: Rect = .{ .x = @max(0, x), .y = y, .w = w, .h = h };
+
+        self.batch.shadow(r.offset(0, self.px(3)), self.px(6), self.px(10), theme.shadow);
+        self.batch.rect(r, .{
+            .top = theme.panel_top,
+            .bottom = theme.panel_bottom,
+            .border = rgba(255, 255, 255, 50),
+            .border_width = @max(1, self.px(1)),
+            .radius = self.px(6),
+        });
+        const top = r.y + self.px(4);
+        self.text(r.x + pad, top + title_h / 2, theme.body_size, theme.text, title);
+        if (detail) |d| {
+            self.text(r.x + pad, top + title_h + detail_h / 2, theme.heading_size, theme.text_dim, d);
+        }
+        return r;
+    }
+
     /// A thin line across the middle of `r`.
     pub fn separator(self: *Ui, r: Rect) void {
         const h = @max(1, @round(self.px(1)));
@@ -509,4 +549,18 @@ test "ids differ by name and index" {
     try testing.expect(id("a") != id("b"));
     try testing.expect(idIndex("w", 0) != idIndex("w", 1));
     try testing.expect(id("a") != 0);
+}
+
+test "a tooltip sits right of its anchor and stays inside the window" {
+    var t: TestUi = .{};
+    try t.init();
+    var u = t.ui();
+    const right = u.tooltip(.{ 100, 100 }, 800, 600, "Iron Pickaxe", "Durability 3 / 250");
+    try testing.expect(right.x > 100 and right.y < 100 and right.w > 0 and right.h > 0);
+
+    // near the right edge it flips to the left; near the bottom it moves up
+    const flipped = u.tooltip(.{ 790, 595 }, 800, 600, "Iron Pickaxe", null);
+    try testing.expect(flipped.x + flipped.w < 790);
+    try testing.expect(flipped.y + flipped.h <= 600);
+    try testing.expect(flipped.x >= 0 and flipped.y >= 0);
 }

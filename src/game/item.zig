@@ -132,6 +132,34 @@ pub const ItemId = enum(u16) {
         return std.enums.tagName(ItemId, self) orelse "unknown";
     }
 
+    /// The name shown to the player: its tag in title case ("Iron Pickaxe"), or
+    /// "Unknown" for a value with no name.
+    pub fn displayName(self: ItemId) []const u8 {
+        return switch (self) {
+            // tags that don't read well title-cased get a case of their own here
+            inline else => |id| comptime titleCase(@tagName(id)),
+            _ => "Unknown",
+        };
+    }
+
+    fn titleCase(comptime tag: []const u8) []const u8 {
+        comptime {
+            var out: [tag.len]u8 = undefined;
+            var word_start = true;
+            for (tag, &out) |char, *o| {
+                if (char == '_') {
+                    o.* = ' ';
+                    word_start = true;
+                } else {
+                    o.* = if (word_start) std.ascii.toUpper(char) else char;
+                    word_start = false;
+                }
+            }
+            const final = out;
+            return &final;
+        }
+    }
+
     /// Most of it a slot holds.
     pub fn maxStack(self: ItemId) u8 {
         return if (self.maxDurability() != null) 1 else Stack.max;
@@ -436,4 +464,16 @@ test "armor" {
     try testing.expectEqual(0, Stack.of(.dirt, 3).durability);
     try testing.expect(!Stack.of(.iron_axe, 1).stacksWith(Stack.of(.iron_axe, 1)));
     try testing.expect(Stack.of(.coal, 1).stacksWith(Stack.of(.coal, 5)));
+}
+
+test "display names" {
+    try testing.expectEqualStrings("Iron Pickaxe", ItemId.iron_pickaxe.displayName());
+    try testing.expectEqualStrings("Dirt", ItemId.dirt.displayName());
+    try testing.expectEqualStrings("Unknown", @as(ItemId, @fromBackingInt(9999)).displayName());
+    for (ItemId.all) |id| {
+        const shown = id.displayName();
+        try testing.expect(shown.len > 0);
+        try testing.expect(std.mem.indexOfScalar(u8, shown, '_') == null);
+        try testing.expect(std.ascii.isUpper(shown[0]));
+    }
 }

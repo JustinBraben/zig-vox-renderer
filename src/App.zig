@@ -762,21 +762,55 @@ pub fn iterate(self: *App) !bool {
         .armor = game.inventory.armorPoints(),
         .hurt = game.health().hurt_timer / Game.hurt_seconds,
     });
-    if (self.bench == null) if (game.screen) |screen| {
+    // names: the block looked at, or the stack under the mouse in a screen
+    var ui_vertices = self.ui_pipeline.batch(frame_index);
+    if (self.bench == null) {
         const width: f32 = @floatFromInt(swap_extent.width);
         const height: f32 = @floatFromInt(swap_extent.height);
-        const layout = inventory_screen.Layout.init(
-            width,
-            height,
-            screen,
-            game.mode == .creative,
-        );
-        inventory_screen.build(&batch, width, height, layout, game, self.mouse[0], self.mouse[1]);
-    };
+        var ui: widgets.Ui = .{
+            .batch = &ui_vertices,
+            .font = &self.ui_font,
+            .input = &self.ui_input,
+            .memory = &self.ui_memory,
+            .scale = hud.textScale(height),
+            .time = 0,
+        };
+        const names = menu.screen == null;
+        if (game.screen) |screen| {
+            const layout = inventory_screen.Layout.init(
+                width,
+                height,
+                screen,
+                game.mode == .creative,
+            );
+            const hovered = inventory_screen.build(
+                &batch,
+                width,
+                height,
+                layout,
+                game,
+                self.mouse[0],
+                self.mouse[1],
+            );
+            if (names) if (hovered) |stack| {
+                var buf: [32]u8 = undefined;
+                const wear: ?[]const u8 = if (stack.item.maxDurability()) |full|
+                    std.fmt.bufPrint(
+                        &buf,
+                        "Durability {d} / {d}",
+                        .{ stack.durability, full },
+                    ) catch null
+                else
+                    null;
+                _ = ui.tooltip(self.mouse, width, height, stack.item.displayName(), wear);
+            };
+        } else if (names) if (self.target) |hit| {
+            _ = hud.targetBanner(&batch, &ui, width, height, hit.id);
+        };
+    }
     const hud_range = batch.since(hud_first);
 
     // the title and pause menus, over everything
-    var ui_vertices = self.ui_pipeline.batch(frame_index);
     var menu_action: menu_ui.Action = .none;
     if (menu.screen != null) {
         const density = c.SDL_GetWindowPixelDensity(window);

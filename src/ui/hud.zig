@@ -10,6 +10,7 @@ const game = @import("../game.zig");
 const Inventory = game.Inventory;
 const Stack = game.Stack;
 const BlockId = @import("../world.zig").BlockId;
+const widgets = @import("widgets.zig");
 
 pub const State = struct {
     inventory: *const Inventory,
@@ -62,6 +63,45 @@ pub fn build(batch: *Batch, width: f32, height: f32, state: State) void {
         food(batch, x0 + hotbar_w * u, y0 - 9 * u, u, state.hunger, state.max_hunger);
         if (state.armor > 0) shields(batch, x0, y0 - 17 * u, u, state.armor);
     }
+}
+
+/// Pixels per UI unit for the HUD's text (see widgets.zig) in a window `height` pixels
+/// tall: in step with the HUD unit, so names stay in proportion to the slots.
+pub fn textScale(height: f32) f32 {
+    return @max(0.75, unit(height) / 2);
+}
+
+/// The block looked at, top center: a box with its icon and, through `ui`, its name.
+/// The box and icon go in `batch` (drawn under `ui`'s batch).
+pub fn targetBanner(
+    batch: *Batch,
+    ui: *widgets.Ui,
+    width: f32,
+    height: f32,
+    id: BlockId,
+) widgets.Rect {
+    const u = unit(height);
+    const name = game.ItemId.fromBlock(id).displayName();
+    const text_w = ui.font.measure(name, ui.px(widgets.theme.body_size));
+    const box_h = slot * u;
+    const box_w = @round((3 + 14 + 5 + 6) * u + text_w);
+    const r: widgets.Rect = .{
+        .x = @floor((width - box_w) / 2),
+        .y = 4 * u,
+        .w = box_w,
+        .h = box_h,
+    };
+    batch.rect(r.x, r.y, r.w, r.h, no_texture, rgba(0, 0, 0, 150));
+    frame(batch, r.x, r.y, r.w, r.h, u, rgba(120, 120, 130, 255));
+    icon(batch, id, r.x + (3 + 7) * u, r.y + box_h / 2, 7 * u);
+    ui.text(
+        r.x + (3 + 14 + 5) * u,
+        r.y + box_h / 2,
+        widgets.theme.body_size,
+        widgets.theme.text,
+        name,
+    );
+    return r;
 }
 
 /// A slot's background at (x, y) (its top-left, `slot` units square) and the stack in
@@ -341,4 +381,30 @@ test "everything fits in a frame's batch" {
         },
     );
     try std.testing.expect(batch.len > 0 and batch.len < storage.len);
+}
+
+test "the target banner is centered at the top and fits the name" {
+    const Font = @import("Font.zig");
+    var font_buf: [@import("font_format.zig").atlas_offset + 4]u8 = undefined;
+    const font = try Font.parse(Font.testBytes(&font_buf, 5, 0));
+    var storage: [256]sprites.Vertex = undefined;
+    var batch: Batch = .{ .vertices = &storage };
+    var ui_storage: [256]@import("../gfx/ui_batch.zig").Vertex = undefined;
+    var ui_vertices: @import("../gfx/ui_batch.zig").Batch = .{ .vertices = &ui_storage };
+    const input: widgets.Input = .{};
+    var memory: widgets.Memory = .{};
+    var ui: widgets.Ui = .{
+        .batch = &ui_vertices,
+        .font = &font,
+        .input = &input,
+        .memory = &memory,
+        .scale = textScale(900),
+        .time = 0,
+    };
+    const short = targetBanner(&batch, &ui, 1600, 900, .dirt);
+    const long = targetBanner(&batch, &ui, 1600, 900, .crafting_table);
+    try std.testing.expect(long.w > short.w);
+    try std.testing.expectApproxEqAbs(800, short.x + short.w / 2, 1);
+    try std.testing.expect(short.y > 0 and short.y < 900 / 4);
+    try std.testing.expect(batch.len > 0 and ui_vertices.len > 0);
 }

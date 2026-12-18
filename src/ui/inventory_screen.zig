@@ -184,7 +184,8 @@ pub fn click(
     game.clickSlot(ref, button, shift);
 }
 
-/// Draws the open screen, with the mouse at (mx, my) pixels.
+/// Draws the open screen, with the mouse at (mx, my) pixels. Returns the stack under
+/// the mouse, for its tooltip, when there is one and nothing is carried.
 pub fn build(
     batch: *Batch,
     width: f32,
@@ -193,7 +194,7 @@ pub fn build(
     game: *Game,
     mx: f32,
     my: f32,
-) void {
+) ?Stack {
     const u = layout.u;
     batch.rect(0, 0, width, height, no_texture, rgba(0, 0, 0, 110));
     batch.rect(layout.x, layout.y, layout.w, layout.h, no_texture, rgba(46, 46, 52, 235));
@@ -202,6 +203,7 @@ pub fn build(
     const hovered = layout.hitTest(mx, my);
     const result = game.craftResult();
     const container = game.containerSlots();
+    var hovered_stack: ?Stack = null;
     var buf: [Layout.max_entries]Layout.Entry = undefined;
     for (layout.entries(&buf)) |e| {
         const hover = if (hovered) |h| std.meta.eql(h, e.ref) else false;
@@ -214,6 +216,7 @@ pub fn build(
             .armor => |i| game.inventory.armor[i],
         };
         hud.slotBox(batch, e.x, e.y, u, true, stack, hover);
+        if (hover and stack.count > 0) hovered_stack = stack;
         switch (e.ref) {
             .result => {
                 arrow(batch, e.x - slot * u, e.y, u);
@@ -242,6 +245,7 @@ pub fn build(
         arrowFill(batch, fx + slot * u, top + slot * u, u, progress);
     }
     hud.stackIcon(batch, game.cursor, mx, my, u, true);
+    return if (game.cursor.count == 0) hovered_stack else null;
 }
 
 /// The part of `arrow` done so far, `fraction` 0..1 from the left, drawn over it.
@@ -315,7 +319,7 @@ test "every slot is hit where it's drawn, and a full screen fits in a frame's ba
             var storage: [1 << 15]sprites.Vertex = undefined;
             var batch: Batch = .{ .vertices = &storage };
             game.cursor = .of(.coal, 50);
-            build(&batch, 1600, 900, layout, &game, 800, 450);
+            _ = build(&batch, 1600, 900, layout, &game, 800, 450);
             try testing.expect(batch.len > 0 and batch.len < storage.len / 2);
         }
     }
@@ -334,4 +338,24 @@ test "clicking moves stacks" {
     } else unreachable;
     click(&game, layout, backpack_first.x + 2, backpack_first.y + 2, .left, false);
     try testing.expectEqual(Stack.of(.log, 2), game.cursor);
+}
+
+test "the hovered stack is returned for its tooltip only when nothing is carried" {
+    var game = try Game.init(testing.allocator, .{ 0, 0, 0 });
+    defer game.deinit();
+    game.inventory.slots[0] = .of(.coal, 5);
+    game.openScreen(.inventory);
+    const layout = Layout.init(800, 600, .inventory, false);
+    var buf: [Layout.max_entries]Layout.Entry = undefined;
+    const first = for (layout.entries(&buf)) |e| {
+        if (std.meta.eql(e.ref, SlotRef{ .inventory = 0 })) break e;
+    } else unreachable;
+    var storage: [1 << 15]sprites.Vertex = undefined;
+    var batch: Batch = .{ .vertices = &storage };
+    const mx = first.x + 2;
+    const my = first.y + 2;
+    try testing.expectEqual(Stack.of(.coal, 5), build(&batch, 800, 600, layout, &game, mx, my).?);
+    try testing.expectEqual(null, build(&batch, 800, 600, layout, &game, 0, 0));
+    game.cursor = .of(.dirt, 1);
+    try testing.expectEqual(null, build(&batch, 800, 600, layout, &game, mx, my));
 }
