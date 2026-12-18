@@ -1,10 +1,18 @@
 //! The title screen (pick a saved world or make a new one) and the pause menu, drawn
-//! with dvui over the world. The game doesn't run while either is open.
+//! over the world with the shader-drawn widgets of widgets.zig. The game doesn't run
+//! while either is open.
 
 const std = @import("std");
-const dvui = @import("dvui");
 
 const WorldInfo = @import("../world.zig").Save.WorldInfo;
+const widgets = @import("widgets.zig");
+const Ui = widgets.Ui;
+const Rect = widgets.Rect;
+const Column = widgets.Column;
+const id = widgets.id;
+const theme = widgets.theme;
+const Batch = @import("../gfx/ui_batch.zig").Batch;
+const rgba = @import("../gfx/ui_batch.zig").rgba;
 
 pub const Screen = enum { title, paused };
 
@@ -13,6 +21,8 @@ pub const State = struct {
     screen: ?Screen = .title,
     /// the saved worlds, most recently played first (see `Save.listWorlds`)
     worlds: []const WorldInfo = &.{},
+    /// the first world shown in the list
+    scroll: usize = 0,
     /// the seed and mode for "Create world"
     new_seed: u64 = 0,
     new_creative: bool = false,
@@ -40,109 +50,132 @@ pub const Action = union(enum) {
     quit,
 };
 
-/// A seed for a new world, from the clock.
-pub fn randomSeed() u64 {
-    return seedFrom(dvui.frameTimeNS());
-}
-
-/// A seed from a clock reading, below a billion so it's easy to read and type. The reading
-/// is mixed first: the clock may only count milliseconds.
+/// A seed for a new world from a clock reading, below a billion so it's easy to read
+/// and type. The reading is mixed first: the clock may only count milliseconds.
 pub fn seedFrom(ns: i128) u64 {
     const bits: u64 = @truncate(@as(u128, @bitCast(ns)));
     return (bits *% 0x9e3779b97f4a7c15 >> 20) % 1_000_000_000;
 }
 
-pub fn draw(state: *State) Action {
+/// the panel's content width, in UI units
+const content_width = 400;
+/// space around the panel's content
+const padding = 28;
+const button_height = 40;
+const row_height = 36;
+/// the most saved worlds listed at once; the wheel scrolls through the rest
+const visible_worlds = 5;
+
+/// The UI scale for a window `height` pixels tall: one unit is a pixel at 900.
+pub fn scaleFor(height: f32) f32 {
+    return std.math.clamp(height / 900, 0.6, 4);
+}
+
+/// Draws the open menu, if any, over a `width` × `height` window, and returns what
+/// was picked. `now_ns` seeds the Random button.
+pub fn draw(ui: *Ui, state: *State, width: f32, height: f32, now_ns: i128) Action {
     const screen = state.screen orelse return .none;
-    var action: Action = .none;
 
-    var panel = dvui.box(@src(), .{}, .{
-        .gravity_x = 0.5,
-        .gravity_y = 0.5,
-        .min_size_content = .{ .w = 380 },
-        .background = true,
-        .style = .window,
-        .border = .all(1),
-        .corners = .all(8),
-        .padding = .all(16),
+    // dim the world: lightly on the title screen, which shows it turning
+    const dim: [2]u8 = if (screen == .title) .{ 40, 150 } else .{ 120, 170 };
+    ui.batch.rect(.{ .x = 0, .y = 0, .w = width, .h = height }, .{
+        .top = rgba(8, 10, 18, dim[0]),
+        .bottom = rgba(8, 10, 18, dim[1]),
     });
-    defer panel.deinit();
 
-    switch (screen) {
-        .title => title(state, &action),
-        .paused => paused(state, &action),
-    }
+    // lay the panel out once without drawing to find its height, then for real
+    var empty: Batch = .empty;
+    var measure = ui.*;
+    measure.batch = &empty;
+    measure.dry = true;
+    var ignored: Action = .none;
+    const content_w = ui.px(content_width);
+    const content_h = body(&measure, state, screen, .{ .x = 0, .y = 0, .w = content_w }, now_ns, &ignored);
+
+    const pad = ui.px(padding);
+    const panel_w = content_w + 2 * pad;
+    const panel_h = content_h + 2 * pad;
+    const panel: Rect = .{
+        .x = @round((width - panel_w) / 2),
+        .y = @round(@max(ui.px(12), (height - panel_h) / 2)),
+        .w = panel_w,
+        .h = panel_h,
+    };
+    ui.panel(panel);
+
+    var action: Action = .none;
+    _ = body(ui, state, screen, .{ .x = panel.x + pad, .y = panel.y + pad, .w = content_w }, now_ns, &action);
+    ui.finish();
     return action;
 }
 
-fn title(state: *State, action: *Action) void {
-    dvui.labelNoFmt(
-        @src(),
-        "zig-vox",
-        .{},
-        .{
-            .font = dvui.Font.theme(.title).larger(12),
-            .gravity_x = 0.5,
-            .margin = .{ .h = 12 },
-        },
-    );
+/// Lays out (and draws, unless `ui.dry`) a screen's content down `col`; returns its height.
+fn body(ui: *Ui, state: *State, screen: Screen, col: Column, now_ns: i128, action: *Action) f32 {
+    var c = col;
+    switch (screen) {
+        .title => title(ui, state, &c, now_ns, action),
+        .paused => paused(ui, state, &c, action),
+    }
+    return c.y - col.y;
+}
 
-    heading(@src(), "Your worlds");
-    if (state.worlds.len == 0) {
-        dvui.labelNoFmt(@src(), "No saved worlds yet.", .{}, .{});
-    } else {
-        var scroll = dvui.scrollArea(
-            @src(),
-            .{},
-            .{ .expand = .horizontal, .max_size_content = .height(220) },
-        );
-        defer scroll.deinit();
-        for (state.worlds, 0..) |w, i| {
-            var buf: [64]u8 = undefined;
-            const text = std.fmt.bufPrint(
-                &buf,
-                "Seed {d}  ({s})",
-                .{ w.seed, if (w.creative) "creative" else "survival" },
-            ) catch "?";
-            if (dvui.button(@src(), text, .{}, .{ .id_extra = i, .expand = .horizontal })) {
-                action.* = .{ .play = .{ .seed = w.seed, .creative = null } };
-            }
+fn title(ui: *Ui, state: *State, col: *Column, now_ns: i128, action: *Action) void {
+    ui.textCentered(col.take(ui.px(52)), 44, theme.text, "zig-vox");
+    col.skip(ui.px(14));
+
+    heading(ui, col, "YOUR WORLDS");
+    worldList(ui, state, col, action);
+
+    col.skip(ui.px(8));
+    ui.separator(col.take(ui.px(16)));
+    col.skip(ui.px(4));
+    heading(ui, col, "NEW WORLD");
+    {
+        const row = col.take(ui.px(button_height));
+        const label_w = ui.px(56);
+        const random_w = ui.px(96);
+        const gap = ui.px(8);
+        ui.label(.{ .x = row.x, .y = row.y, .w = label_w, .h = row.h }, theme.text_dim, "Seed");
+        _ = ui.numberField(id("seed"), .{
+            .x = row.x + label_w,
+            .y = row.y,
+            .w = row.w - label_w - random_w - gap,
+            .h = row.h,
+        }, &state.new_seed);
+        if (ui.button(id("random"), .{
+            .x = row.x + row.w - random_w,
+            .y = row.y,
+            .w = random_w,
+            .h = row.h,
+        }, "Random", .normal)) state.new_seed = seedFrom(now_ns);
+    }
+    col.skip(ui.px(8));
+    {
+        const row = col.take(ui.px(28));
+        const label_w = ui.px(56);
+        const option_w = ui.px(128);
+        ui.label(.{ .x = row.x, .y = row.y, .w = label_w, .h = row.h }, theme.text_dim, "Mode");
+        const survival: Rect = .{ .x = row.x + label_w, .y = row.y, .w = option_w, .h = row.h };
+        if (ui.radio(id("survival"), survival, !state.new_creative, "Survival")) state.new_creative = false;
+        if (ui.radio(id("creative"), survival.offset(option_w, 0), state.new_creative, "Creative")) {
+            state.new_creative = true;
         }
     }
-
-    _ = dvui.separator(@src(), .{ .expand = .horizontal, .margin = .{ .y = 10, .h = 6 } });
-    heading(@src(), "New world");
-    {
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-        defer row.deinit();
-        dvui.labelNoFmt(@src(), "Seed", .{}, .{ .gravity_y = 0.5 });
-        _ = dvui.textEntryNumber(
-            @src(),
-            u64,
-            .{ .value = &state.new_seed, .min = 0 },
-            .{ .expand = .horizontal },
-        );
-        if (dvui.button(@src(), "Random", .{}, .{})) state.new_seed = randomSeed();
-    }
-    {
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-        defer row.deinit();
-        dvui.labelNoFmt(@src(), "Mode", .{}, .{ .gravity_y = 0.5 });
-        if (dvui.radio(@src(), !state.new_creative, "Survival", .{})) state.new_creative = false;
-        if (dvui.radio(@src(), state.new_creative, "Creative", .{})) state.new_creative = true;
-    }
+    col.skip(ui.px(10));
     const exists = state.exists(state.new_seed);
-    if (exists) dvui.labelNoFmt(
-        @src(),
-        "That seed is already a saved world; it will be opened.",
-        .{},
-        .{},
-    );
-    if (dvui.button(
-        @src(),
+    if (exists) {
+        ui.label(
+            col.take(ui.px(22)),
+            theme.text_dim,
+            "That seed is already a saved world; it will be opened.",
+        );
+        col.skip(ui.px(6));
+    }
+    if (ui.button(
+        id("create"),
+        col.take(ui.px(button_height)),
         if (exists) "Open world" else "Create world",
-        .{},
-        .{ .expand = .horizontal, .style = .highlight },
+        .primary,
     )) {
         action.* = .{ .play = .{
             .seed = state.new_seed,
@@ -150,49 +183,186 @@ fn title(state: *State, action: *Action) void {
         } };
     }
 
-    _ = dvui.separator(@src(), .{ .expand = .horizontal, .margin = .{ .y = 10, .h = 6 } });
-    if (dvui.button(@src(), "Quit", .{}, .{ .expand = .horizontal })) action.* = .quit;
+    col.skip(ui.px(8));
+    ui.separator(col.take(ui.px(16)));
+    col.skip(ui.px(4));
+    if (ui.button(id("quit"), col.take(ui.px(button_height)), "Quit", .normal)) action.* = .quit;
 }
 
-fn paused(state: *const State, action: *Action) void {
-    dvui.labelNoFmt(
-        @src(),
-        "Paused",
-        .{},
-        .{
-            .font = dvui.Font.theme(.title).larger(6),
-            .gravity_x = 0.5,
-            .margin = .{ .h = 12 },
-        },
-    );
-    if (dvui.button(
-        @src(),
-        "Back to game",
-        .{},
-        .{ .expand = .horizontal, .style = .highlight },
-    )) action.* = .back_to_game;
-    var peaceful = state.peaceful;
-    if (dvui.checkbox(
-        @src(),
-        &peaceful,
+/// The saved worlds, a few rows at a time; the wheel over them scrolls.
+fn worldList(ui: *Ui, state: *State, col: *Column, action: *Action) void {
+    if (state.worlds.len == 0) {
+        ui.label(col.take(ui.px(row_height)), theme.text_dim, "No saved worlds yet.");
+        return;
+    }
+    const shown = @min(state.worlds.len, visible_worlds);
+    const gap = ui.px(4);
+    const n: f32 = @floatFromInt(shown);
+    const area = col.take(n * ui.px(row_height) + (n - 1) * gap);
+    const max_scroll = state.worlds.len - shown;
+    if (ui.hovered(area) and ui.input.wheel != 0) {
+        state.scroll = if (ui.input.wheel > 0) state.scroll -| 1 else state.scroll + 1;
+    }
+    state.scroll = @min(state.scroll, max_scroll);
+
+    const scrollbar_w = if (max_scroll > 0) ui.px(10) else 0;
+    for (0..shown) |i| {
+        const index = state.scroll + i;
+        const w = state.worlds[index];
+        var buf: [64]u8 = undefined;
+        const text = std.fmt.bufPrint(
+            &buf,
+            "Seed {d}   ({s})",
+            .{ w.seed, if (w.creative) "creative" else "survival" },
+        ) catch "?";
+        const row: Rect = .{
+            .x = area.x,
+            .y = area.y + @as(f32, @floatFromInt(i)) * (ui.px(row_height) + gap),
+            .w = area.w - scrollbar_w,
+            .h = ui.px(row_height),
+        };
+        if (ui.button(widgets.idIndex("world", index), row, text, .row)) {
+            action.* = .{ .play = .{ .seed = w.seed, .creative = null } };
+        }
+    }
+
+    if (max_scroll > 0) {
+        const track: Rect = .{
+            .x = area.x + area.w - ui.px(4),
+            .y = area.y,
+            .w = ui.px(4),
+            .h = area.h,
+        };
+        ui.batch.rect(track, .{ .top = rgba(255, 255, 255, 12), .radius = track.w / 2 });
+        const total: f32 = @floatFromInt(state.worlds.len);
+        const thumb_h = @max(track.w * 3, track.h * n / total);
+        const along = @as(f32, @floatFromInt(state.scroll)) / @as(f32, @floatFromInt(max_scroll));
+        ui.batch.rect(.{
+            .x = track.x,
+            .y = track.y + (track.h - thumb_h) * along,
+            .w = track.w,
+            .h = thumb_h,
+        }, .{ .top = rgba(255, 255, 255, 70), .radius = track.w / 2 });
+    }
+}
+
+fn paused(ui: *Ui, state: *const State, col: *Column, action: *Action) void {
+    ui.textCentered(col.take(ui.px(44)), 32, theme.text, "Paused");
+    col.skip(ui.px(18));
+    const gap = ui.px(10);
+    if (ui.button(id("back"), col.take(ui.px(button_height)), "Back to game", .primary)) {
+        action.* = .back_to_game;
+    }
+    col.skip(gap);
+    if (ui.checkbox(
+        id("peaceful"),
+        col.take(ui.px(32)),
+        state.peaceful,
         "Peaceful: no shades (P)",
-        .{ .margin = .{ .y = 4, .h = 4 } },
     )) action.* = .toggle_peaceful;
-    if (dvui.button(
-        @src(),
-        "Settings and debug windows",
-        .{},
-        .{ .expand = .horizontal },
-    )) action.* = .show_debug;
-    if (dvui.button(
-        @src(),
-        "Save and quit to title",
-        .{},
-        .{ .expand = .horizontal },
-    )) action.* = .to_title;
-    if (dvui.button(@src(), "Quit game", .{}, .{ .expand = .horizontal })) action.* = .quit;
+    col.skip(gap);
+    if (ui.button(id("debug"), col.take(ui.px(button_height)), "Settings and debug windows", .normal)) {
+        action.* = .show_debug;
+    }
+    col.skip(gap);
+    if (ui.button(id("to_title"), col.take(ui.px(button_height)), "Save and quit to title", .normal)) {
+        action.* = .to_title;
+    }
+    col.skip(gap);
+    if (ui.button(id("quit_game"), col.take(ui.px(button_height)), "Quit game", .normal)) action.* = .quit;
 }
 
-fn heading(src: std.builtin.SourceLocation, text: []const u8) void {
-    dvui.labelNoFmt(src, text, .{}, .{ .font = .theme(.heading), .margin = .{ .y = 4, .h = 4 } });
+fn heading(ui: *Ui, col: *Column, text: []const u8) void {
+    const r = col.take(ui.px(20));
+    ui.text(r.x, r.y + r.h / 2, theme.heading_size, theme.text_dim, text);
+    col.skip(ui.px(8));
+}
+
+test "seedFrom stays below a billion and mixes the clock" {
+    try std.testing.expect(seedFrom(0) < 1_000_000_000);
+    try std.testing.expect(seedFrom(1_000_000) != seedFrom(2_000_000));
+    try std.testing.expect(seedFrom(std.math.maxInt(i128)) < 1_000_000_000);
+}
+
+test "the panel is laid out the same with and without drawing" {
+    const Font = @import("Font.zig");
+    const format = @import("font_format.zig");
+    var font_buf: [format.atlas_offset + 4]u8 = undefined;
+    const font = try Font.parse(Font.testBytes(&font_buf, 5, 0));
+    var input: widgets.Input = .{};
+    var memory: widgets.Memory = .{};
+    var vertices: [4096]@import("../gfx/ui_batch.zig").Vertex = undefined;
+    var batch: Batch = .{ .vertices = &vertices };
+    var ui: Ui = .{
+        .batch = &batch,
+        .font = &font,
+        .input = &input,
+        .memory = &memory,
+        .scale = 1,
+        .time = 0,
+    };
+    const worlds = [_]WorldInfo{
+        .{ .seed = 1, .creative = false, .played = .zero },
+        .{ .seed = 2, .creative = true, .played = .zero },
+    };
+    var state: State = .{ .worlds = &worlds, .new_seed = 2 };
+    var ignored: Action = .none;
+    for ([_]Screen{ .title, .paused }) |screen| {
+        state.screen = screen;
+        var empty: Batch = .empty;
+        var dry = ui;
+        dry.batch = &empty;
+        dry.dry = true;
+        const a = body(&dry, &state, screen, .{ .x = 0, .y = 0, .w = 400 }, 0, &ignored);
+        const b = body(&ui, &state, screen, .{ .x = 50, .y = 70, .w = 400 }, 0, &ignored);
+        try std.testing.expectEqual(a, b);
+        try std.testing.expect(a > 0);
+    }
+    try std.testing.expect(batch.len > 0);
+    try std.testing.expectEqual(Action.none, ignored);
+}
+
+test "clicking a saved world plays it" {
+    const Font = @import("Font.zig");
+    const format = @import("font_format.zig");
+    var font_buf: [format.atlas_offset + 4]u8 = undefined;
+    const font = try Font.parse(Font.testBytes(&font_buf, 5, 0));
+    var input: widgets.Input = .{};
+    var memory: widgets.Memory = .{};
+    var batch: Batch = .empty;
+    const worlds = [_]WorldInfo{.{ .seed = 77, .creative = false, .played = .zero }};
+    var state: State = .{ .worlds = &worlds };
+    const width = 1600;
+    const height = 900;
+
+    // hover, press and release over the list's first row
+    var frame: usize = 0;
+    var action: Action = .none;
+    while (frame < 3) : (frame += 1) {
+        var ui: Ui = .{
+            .batch = &batch,
+            .font = &font,
+            .input = &input,
+            .memory = &memory,
+            .scale = 1,
+            .time = 0,
+        };
+        // the row's center: panel content starts at padding, the list after
+        // the title (52 + 14) and the heading (20 + 8)
+        var probe: Ui = ui;
+        probe.dry = true;
+        var empty: Batch = .empty;
+        probe.batch = &empty;
+        var ignored: Action = .none;
+        const content_h = body(&probe, &state, .title, .{ .x = 0, .y = 0, .w = content_width }, 0, &ignored);
+        const panel_y = @round(@max(12, (height - (content_h + 2 * padding)) / 2));
+        const panel_x = @round((width - (content_width + 2 * padding)) / 2.0);
+        input.mouse = .{ panel_x + padding + 20, panel_y + padding + 52 + 14 + 20 + 8 + row_height / 2 };
+        if (frame == 1) input.press();
+        if (frame == 2) input.release();
+        action = draw(&ui, &state, width, height, 0);
+        input.nextFrame();
+    }
+    try std.testing.expectEqual(@as(u64, 77), action.play.seed);
+    try std.testing.expectEqual(@as(?bool, null), action.play.creative);
 }

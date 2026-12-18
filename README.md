@@ -1,6 +1,6 @@
 # zig-vox-renderer
 
-Voxel renderer written in Zig, using Vulkan 1.3 (dynamic rendering), SDL3 and dvui for the debug UI.
+Voxel renderer written in Zig, using Vulkan 1.3 (dynamic rendering), SDL3 and dvui for the debug UI. The title and pause menus are drawn by the game's own shaders, with a signed-distance font.
 
 # Build the Project
 
@@ -130,7 +130,7 @@ Each of these shows right away, without restarting:
 - **Movement:** `walk_speed`, `sprint_speed`, `jump_speed` and `gravity` at the top of `src/Player.zig`.
 - **Shades:** `chase_speed`, `chase_distance`, `attack_damage` and `knockback` at the top of `src/game/Mobs.zig` (in survival, at night or in a cave).
 - **Underwater fog:** `underwater_fog_color` and `underwater_fog_end` in `src/App.zig`.
-- **The HUD and menus:** layout and drawing code in `src/ui/hud.zig`, `src/ui/menu.zig`, `src/ui/debug_ui.zig`.
+- **The HUD and menus:** layout and drawing code in `src/ui/hud.zig`, `src/ui/menu.zig`, `src/ui/debug_ui.zig`. The menus' widgets and colors are in `src/ui/widgets.zig`, and their shapes and text are antialiased in `assets/shaders/ui.frag`.
 - **Terrain and caves:** `src/world/Terrain.zig` and `src/world/worms.zig`. Chunks that are already loaded keep their old terrain; walk somewhere new, or press Regenerate in the debug UI, to see the change.
 
 ### What needs a restart
@@ -151,8 +151,10 @@ Close the game, then `zig build run -Dhot` again, for:
 
 Run `zig build run -- --bench[=render_distance]` to measure world loading and frame times. The benchmark neither loads nor saves the world.
 
-Shaders and textures are loaded at startup from an `assets/` folder next to the executable. `zig build` installs it to `zig-out/bin/assets` (compiled shaders in `shaders/`, a copy of `assets/textures` in `textures/`), so keep that folder with the executable when moving it.
+Shaders and textures are loaded at startup from an `assets/` folder next to the executable. `zig build` installs it to `zig-out/bin/assets` (shaders in `shaders/`, compiled from the GLSL sources in `assets/shaders`, a copy of `assets/textures` in `textures/`, the menus' baked font in `fonts/`), so keep that folder with the executable when moving it.
 
 The block atlas `assets/textures/blocks.png` is generated procedurally by `tools/gen_textures.zig`; run `zig build textures` to regenerate it after changing the generator.
+
+The menus' font is baked from `assets/fonts/Vera.ttf` (Bitstream Vera, licence in `assets/fonts/Vera-COPYRIGHT.TXT`) by `tools/gen_font.zig` on every `zig build`, into a signed-distance atlas (`fonts/ui.font`). To use another font, replace the TTF and point `addUiFont` in `build.zig` at it.
 
 The sound effects for placing blocks, picking items up, hitting, getting hurt and eating are synthesized at startup by `src/synth.zig`; only the block-breaking sound is a file.

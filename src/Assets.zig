@@ -1,5 +1,5 @@
 //! Files installed next to the executable under `assets/` (see build.zig): compiled
-//! shaders in `shaders/`, textures in `textures/`. Paths are resolved against the
+//! shaders in `shaders/`, textures in `textures/`, the menus' baked font in `fonts/`. Paths are resolved against the
 //! executable's directory, so it runs from any working directory.
 
 const std = @import("std");

@@ -21,6 +21,7 @@ const VoxelPipeline = @import("gfx.zig").VoxelPipeline;
 const SkyPipeline = @import("gfx.zig").SkyPipeline;
 const OutlinePipeline = @import("gfx.zig").OutlinePipeline;
 const OverlayPipeline = @import("gfx.zig").OverlayPipeline;
+const UiPipeline = @import("gfx.zig").UiPipeline;
 const sprites = @import("gfx.zig").sprites;
 const Texture = @import("gfx.zig").Texture;
 const GpuTimer = @import("gfx.zig").GpuTimer;
@@ -38,6 +39,8 @@ const perf = @import("ui.zig").perf;
 const hud = @import("ui.zig").hud;
 const inventory_screen = @import("ui.zig").inventory_screen;
 const menu_ui = @import("ui.zig").menu;
+const widgets = @import("ui.zig").widgets;
+const Font = @import("ui.zig").Font;
 const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
 const math = @import("math.zig");
@@ -85,6 +88,11 @@ voxel: VoxelPipeline,
 sky_pipeline: SkyPipeline,
 outline: OutlinePipeline,
 overlay: OverlayPipeline,
+/// the menus' font: the baked file, read in place, and its atlas on the GPU
+font_file: []u8,
+ui_font: Font,
+font_texture: Texture,
+ui_pipeline: UiPipeline,
 gpu_timer: GpuTimer,
 arena: MeshArena,
 frames: [frames_in_flight]Frame,
@@ -97,6 +105,11 @@ win: dvui.Window,
 // the world and the game
 saves_dir: ?std.Io.Dir,
 menu: menu_ui.State,
+/// the menus' input this frame, and what their widgets remember
+ui_input: widgets.Input,
+ui_memory: widgets.Memory,
+/// whether SDL is sending text input events, for the menus' seed field
+text_input_on: bool,
 world: World,
 lod: Lod,
 game: Game,
@@ -259,6 +272,30 @@ pub fn init(
     );
     errdefer self.overlay.deinit();
 
+    self.font_file = try self.assets.read("fonts/ui.font");
+    errdefer gpa.free(self.font_file);
+    self.ui_font = Font.parse(self.font_file) catch |err| {
+        log.err("assets/fonts/ui.font is not a baked font: {t}", .{err});
+        return err;
+    };
+    self.font_texture = try Texture.initR8(
+        uploader,
+        self.ui_font.atlas,
+        self.ui_font.header.atlas_width,
+        self.ui_font.header.atlas_height,
+    );
+    errdefer self.font_texture.deinit();
+    self.ui_pipeline = try UiPipeline.init(
+        device,
+        memory,
+        &self.assets,
+        &self.font_texture,
+        self.swapchain.surface_format.format,
+        DepthBuffer.format,
+        frames_in_flight,
+    );
+    errdefer self.ui_pipeline.deinit();
+
     self.gpu_timer = try GpuTimer.init(&self.ctx, frames_in_flight);
     errdefer self.gpu_timer.deinit();
 
@@ -349,6 +386,9 @@ pub fn init(
     self.pick_block = false;
     self.throw_block = false;
     self.mouse = .{ 0, 0 };
+    self.ui_input = .{};
+    self.ui_memory = .{};
+    self.text_input_on = false;
     self.frame_ms = 0;
     self.perf_history = .{};
     self.last_save_ns = self.backend.nanoTime();
@@ -377,6 +417,9 @@ pub fn deinit(self: *App) void {
     for (self.frames) |frame| destroyFrame(device, frame);
     self.arena.deinit();
     self.gpu_timer.deinit();
+    self.ui_pipeline.deinit();
+    self.font_texture.deinit();
+    self.gpa.free(self.font_file);
     self.overlay.deinit();
     self.outline.deinit();
     self.sky_pipeline.deinit();
@@ -433,9 +476,15 @@ pub fn iterate(self: *App) !bool {
 
     var event: c.SDL_Event = undefined;
     while (c.SDL_PollEvent(&event)) {
-        // while playing or in the inventory, input belongs to the game rather than the UI
+        // while playing or in the inventory, input belongs to the game rather than dvui;
+        // in a menu, to the menu
         const in_screen = game.screen != null;
-        const over_ui = if (self.captured or in_screen) false else try self.backend.addEvent(&self.win, event);
+        const in_menu = menu.screen != null;
+        const over_ui = if (self.captured or in_screen or in_menu)
+            false
+        else
+            try self.backend.addEvent(&self.win, event);
+        if (in_menu) self.menuEvent(event);
         switch (event.type) {
             c.SDL_EVENT_QUIT => return false,
             c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => self.needs_recreate = true,
@@ -725,6 +774,33 @@ pub fn iterate(self: *App) !bool {
         inventory_screen.build(&batch, width, height, layout, game, self.mouse[0], self.mouse[1]);
     };
     const hud_range = batch.since(hud_first);
+
+    // the title and pause menus, over everything
+    var ui_vertices = self.ui_pipeline.batch(frame_index);
+    var menu_action: menu_ui.Action = .none;
+    if (menu.screen != null) {
+        const density = c.SDL_GetWindowPixelDensity(window);
+        var mx: f32 = 0;
+        var my: f32 = 0;
+        _ = c.SDL_GetMouseState(&mx, &my);
+        self.ui_input.mouse = .{ mx * density, my * density };
+        menu.peaceful = game.peaceful;
+        const width: f32 = @floatFromInt(swap_extent.width);
+        const height: f32 = @floatFromInt(swap_extent.height);
+        var ui: widgets.Ui = .{
+            .batch = &ui_vertices,
+            .font = &self.ui_font,
+            .input = &self.ui_input,
+            .memory = &self.ui_memory,
+            .scale = menu_ui.scaleFor(height),
+            .time = @as(f64, @floatFromInt(now_ns)) / std.time.ns_per_s,
+        };
+        menu_action = menu_ui.draw(&ui, menu, width, height, now_ns);
+    } else {
+        self.ui_memory = .{};
+    }
+    self.ui_input.nextFrame();
+    self.setTextInput(menu.screen != null and self.ui_memory.focus != 0);
     self.phases.lap(.update, self.backend.nanoTime());
 
     // record
@@ -808,6 +884,7 @@ pub fn iterate(self: *App) !bool {
     }
     if (self.captured) self.outline.drawCrosshair(cmd, swap_extent);
     self.overlay.draw(cmd, &self.voxel, frame_index, swap_extent, .screen, hud_range);
+    self.ui_pipeline.draw(cmd, frame_index, swap_extent, ui_vertices.len);
 
     self.gpu_timer.mark(cmd, frame_index, .scene);
     self.phases.lap(.record, self.backend.nanoTime());
@@ -831,8 +908,6 @@ pub fn iterate(self: *App) !bool {
         } else null,
     });
     if (self.bench == null and menu.screen == null) perf.draw(&self.perf_history, &settings.show_perf);
-    menu.peaceful = game.peaceful;
-    const menu_action = menu_ui.draw(menu);
     _ = try self.win.end(.{});
     const recorded = try self.renderer.endFrame();
     self.gpu_timer.mark(cmd, frame_index, .ui);
@@ -1248,6 +1323,51 @@ fn playerInput(settings: *const Settings) Player.Input {
     input.jump = keys[c.SDL_SCANCODE_SPACE];
     input.sprint = keys[c.SDL_SCANCODE_LSHIFT];
     return input;
+}
+
+/// Feeds an SDL event to the menus' widgets.
+fn menuEvent(self: *App, event: c.SDL_Event) void {
+    const input = &self.ui_input;
+    const density = c.SDL_GetWindowPixelDensity(self.window);
+    switch (event.type) {
+        c.SDL_EVENT_MOUSE_MOTION => input.mouse = .{
+            event.motion.x * density,
+            event.motion.y * density,
+        },
+        c.SDL_EVENT_MOUSE_BUTTON_DOWN => if (event.button.button == c.SDL_BUTTON_LEFT) {
+            input.mouse = .{ event.button.x * density, event.button.y * density };
+            input.press();
+        },
+        c.SDL_EVENT_MOUSE_BUTTON_UP => if (event.button.button == c.SDL_BUTTON_LEFT) {
+            input.mouse = .{ event.button.x * density, event.button.y * density };
+            input.release();
+        },
+        c.SDL_EVENT_MOUSE_WHEEL => input.wheel += event.wheel.y,
+        c.SDL_EVENT_TEXT_INPUT => input.addText(std.mem.span(event.text.text)),
+        c.SDL_EVENT_KEY_DOWN => switch (event.key.scancode) {
+            c.SDL_SCANCODE_BACKSPACE => input.backspaces +|= 1,
+            c.SDL_SCANCODE_RETURN, c.SDL_SCANCODE_KP_ENTER => input.enter = true,
+            c.SDL_SCANCODE_ESCAPE => input.escape = true,
+            // paste into the focused field
+            c.SDL_SCANCODE_V => if (c.SDL_GetModState() & c.SDL_KMOD_CTRL != 0 and
+                self.ui_memory.focus != 0)
+            {
+                if (c.SDL_GetClipboardText()) |text| {
+                    defer c.SDL_free(text);
+                    input.addText(std.mem.span(text));
+                }
+            },
+            else => {},
+        },
+        else => {},
+    }
+}
+
+/// Starts or stops SDL's text input events (and any on-screen keyboard).
+fn setTextInput(self: *App, on: bool) void {
+    if (on == self.text_input_on) return;
+    _ = if (on) c.SDL_StartTextInput(self.window) else c.SDL_StopTextInput(self.window);
+    self.text_input_on = on;
 }
 
 /// Captures or releases the mouse; returns the new state.

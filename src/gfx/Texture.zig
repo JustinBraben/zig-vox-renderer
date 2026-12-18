@@ -1,4 +1,5 @@
-//! Sampled GPU image (2D array or cubemap) uploaded once from encoded image files.
+//! Sampled GPU image (2D array, cubemap or single-channel 2D) uploaded once from encoded
+//! image files or raw pixels.
 
 const std = @import("std");
 const dvui = @import("dvui");
@@ -107,6 +108,50 @@ pub fn initAtlas(up: Uploader, encoded: []const u8, tile: u32, count: u32) !Text
         .cube = false,
         .mag_filter = .nearest,
         .address_mode = .repeat,
+    });
+}
+
+/// Single-channel 2D image (R8 UNORM, sampled linearly and clamped) from `pixels`,
+/// `width` × `height` bytes: the menus' font atlas.
+pub fn initR8(up: Uploader, pixels: []const u8, width: u32, height: u32) !Texture {
+    std.debug.assert(pixels.len == @as(usize, width) * height);
+    var staging = try Buffer.init(
+        up.device,
+        up.memory,
+        pixels.len,
+        .{ .transfer_src = true },
+        .host_visible,
+    );
+    defer staging.deinit();
+    @memcpy(staging.slice(u8)[0..pixels.len], pixels);
+
+    const region: vk.BufferImageCopy = .{
+        .buffer_offset = 0,
+        .buffer_row_length = 0,
+        .buffer_image_height = 0,
+        .image_subresource = .{
+            .aspect_mask = .{ .color = true },
+            .mip_level = 0,
+            .base_array_layer = 0,
+            .layer_count = 1,
+        },
+        .image_offset = .{ .x = 0, .y = 0, .z = 0 },
+        .image_extent = .{
+            .width = width,
+            .height = height,
+            .depth = 1,
+        },
+    };
+    return create(up, staging.handle, &.{region}, .{
+        .width = width,
+        .height = height,
+        .layers = 1,
+        .levels = 1,
+        .cube = false,
+        .mag_filter = .linear,
+        .address_mode = .clamp_to_edge,
+        .format = .r8_unorm,
+        .array = false,
     });
 }
 
@@ -223,6 +268,9 @@ const CreateOptions = struct {
     cube: bool,
     mag_filter: vk.Filter,
     address_mode: vk.SamplerAddressMode,
+    format: vk.Format = format,
+    /// a 2D array (or cube), else a single 2D image
+    array: bool = true,
 };
 
 /// Creates the image, fills it from `staging` with `regions` (which must cover every
@@ -237,7 +285,7 @@ fn create(
     const image = try device.createImage(&.{
         .flags = .{ .cube_compatible = options.cube },
         .image_type = .@"2d",
-        .format = format,
+        .format = options.format,
         .extent = .{
             .width = options.width,
             .height = options.height,
@@ -278,8 +326,8 @@ fn create(
 
     const view = try device.createImageView(&.{
         .image = image,
-        .view_type = if (options.cube) .cube else .@"2d_array",
-        .format = format,
+        .view_type = if (options.cube) .cube else if (options.array) .@"2d_array" else .@"2d",
+        .format = options.format,
         .components = .{
             .r = .identity,
             .g = .identity,

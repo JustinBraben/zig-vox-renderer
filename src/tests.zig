@@ -13,6 +13,10 @@ test {
     _ = @import("gfx.zig").sprites;
     _ = @import("ui.zig").hud;
     _ = @import("ui.zig").inventory_screen;
+    _ = @import("ui.zig").menu;
+    _ = @import("ui/Font.zig");
+    _ = @import("ui/widgets.zig");
+    _ = @import("gfx/ui_batch.zig");
     _ = @import("ui/perf_history.zig");
     _ = @import("hot_reload/layout.zig");
 }

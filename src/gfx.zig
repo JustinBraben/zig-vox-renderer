@@ -1,5 +1,5 @@
 //! Vulkan rendering: device and swapchain setup, GPU buffers and textures, and the
-//! graphics pipelines that draw the world, sky, block outline and overlays.
+//! graphics pipelines that draw the world, sky, block outline, overlays and menus.
 
 pub const VulkanContext = @import("gfx/VulkanContext.zig");
 pub const vk = VulkanContext.vk;
@@ -16,3 +16,5 @@ pub const SkyPipeline = @import("gfx/SkyPipeline.zig");
 pub const OutlinePipeline = @import("gfx/OutlinePipeline.zig");
 pub const OverlayPipeline = @import("gfx/OverlayPipeline.zig");
 pub const sprites = @import("gfx/sprites.zig");
+pub const UiPipeline = @import("gfx/UiPipeline.zig");
+pub const ui_batch = @import("gfx/ui_batch.zig");

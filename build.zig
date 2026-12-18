@@ -77,14 +77,17 @@ pub fn build(b: *std.Build) !void {
     };
 
     // assets are loaded at startup from `assets/` next to the executable (see src/Assets.zig)
-    addShader(b, optimize, "src/shaders/voxel.vert");
-    addShader(b, optimize, "src/shaders/voxel.frag");
-    addShader(b, optimize, "src/shaders/sky.vert");
-    addShader(b, optimize, "src/shaders/sky.frag");
-    addShader(b, optimize, "src/shaders/outline.vert");
-    addShader(b, optimize, "src/shaders/outline.frag");
-    addShader(b, optimize, "src/shaders/overlay.vert");
-    addShader(b, optimize, "src/shaders/overlay.frag");
+    addShader(b, optimize, "assets/shaders/voxel.vert");
+    addShader(b, optimize, "assets/shaders/voxel.frag");
+    addShader(b, optimize, "assets/shaders/sky.vert");
+    addShader(b, optimize, "assets/shaders/sky.frag");
+    addShader(b, optimize, "assets/shaders/outline.vert");
+    addShader(b, optimize, "assets/shaders/outline.frag");
+    addShader(b, optimize, "assets/shaders/overlay.vert");
+    addShader(b, optimize, "assets/shaders/overlay.frag");
+    addShader(b, optimize, "assets/shaders/ui.vert");
+    addShader(b, optimize, "assets/shaders/ui.frag");
+    addUiFont(b, dvui_dep);
     b.installDirectory(.{
         .source_dir = b.path("assets/textures"),
         .install_dir = .bin,
@@ -211,6 +214,41 @@ fn addDvuiVulkanShaders(
             .{ .root_source_file = obj.getEmittedBin() },
         );
     }
+}
+
+/// Bakes `assets/fonts/Vera.ttf` into the menus' signed-distance font with
+/// tools/gen_font.zig (using the stb_truetype that dvui vendors) and installs it as
+/// `bin/assets/fonts/ui.font`. Rebaked only when the font or the tool changes.
+fn addUiFont(b: *std.Build, dvui_dep: *std.Build.Dependency) void {
+    const stb_truetype = b.addTranslateC(.{
+        .root_source_file = dvui_dep.path("vendor/stb/stb_truetype.h"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    });
+    const gen_font = b.addExecutable(.{
+        .name = "gen_font",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/gen_font.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "stb_truetype", .module = stb_truetype.createModule() },
+                .{
+                    .name = "font_format",
+                    .module = b.createModule(.{ .root_source_file = b.path("src/ui/font_format.zig") }),
+                },
+            },
+        }),
+    });
+    gen_font.root_module.addCSourceFile(.{
+        .file = dvui_dep.path("vendor/stb/stb_truetype_impl.c"),
+        .flags = &.{},
+    });
+    const run = b.addRunArtifact(gen_font);
+    run.addFileArg(b.path("assets/fonts/Vera.ttf"));
+    const baked = run.addOutputFileArg("ui.font");
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(baked, .bin, "assets/fonts/ui.font").step);
 }
 
 /// Compiles a GLSL shader to SPIR-V with glslc (from the Vulkan SDK) and installs it
