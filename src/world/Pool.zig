@@ -71,14 +71,22 @@ pub fn start(self: *Pool, count: usize) void {
     }
 }
 
-/// Stops the workers once their current jobs finish. Jobs still queued or never
-/// polled stay with their owner, which frees them.
-pub fn deinit(self: *Pool) void {
+/// Stops the workers once their current jobs finish. The queued jobs stay queued, for
+/// the workers of the next `start` (the hot-reload build restarts them on new code).
+pub fn stop(self: *Pool) void {
     self.mutex.lockUncancelable(self.io);
     self.closing = true;
     self.queued.broadcast(self.io);
     self.mutex.unlock(self.io);
     self.group.await(self.io) catch {};
+    self.closing = false;
+    self.workers = 0;
+}
+
+/// Stops the workers once their current jobs finish. Jobs still queued or never
+/// polled stay with their owner, which frees them.
+pub fn deinit(self: *Pool) void {
+    self.stop();
     self.urgent.deinit(self.allocator);
     self.normal.deinit(self.allocator);
     self.done.deinit(self.allocator);
@@ -197,6 +205,23 @@ const TestJob = struct {
         self.result = self.value * self.value;
     }
 };
+
+test "stopped workers leave their queue to the next ones" {
+    var pool: Pool = .{ .io = testing.io, .allocator = testing.allocator };
+    defer pool.deinit();
+    pool.start(1);
+    pool.stop();
+    try testing.expectEqual(0, pool.workers);
+
+    var job: TestJob = .{ .value = 7 };
+    try pool.submit(&job.job);
+    try testing.expectEqual(1, pool.pending());
+    pool.start(1);
+    var ctx = try Context.create(testing.allocator, testing.io);
+    defer ctx.destroy();
+    pool.help(&ctx, true);
+    try testing.expectEqual(49, job.result);
+}
 
 test "jobs run on the workers and come back through poll" {
     var pool: Pool = .{ .io = testing.io, .allocator = testing.allocator };

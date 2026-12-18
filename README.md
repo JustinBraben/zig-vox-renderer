@@ -103,6 +103,50 @@ while (it.next()) |e| {
 
 Views walk from the back of the smallest storage among their components, so the current entity can be destroyed or lose components mid-walk. Zero-sized structs work as tags. The game's registry and its component list are in `src/game/entities.zig`; `Game` owns it and passes it to the systems in `Mobs.zig` and `Items.zig`. The player, chests and furnaces aren't entities.
 
+## Hot reloading
+
+The game can swap in new code while it runs, keeping the world, the player and everything else as they are. Start it with `-Dhot`:
+
+```
+zig build run -Dhot
+```
+
+Then edit the game, and in a second terminal rebuild only the game library:
+
+```
+zig build game -Dhot
+```
+
+The running game picks up the new build within a moment and logs `game code reloaded`. Use the `game` step, not a plain `zig build -Dhot`: on Windows the running exe can't be overwritten, so a full build fails with `AccessDenied` as soon as anything in the host changed.
+
+`-Dhot` builds a small host exe (`zig_vox_renderer_hot`) that loads the game as a library (`vox_game.dll`) next to it, with SDL3 as a DLL too. Plain `zig build` and `zig build run` are unchanged and build the usual single exe. Hot reloading uses the [rl](https://github.com/JustinBraben/rl) library, which is only fetched for `-Dhot` builds. It has only been tried on Windows so far.
+
+### Things to try
+
+Each of these shows right away, without restarting:
+
+- **The title screen camera:** change `title_turn_speed` near the end of `src/App.zig` from `2` to `30`, and the title screen spins faster.
+- **The reload message:** edit the `log.info("game code reloaded", ...)` line in `App.reloaded` in `src/App.zig`; the next reload prints your text.
+- **Movement:** `walk_speed`, `sprint_speed`, `jump_speed` and `gravity` at the top of `src/Player.zig`.
+- **Shades:** `chase_speed`, `chase_distance`, `attack_damage` and `knockback` at the top of `src/game/Mobs.zig` (in survival, at night or in a cave).
+- **Underwater fog:** `underwater_fog_color` and `underwater_fog_end` in `src/App.zig`.
+- **The HUD and menus:** layout and drawing code in `src/ui/hud.zig`, `src/ui/menu.zig`, `src/ui/debug_ui.zig`.
+- **Terrain and caves:** `src/world/Terrain.zig` and `src/world/worms.zig`. Chunks that are already loaded keep their old terrain; walk somewhere new, or press Regenerate in the debug UI, to see the change.
+
+### What needs a restart
+
+Close the game, then `zig build run -Dhot` again, for:
+
+- **A change to the game's data layout:** adding, removing or retyping a field of a struct the game keeps (`App`, `Game`, `World`, `Player`, `Settings`, ...), or adding an enum member. The game detects this, logs `the new build changes App's memory layout; restart the game to use it`, and keeps running the old code.
+- **Initial values:** a field's default value or anything set in `App.init` only takes effect on a fresh start, since the running game already has its values. Change them live in the debug UI instead, or restart.
+- **Shaders and textures:** they're loaded at startup (and `zig build game` doesn't install them).
+- **The host:** `src/hot_host.zig` and `src/hot_api.zig` belong to the exe, not the library.
+- **More than 16 reloads:** each replaced build stays loaded (the running game may still point into it), so after 16 the game asks for a restart.
+
+### How it works
+
+`src/App.zig` holds the whole game in one struct with `init`, `iterate` (one frame) and `deinit`. `src/main.zig` runs it directly. With `-Dhot`, `src/hot_guest.zig` exports it from the library and `src/hot_host.zig` keeps its memory, so only the code changes on a reload. Around a reload the world's worker threads stop and restart on the new code (`App.beforeReload` / `App.reloaded`), and the game's `Io` is restarted by the new build. `src/layout.zig` fingerprints the layout of the game's data, so a build that can't take over the running game's data is refused.
+
 ## Benchmark
 
 Run `zig build run -- --bench[=render_distance]` to measure world loading and frame times. The benchmark neither loads nor saves the world.

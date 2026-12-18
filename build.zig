@@ -3,6 +3,11 @@ const std = @import("std");
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const hot = b.option(
+        bool,
+        "hot",
+        "Build a host exe plus the game as a library it reloads when rebuilt",
+    ) orelse false;
 
     // dvui with our own (custom) backend; the Vulkan renderer is exposed as a separate module.
     const dvui_dep = b.dependency("dvui", .{
@@ -19,10 +24,11 @@ pub fn build(b: *std.Build) !void {
     const vk_renderer_mod = dvui_dep.module("dvui_vulkan_renderer");
     addDvuiVulkanShaders(b, dvui_dep, vk_renderer_mod);
 
-    // SDL3 built from source
+    // SDL3 built from source; a DLL with `-Dhot`, so every reload of the game shares one SDL
     const sdl3_dep = b.dependency("sdl3", .{
         .target = target,
         .optimize = optimize,
+        .linkage = if (hot) std.builtin.LinkMode.dynamic else .static,
     });
     const sdl3_lib = sdl3_dep.artifact("SDL3");
 
@@ -48,22 +54,27 @@ pub fn build(b: *std.Build) !void {
     });
     dvui_mod.addImport("backend", backend_mod);
 
-    const exe_mod = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "dvui", .module = dvui_mod },
-            .{ .name = "dvui_vulkan_renderer", .module = vk_renderer_mod },
-            .{ .name = "sdl3-c", .module = sdl_c_mod },
-            .{ .name = "sdl_vk_backend", .module = backend_mod },
-        },
-    });
-    const exe = b.addExecutable(.{
-        .name = "zig_vox_renderer",
-        .root_module = exe_mod,
-    });
-    b.installArtifact(exe);
+    const game_imports: []const std.Build.Module.Import = &.{
+        .{ .name = "dvui", .module = dvui_mod },
+        .{ .name = "dvui_vulkan_renderer", .module = vk_renderer_mod },
+        .{ .name = "sdl3-c", .module = sdl_c_mod },
+        .{ .name = "sdl_vk_backend", .module = backend_mod },
+    };
+    const exe = if (hot)
+        addHotReload(b, target, optimize, game_imports, sdl3_lib) orelse return
+    else blk: {
+        const exe = b.addExecutable(.{
+            .name = "zig_vox_renderer",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/main.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = game_imports,
+            }),
+        });
+        b.installArtifact(exe);
+        break :blk exe;
+    };
 
     // assets are loaded at startup from `assets/` next to the executable (see src/Assets.zig)
     addShader(b, optimize, "src/shaders/voxel.vert");
@@ -118,6 +129,45 @@ pub fn build(b: *std.Build) !void {
     });
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
+}
+
+/// `-Dhot`: a thin host exe (`zig_vox_renderer_hot`) and the game as a library next to it
+/// (`vox_game.dll`), plus `SDL3.dll`. Rebuilding with `-Dhot` while the host runs swaps in
+/// the library's new code (see `src/hot_host.zig`). Returns the host, or null while the
+/// `rl` package is still being fetched.
+fn addHotReload(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    game_imports: []const std.Build.Module.Import,
+    sdl3_lib: *std.Build.Step.Compile,
+) ?*std.Build.Step.Compile {
+    const rl_dep = b.lazyDependency("rl", .{
+        .target = target,
+        .optimize = optimize,
+    }) orelse return null;
+    const rl = b.lazyImport(@This(), "rl") orelse return null;
+    const hr = rl.HotReload.add(b, .{
+        .name = "vox_game",
+        .host_name = "zig_vox_renderer_hot",
+        .host_root = b.path("src/hot_host.zig"),
+        .guest_root = b.path("src/hot_guest.zig"),
+        .target = target,
+        .optimize = optimize,
+        .rl_module = rl_dep.module("rl"),
+        // the host keeps old builds loaded through rl's rollback history (hot_host.zig)
+        .crash_handling = true,
+    });
+    // only the game uses dvui and SDL; the host just loads it
+    for (game_imports) |import| hr.guest.root_module.addImport(import.name, import.module);
+    // Windows can't overwrite the running host exe, so rebuilding for a running game
+    // must install the library alone
+    b.step(
+        "game",
+        "Rebuild only the game library (with -Dhot), to reload it into a running game",
+    ).dependOn(hr.guest_install);
+    b.installArtifact(sdl3_lib);
+    return hr.host;
 }
 
 /// dvui's exported `dvui_vulkan_renderer` module (`.renderer = .vulkan_external`) embeds

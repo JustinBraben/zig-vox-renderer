@@ -12,6 +12,12 @@
             .url = "git+https://github.com/allyourcodebase/SDL#c487899ddf4fb116e090b6c03d1acf190190124c",
             .hash = "sdl-1.0.12+3.4.18-i4QD0RgPqgDRMeF4ALfge3F7OdExzop5V1Qer82VQuOm",
         },
+        .rl = .{
+            .url = "git+https://github.com/JustinBraben/rl#5961a702d6b8a2d271cc46c44d57cd089dcbf271",
+            .hash = "rl-0.0.0-4PfgKF8yAQAaU_8BRv888ZVMkGwQrtSg7RKtTNyNTWyG",
+            // only `-Dhot` builds use it
+            .lazy = true,
+        },
     },
     .paths = .{
         "src",

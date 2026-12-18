@@ -289,6 +289,12 @@ pub fn startWorkers(self: *World, count: usize) void {
     self.stats.workers = @intCast(self.pool.workers);
 }
 
+/// Stops the workers after their current jobs; the queued ones wait for `startWorkers`.
+pub fn stopWorkers(self: *World) void {
+    self.pool.stop();
+    self.stats.workers = 0;
+}
+
 pub fn deinit(self: *World) void {
     // stop the workers before freeing what they work on
     self.pool.deinit();

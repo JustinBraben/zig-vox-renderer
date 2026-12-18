@@ -397,6 +397,24 @@ pub fn deinit(self: *App) void {
     self.* = undefined;
 }
 
+/// Hot reload: called on the running code just before the host swaps in a new build.
+/// The world's workers run this build's code, so they stop until `reloaded`.
+pub fn beforeReload(self: *App) void {
+    self.world.stopWorkers();
+}
+
+/// Hot reload: called on the new build right after the swap, or on the running one
+/// again when the swap failed. The new build's globals start out at their initial
+/// values and the state still holds the old build's function pointers, so this points
+/// them at this build.
+pub fn reloaded(self: *App) void {
+    // set by `SdlVkBackend.init`
+    dvui.io = self.io;
+    self.win.backend = self.backend.backend();
+    self.world.startWorkers(World.defaultWorkerCount());
+    log.info("game code reloaded", .{});
+}
+
 fn destroyFrame(device: vk.DeviceProxy, frame: Frame) void {
     device.destroySemaphore(frame.image_available, null);
     device.destroyFence(frame.in_flight, null);
@@ -948,7 +966,7 @@ pub fn iterate(self: *App) !bool {
 
 const autosave_interval_ns = 30 * std.time.ns_per_s;
 /// how fast the title screen's camera turns, in degrees per second
-const title_turn_speed = 2;
+const title_turn_speed = 15;
 
 /// The saved worlds, for the title screen; none (logged) when they can't be listed.
 /// Free the result with `gpa`.
