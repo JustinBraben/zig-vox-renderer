@@ -1,6 +1,6 @@
 //! Dropped items: small spinning blocks (or flat icons, for items that aren't blocks)
 //! that fall, slide to a stop and are picked up when the player walks over them.
-//! Stepped at the physics rate.
+//! Stepped at the physics rate. Each one is an entity (entities.zig) with an `Item`.
 //!
 //! Saved in `entities.dat` after the chests and furnaces, little endian: "VOXI",
 //! u32 version, u32 count, then per item u16 item, u8 count, u16 durability, f64 x, y, z
@@ -12,10 +12,11 @@ const Stack = @import("item.zig").Stack;
 const Inventory = @import("Inventory.zig");
 const sprites = @import("../gfx.zig").sprites;
 const Player = @import("../Player.zig");
+const entities = @import("entities.zig");
+const Entity = entities.Entity;
+const Registry = entities.Registry;
 
 const Pos = @Vector(3, f64);
-
-const Items = @This();
 
 /// half the size of the cube drawn
 pub const half = 0.125;
@@ -45,35 +46,42 @@ pub const Item = struct {
     pickup_delay: f32,
 };
 
-items: std.ArrayList(Item) = .empty,
-
-pub fn deinit(self: *Items, allocator: Allocator) void {
-    self.items.deinit(allocator);
-}
-
-pub fn spawn(self: *Items, allocator: Allocator, stack: Stack, position: Pos, velocity: Pos, pickup_delay: f32) !void {
-    try self.items.append(allocator, .{
+pub fn spawn(registry: *Registry, stack: Stack, position: Pos, velocity: Pos, pickup_delay: f32) !Entity {
+    const e = try registry.create();
+    errdefer registry.destroy(e);
+    _ = try registry.emplace(Item, e, .{
         .stack = stack,
         .position = position,
         .prev_position = position,
         .velocity = velocity,
         .pickup_delay = pickup_delay,
     });
+    return e;
+}
+
+/// How many dropped items there are.
+pub fn count(registry: *const Registry) usize {
+    return registry.len(Item);
+}
+
+/// Takes away every dropped item.
+pub fn clear(registry: *Registry) void {
+    var it = registry.view(.{Item});
+    while (it.next()) |e| registry.destroy(e);
 }
 
 /// Advances every item one fixed step. `world.isSolid(x, y, z) bool` and
 /// `world.isWater(x, y, z) bool` as for the player.
-pub fn step(self: *Items, world: anytype, dt: f64) void {
-    var i: usize = 0;
-    while (i < self.items.items.len) {
-        const item = &self.items.items[i];
+pub fn step(registry: *Registry, world: anytype, dt: f64) void {
+    var it = registry.view(.{Item});
+    while (it.next()) |e| {
+        const item = it.get(Item, e);
         item.age += @floatCast(dt);
         if (item.age > lifetime) {
-            _ = self.items.swapRemove(i);
+            registry.destroy(e);
             continue;
         }
         move(item, world, dt);
-        i += 1;
     }
 }
 
@@ -133,23 +141,19 @@ fn move(item: *Item, world: anytype, dt: f64) void {
 
 /// Moves the items within reach of `player` into `inventory`, as many as fit; returns
 /// how many were picked up.
-pub fn collect(self: *Items, player: *const Player, inventory: *Inventory) u32 {
+pub fn collect(registry: *Registry, player: *const Player, inventory: *Inventory) u32 {
     var picked: u32 = 0;
-    var i: usize = 0;
-    while (i < self.items.items.len) {
-        const item = &self.items.items[i];
-        if (item.age < item.pickup_delay or !inReach(player, item.position)) {
-            i += 1;
-            continue;
-        }
+    var it = registry.view(.{Item});
+    while (it.next()) |e| {
+        const item = it.get(Item, e);
+        if (item.age < item.pickup_delay or !inReach(player, item.position)) continue;
         const left = inventory.addStack(item.stack);
         picked += item.stack.count - left;
         if (left == 0) {
-            _ = self.items.swapRemove(i);
-            continue;
+            registry.destroy(e);
+        } else {
+            item.stack.count = left;
         }
-        item.stack.count = left;
-        i += 1;
     }
     return picked;
 }
@@ -163,8 +167,8 @@ fn inReach(player: *const Player, p: Pos) bool {
 
 /// Adds the items to `batch` as cubes (or flat icons) relative to `camera`, `alpha` (0..1) of the way
 /// from their previous step. `light(item_position) f32` gives each one's brightness.
-pub fn draw(self: *const Items, batch: *sprites.Batch, camera: Pos, alpha: f64, light: anytype) void {
-    for (self.items.items) |item| {
+pub fn draw(registry: *const Registry, batch: *sprites.Batch, camera: Pos, alpha: f64, light: anytype) void {
+    for (registry.storageConst(Item).values.items) |item| {
         const p = item.prev_position + (item.position - item.prev_position) * @as(Pos, @splat(alpha));
         const bob = 0.05 * (1 + @sin(item.age * 2.5));
         const rel: @Vector(3, f32) = @floatCast(p - camera);
@@ -182,11 +186,12 @@ pub fn draw(self: *const Items, batch: *sprites.Batch, camera: Pos, alpha: f64, 
 const magic = "VOXI";
 const version = 1;
 
-pub fn encode(self: *const Items, allocator: Allocator, out: *std.ArrayList(u8)) !void {
+pub fn encode(registry: *const Registry, allocator: Allocator, out: *std.ArrayList(u8)) !void {
+    const items = registry.storageConst(Item).values.items;
     try out.appendSlice(allocator, magic);
     try appendInt(allocator, out, u32, version);
-    try appendInt(allocator, out, u32, @intCast(self.items.items.len));
-    for (self.items.items) |item| {
+    try appendInt(allocator, out, u32, @intCast(items.len));
+    for (items) |item| {
         try appendInt(allocator, out, u16, @intFromEnum(item.stack.item));
         try appendInt(allocator, out, u8, item.stack.count);
         try appendInt(allocator, out, u16, item.stack.durability);
@@ -199,13 +204,13 @@ pub fn encode(self: *const Items, allocator: Allocator, out: *std.ArrayList(u8))
 
 /// Replaces every item with those in `data` (from `encode`). Unknown items and ones with
 /// a position that isn't a number are left out; on error, what was read so far is kept.
-pub fn decode(self: *Items, allocator: Allocator, data: []const u8) !void {
-    self.items.clearRetainingCapacity();
+pub fn decode(registry: *Registry, data: []const u8) !void {
+    clear(registry);
     var r: Reader = .{ .data = data };
     if (!std.mem.eql(u8, try r.bytes(magic.len), magic)) return error.BadMagic;
     if (try r.int(u32) != version) return error.UnsupportedVersion;
-    const count = try r.int(u32);
-    for (0..count) |_| {
+    const saved = try r.int(u32);
+    for (0..saved) |_| {
         var stack: Stack = .{ .item = @enumFromInt(try r.int(u16)) };
         stack.count = try r.int(u8);
         stack.durability = try r.int(u16);
@@ -220,14 +225,8 @@ pub fn decode(self: *Items, allocator: Allocator, data: []const u8) !void {
         var finite = std.math.isFinite(age) and std.math.isFinite(delay);
         inline for (0..3) |i| finite = finite and std.math.isFinite(position[i]) and std.math.isFinite(velocity[i]);
         if (!finite) continue;
-        try self.items.append(allocator, .{
-            .stack = stack,
-            .position = position,
-            .prev_position = position,
-            .velocity = velocity,
-            .age = std.math.clamp(age, 0, lifetime),
-            .pickup_delay = std.math.clamp(delay, 0, max_pickup_delay),
-        });
+        const e = try spawn(registry, stack, position, velocity, std.math.clamp(delay, 0, max_pickup_delay));
+        registry.get(Item, e).age = std.math.clamp(age, 0, lifetime);
     }
 }
 
@@ -276,38 +275,38 @@ const TestWorld = struct {
 
 const testing = std.testing;
 
-fn simulate(items: *Items, seconds: f64) void {
+fn simulate(reg: *Registry, seconds: f64) void {
     const dt = 1.0 / 60.0;
     var t: f64 = 0;
-    while (t < seconds) : (t += dt) items.step(TestWorld{}, dt);
+    while (t < seconds) : (t += dt) step(reg, TestWorld{}, dt);
 }
 
 test "falls, lands and slides to a stop" {
-    var items: Items = .{};
-    defer items.deinit(testing.allocator);
-    try items.spawn(testing.allocator, .of(.dirt, 1), .{ 0.5, 3, 0.5 }, .{ 0, 2, -3 }, 0);
-    simulate(&items, 3);
-    const item = items.items.items[0];
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
+    const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 3, 0.5 }, .{ 0, 2, -3 }, 0);
+    simulate(&reg, 3);
+    const item = reg.get(Item, e);
     try testing.expectEqual(0, item.position[1]);
     try testing.expectApproxEqAbs(0, item.velocity[2], 1e-3);
     try testing.expect(item.position[2] < 0);
 }
 
 test "a wall stops it" {
-    var items: Items = .{};
-    defer items.deinit(testing.allocator);
-    try items.spawn(testing.allocator, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 10, 0, 0 }, 0);
-    simulate(&items, 1);
-    try testing.expect(items.items.items[0].position[0] <= 2 - half);
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
+    const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 10, 0, 0 }, 0);
+    simulate(&reg, 1);
+    try testing.expect(reg.get(Item, e).position[0] <= 2 - half);
 }
 
 test "sinks slowly in water" {
-    var items: Items = .{};
-    defer items.deinit(testing.allocator);
-    try items.spawn(testing.allocator, .of(.dirt, 1), .{ 0.5, 4.5, 10.5 }, .{ 0, 0, 0 }, 0);
-    simulate(&items, 1);
-    try testing.expect(items.items.items[0].position[1] > 4.5 - water_sink_speed - 0.01);
-    try testing.expect(items.items.items[0].velocity[1] >= -water_sink_speed);
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
+    const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 4.5, 10.5 }, .{ 0, 0, 0 }, 0);
+    simulate(&reg, 1);
+    try testing.expect(reg.get(Item, e).position[1] > 4.5 - water_sink_speed - 0.01);
+    try testing.expect(reg.get(Item, e).velocity[1] >= -water_sink_speed);
 }
 
 test "is pushed up out of a block placed on it" {
@@ -319,56 +318,57 @@ test "is pushed up out of a block placed on it" {
             return false;
         }
     };
-    var items: Items = .{};
-    defer items.deinit(testing.allocator);
-    try items.spawn(testing.allocator, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
-    items.step(Walled{}, 1.0 / 60.0);
-    try testing.expectEqual(1, items.items.items[0].position[1]);
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
+    const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
+    step(&reg, Walled{}, 1.0 / 60.0);
+    try testing.expectEqual(1, reg.get(Item, e).position[1]);
 }
 
 test "picked up after the delay, partly when the inventory is nearly full" {
-    var items: Items = .{};
-    defer items.deinit(testing.allocator);
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
     var inv: Inventory = .{};
     for (0..Inventory.size - 1) |_| _ = inv.add(.stone, 64);
     _ = inv.add(.sand, 60);
     const player = Player.init(.{ 0.5, 0, 0.5 });
-    try items.spawn(testing.allocator, .of(.sand, 10), .{ 1.2, 0, 0.5 }, .{ 0, 0, 0 }, 0.5);
-    try items.spawn(testing.allocator, .of(.dirt, 1), .{ 5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
+    const sand = try spawn(&reg, .of(.sand, 10), .{ 1.2, 0, 0.5 }, .{ 0, 0, 0 }, 0.5);
+    _ = try spawn(&reg, .of(.dirt, 1), .{ 5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
 
-    try testing.expectEqual(0, items.collect(&player, &inv));
-    simulate(&items, 0.6);
-    try testing.expectEqual(4, items.collect(&player, &inv));
-    try testing.expectEqual(2, items.items.items.len);
-    try testing.expectEqual(6, items.items.items[0].stack.count);
+    try testing.expectEqual(0, collect(&reg, &player, &inv));
+    simulate(&reg, 0.6);
+    try testing.expectEqual(4, collect(&reg, &player, &inv));
+    try testing.expectEqual(2, count(&reg));
+    try testing.expectEqual(6, reg.get(Item, sand).stack.count);
 }
 
 test "disappear after their lifetime" {
-    var items: Items = .{};
-    defer items.deinit(testing.allocator);
-    try items.spawn(testing.allocator, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
-    items.items.items[0].age = lifetime - 0.001;
-    items.step(TestWorld{}, 1.0 / 60.0);
-    try testing.expectEqual(0, items.items.items.len);
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
+    const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
+    reg.get(Item, e).age = lifetime - 0.001;
+    step(&reg, TestWorld{}, 1.0 / 60.0);
+    try testing.expectEqual(0, count(&reg));
+    try testing.expect(!reg.valid(e));
 }
 
 test "survive encoding, leaving out unknown items" {
-    var items: Items = .{};
-    defer items.deinit(testing.allocator);
-    try items.spawn(testing.allocator, .of(.coal, 7), .{ 1.5, 64, -3.25 }, .{ 0.5, 2, 0 }, 0.25);
-    try items.spawn(testing.allocator, .{ .item = .iron_pickaxe, .count = 1, .durability = 33 }, .{ -100, 3, 8 }, .{ 0, 0, 0 }, 1.5);
-    try items.spawn(testing.allocator, .{ .item = @enumFromInt(4000), .count = 1 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, 0);
-    items.items.items[0].age = 12;
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
+    const coal = try spawn(&reg, .of(.coal, 7), .{ 1.5, 64, -3.25 }, .{ 0.5, 2, 0 }, 0.25);
+    _ = try spawn(&reg, .{ .item = .iron_pickaxe, .count = 1, .durability = 33 }, .{ -100, 3, 8 }, .{ 0, 0, 0 }, 1.5);
+    _ = try spawn(&reg, .{ .item = @enumFromInt(4000), .count = 1 }, .{ 0, 0, 0 }, .{ 0, 0, 0 }, 0);
+    reg.get(Item, coal).age = 12;
 
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
-    try items.encode(testing.allocator, &data);
-    var loaded: Items = .{};
-    defer loaded.deinit(testing.allocator);
-    try loaded.decode(testing.allocator, data.items);
-    try testing.expectEqual(2, loaded.items.items.len);
-    try testing.expectEqualDeep(items.items.items[0..2], loaded.items.items);
+    try encode(&reg, testing.allocator, &data);
+    var loaded: Registry = .init(testing.allocator);
+    defer loaded.deinit();
+    try decode(&loaded, data.items);
+    try testing.expectEqual(2, count(&loaded));
+    try testing.expectEqualDeep(reg.storage(Item).values.items[0..2], loaded.storage(Item).values.items);
 
-    try testing.expectError(error.EndOfData, loaded.decode(testing.allocator, data.items[0 .. data.items.len - 3]));
-    try testing.expectError(error.BadMagic, loaded.decode(testing.allocator, "nope"));
+    try testing.expectError(error.EndOfData, decode(&loaded, data.items[0 .. data.items.len - 3]));
+    try testing.expectError(error.BadMagic, decode(&loaded, "nope"));
 }

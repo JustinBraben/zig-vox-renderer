@@ -411,11 +411,11 @@ pub fn main(init: std.process.Init) !void {
         // block interaction
         target = raycast.cast(&world, camera.position, camera.forward(), reach);
         // a shade in front of the block is hit instead, and keeps the block from being dug
-        if (game.mobs.raycast(camera.position, camera.forward(), reach)) |mob| {
+        if (game.mobAt(camera.position, camera.forward(), reach)) |mob| {
             if (target == null or mob.distance < target.?.distance) {
                 target = null;
                 if (break_click and mob.distance <= attack_reach and game.attack_timer == 0) {
-                    try game.attack(mob.index, camera.forward());
+                    try game.attack(mob.entity, camera.forward());
                     sounds.play(.hit);
                 }
             }
@@ -448,7 +448,7 @@ pub fn main(init: std.process.Init) !void {
         }
         if (changed) {
             target = raycast.cast(&world, camera.position, camera.forward(), reach);
-            if (game.mobs.raycast(camera.position, camera.forward(), reach)) |mob| {
+            if (game.mobAt(camera.position, camera.forward(), reach)) |mob| {
                 if (target != null and mob.distance < target.?.distance) target = null;
             }
         }
@@ -486,8 +486,7 @@ pub fn main(init: std.process.Init) !void {
         // overlays: dropped items and shades, the crack on the block being broken, the HUD
         var batch = overlay.batch(frame_index);
         const item_light: ItemLight = .{ .world = &world, .daylight = settings.daylight() };
-        game.items.draw(&batch, camera.position, physics_time / physics_dt, item_light);
-        game.mobs.draw(&batch, camera.position, physics_time / physics_dt, item_light);
+        game.drawEntities(&batch, camera.position, physics_time / physics_dt, item_light);
         const items_range = batch.since(0);
         const crack_first = batch.len;
         if (game.crack()) |crack| {
@@ -776,7 +775,6 @@ fn saveGame(world: *World, player: *const Player, camera: *const Camera, setting
 /// The world's saved chests, furnaces and dropped items, or none.
 fn restoreEntities(world: *World, game: *Game) void {
     game.containers.clear();
-    game.items.items.clearRetainingCapacity();
     const data = world.savedEntities(game.allocator) orelse return;
     defer game.allocator.free(data);
     game.decodeEntities(data) catch |err| {
@@ -788,7 +786,8 @@ fn restoreEntities(world: *World, game: *Game) void {
 /// hotbar in a new world (keeping the game mode).
 fn restorePlayer(world: *World, player: *Player, camera: *Camera, settings: *Settings, game: *Game) void {
     game.mining = null;
-    game.mobs.clear();
+    // shades and dropped items; the save brings the items back
+    game.registry.clear();
     game.screen = null;
     game.craft = @splat(.{});
     game.cursor = .{};

@@ -65,6 +65,25 @@ The world goes down to y = -64, where an unbreakable bedrock floor ends it; belo
 
 Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`) are saved in a `saves/` folder next to the executable (`zig-out/bin/saves`), one `world-<seed>` folder per seed: when a world is picked, every 30 seconds, when chunks unload, when switching seeds, when quitting to the title screen and on exit. The title screen lists the folders with a saved player. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
 
+## Entities (ECS)
+
+Shades and dropped items live in a small entity component system, `src/ecs.zig`, modeled on EnTT. An entity is a 32-bit handle (20-bit index, 12-bit version), so a handle to a destroyed entity stays invalid after its index is reused. Each component type is kept in its own sparse set, packed for fast iteration. Unlike EnTT, the component types are fixed when the registry type is made, so storages are found at compile time, and asking for a type that isn't registered is a compile error:
+
+```zig
+pub const Registry = ecs.Registry(.{ Body, Shade, Item });
+
+const e = try registry.create();
+_ = try registry.emplace(Item, e, .{ ... });
+
+var it = registry.view(.{ Body, Shade });
+while (it.next()) |e| {
+    const body = it.get(Body, e);
+    // ...
+}
+```
+
+Views walk from the back of the smallest storage among their components, so the current entity can be destroyed or lose components mid-walk. Zero-sized structs work as tags. The game's registry and its component list are in `src/game/entities.zig`; `Game` owns it and passes it to the systems in `Mobs.zig` and `Items.zig`. The player, chests and furnaces aren't entities.
+
 ## Benchmark
 
 Run `zig build run -- --bench[=render_distance]` to measure world loading and frame times. The benchmark neither loads nor saves the world.

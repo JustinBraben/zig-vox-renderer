@@ -5,6 +5,7 @@ pub const Game = @import("game/Game.zig");
 pub const Inventory = @import("game/Inventory.zig");
 pub const Items = @import("game/Items.zig");
 pub const Mobs = @import("game/Mobs.zig");
+pub const entities = @import("game/entities.zig");
 pub const item = @import("game/item.zig");
 pub const ItemId = item.ItemId;
 pub const Stack = item.Stack;

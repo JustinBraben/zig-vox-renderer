@@ -12,6 +12,8 @@ const ItemId = @import("../game.zig").ItemId;
 const raycast = @import("../world.zig").raycast;
 const Player = @import("../Player.zig");
 const Game = @import("../game.zig").Game;
+const Items = @import("../game.zig").Items;
+const Mobs = @import("../game.zig").Mobs;
 
 pub const Stats = struct {
     frame_ms: f32,
@@ -101,7 +103,7 @@ pub fn draw(settings: *Settings, player: *Player, game: *Game, stats: Stats) Act
         } else {
             dvui.labelNoFmt(@src(), "holding: nothing", .{}, .{});
         }
-        dvui.label(@src(), "dropped items: {d}", .{game.items.items.items.len}, .{});
+        dvui.label(@src(), "dropped items: {d}, shades: {d}", .{ Items.count(&game.registry), Mobs.count(&game.registry) }, .{});
         if (stats.target) |t| {
             dvui.label(@src(), "target: {s} at {d} {d} {d}, face {d} {d} {d}", .{ @tagName(t.id), t.block[0], t.block[1], t.block[2], t.normal[0], t.normal[1], t.normal[2] }, .{});
         } else {

@@ -4,12 +4,18 @@
 //! left far behind vanish. Each one's body is a `Player` box, so they walk, jump up
 //! single blocks, swim and collide just like the player. Stepped at the physics rate;
 //! not saved.
+//!
+//! Each shade is an entity (entities.zig) with a `Body` and a `Shade`; this file keeps
+//! only the spawning state and steps, hits and draws them.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const math = @import("../math.zig");
 const sprites = @import("../gfx.zig").sprites;
 const Player = @import("../Player.zig");
+const entities = @import("entities.zig");
+const Entity = entities.Entity;
+const Registry = entities.Registry;
+const Body = entities.Body;
 
 const Pos = @Vector(3, f64);
 
@@ -45,8 +51,8 @@ pub const hurt_seconds = 0.4;
 /// seconds per health point lost in daylight under the open sky
 const burn_seconds = 0.5;
 
-pub const Mob = struct {
-    body: Player,
+/// A shade's own state, next to its `Body`.
+pub const Shade = struct {
     /// facing, in degrees like the camera's yaw
     yaw: f32,
     health: u8 = max_health,
@@ -76,61 +82,61 @@ pub const Events = struct {
     knock: Pos = .{ 0, 0, 0 },
 };
 
-mobs: std.ArrayList(Mob) = .empty,
 spawn_timer: f32 = 0,
 rng: std.Random.DefaultPrng = .init(0x5ade),
 
-pub fn deinit(self: *Mobs, allocator: Allocator) void {
-    self.mobs.deinit(allocator);
+pub fn spawn(self: *Mobs, registry: *Registry, position: Pos) !Entity {
+    const e = try registry.create();
+    errdefer registry.destroy(e);
+    _ = try registry.emplace(Body, e, .init(position));
+    _ = try registry.emplace(Shade, e, .{ .yaw = self.rng.random().float(f32) * 360 });
+    return e;
 }
 
-pub fn clear(self: *Mobs) void {
-    self.mobs.clearRetainingCapacity();
-}
-
-pub fn spawn(self: *Mobs, allocator: Allocator, position: Pos) !void {
-    try self.mobs.append(allocator, .{ .body = .init(position), .yaw = self.rng.random().float(f32) * 360 });
+/// How many shades there are.
+pub fn count(registry: *const Registry) usize {
+    return registry.len(Shade);
 }
 
 /// Advances every shade one fixed step around `player`; with `hostile` (survival) they
 /// spawn, chase and hit, otherwise they only wander. `world.isSolid`, `world.isWater`
 /// as for the player, and `world.getLight(x, y, z) ?u8` (sky light in the high 4 bits,
 /// block light in the low; null where nothing is loaded).
-pub fn step(self: *Mobs, allocator: Allocator, world: anytype, player: *const Player, hostile: bool, env: Env, dt: f64) !Events {
+pub fn step(self: *Mobs, registry: *Registry, world: anytype, player: *const Player, hostile: bool, env: Env, dt: f64) !Events {
     const seconds: f32 = @floatCast(dt);
     if (hostile) {
         self.spawn_timer += seconds;
         if (self.spawn_timer >= spawn_interval) {
             self.spawn_timer = 0;
             for (0..spawn_tries) |_| {
-                if (self.mobs.items.len >= max_count) break;
-                if (self.findSpawn(world, player.position, env)) |p| try self.spawn(allocator, p);
+                if (count(registry) >= max_count) break;
+                if (self.findSpawn(world, player.position, env)) |p| _ = try self.spawn(registry, p);
             }
         }
     }
 
     var events: Events = .{};
-    var i: usize = 0;
-    while (i < self.mobs.items.len) {
-        const mob = &self.mobs.items[i];
-        const d = player.position - mob.body.position;
+    var it = registry.view(.{ Body, Shade });
+    while (it.next()) |e| {
+        const body = it.get(Body, e);
+        const shade = it.get(Shade, e);
+        const d = player.position - body.position;
         const far = @sqrt(d[0] * d[0] + d[2] * d[2]) > despawn_distance;
-        if (far or mob.health == 0) {
-            _ = self.mobs.swapRemove(i);
+        if (far or shade.health == 0) {
+            registry.destroy(e);
             continue;
         }
-        self.think(mob, world, player, hostile, env, seconds, &events);
-        i += 1;
+        self.think(body, shade, world, player, hostile, env, seconds, &events);
     }
     return events;
 }
 
-fn think(self: *Mobs, mob: *Mob, world: anytype, player: *const Player, hostile: bool, env: Env, seconds: f32, events: *Events) void {
+fn think(self: *Mobs, body: *Body, mob: *Shade, world: anytype, player: *const Player, hostile: bool, env: Env, seconds: f32, events: *Events) void {
     const random = self.rng.random();
     mob.hurt_timer = @max(mob.hurt_timer - seconds, 0);
     mob.attack_timer = @max(mob.attack_timer - seconds, 0);
 
-    const d = player.position - mob.body.position;
+    const d = player.position - body.position;
     const flat: f32 = @floatCast(@sqrt(d[0] * d[0] + d[2] * d[2]));
     const chasing = hostile and !player.flying and flat < chase_distance and @abs(d[1]) < chase_height;
     var input: Player.Input = .{};
@@ -149,20 +155,20 @@ fn think(self: *Mobs, mob: *Mob, world: anytype, player: *const Player, hostile:
     }
     // staggered for a moment after being hit
     if (mob.hurt_timer > 0) input.forward = 0;
-    input.jump = mob.stuck or mob.body.in_water;
+    input.jump = mob.stuck or body.in_water;
 
-    const before = mob.body.position;
-    mob.body.step(world, input, mob.yaw, 0, seconds);
-    const moved = mob.body.position - before;
+    const before = body.position;
+    body.step(world, input, mob.yaw, 0, seconds);
+    const moved = body.position - before;
     const walked: f32 = @floatCast(@sqrt(moved[0] * moved[0] + moved[2] * moved[2]));
     mob.stride += walked;
     // walking into a wall: barely moving although it means to
-    mob.stuck = input.forward > 0 and mob.body.on_ground and walked < input.forward * Player.walk_speed * seconds * 0.3;
-    _ = mob.body.takeLanding();
+    mob.stuck = input.forward > 0 and body.on_ground and walked < input.forward * Player.walk_speed * seconds * 0.3;
+    _ = body.takeLanding();
 
     // burns away in daylight under the open sky
     if (env.daylight > 0.5) {
-        const head = floor3(mob.body.position + Pos{ 0, Player.height - 0.1, 0 });
+        const head = floor3(body.position + Pos{ 0, Player.height - 0.1, 0 });
         const light = world.getLight(head[0], head[1], head[2]) orelse 0;
         if (light >> 4 == 15) {
             mob.burn_timer += seconds;
@@ -173,7 +179,7 @@ fn think(self: *Mobs, mob: *Mob, world: anytype, player: *const Player, hostile:
         }
     }
 
-    if (chasing and mob.attack_timer == 0 and inReach(mob.body.position, player.position)) {
+    if (chasing and mob.attack_timer == 0 and inReach(body.position, player.position)) {
         mob.attack_timer = attack_cooldown;
         events.damage += attack_damage;
         const away = if (flat > 0.01) d / @as(Pos, @splat(flat)) else Pos{ 0, 0, 0 };
@@ -220,16 +226,17 @@ pub fn dark(light: u8, env: Env) bool {
 }
 
 pub const Hit = struct {
-    index: usize,
+    entity: Entity,
     distance: f32,
 };
 
 /// The nearest shade whose box the ray from `origin` along `dir` (unit length) meets
 /// within `reach`, if any.
-pub fn raycast(self: *const Mobs, origin: Pos, dir: math.Vec3, reach: f32) ?Hit {
+pub fn raycast(registry: *const Registry, origin: Pos, dir: math.Vec3, reach: f32) ?Hit {
     var best: ?Hit = null;
-    for (self.mobs.items, 0..) |mob, i| {
-        const p = mob.body.position;
+    var it = registry.viewConst(.{ Body, Shade });
+    while (it.next()) |e| {
+        const p = it.get(Body, e).position;
         const lo = Pos{ p[0] - Player.half_width, p[1], p[2] - Player.half_width };
         const hi = Pos{ p[0] + Player.half_width, p[1] + Player.height, p[2] + Player.half_width };
         var near: f64 = 0;
@@ -250,27 +257,28 @@ pub fn raycast(self: *const Mobs, origin: Pos, dir: math.Vec3, reach: f32) ?Hit 
         }
         if (missed or near > far) continue;
         const distance: f32 = @floatCast(near);
-        if (best == null or distance < best.?.distance) best = .{ .index = i, .distance = distance };
+        if (best == null or distance < best.?.distance) best = .{ .entity = e, .distance = distance };
     }
     return best;
 }
 
-/// Hits shade `index` for `damage`, pushing it along `dir` (where the hit came from
+/// Hits shade `e` for `damage`, pushing it along `dir` (where the hit came from
 /// towards it). Returns its position if that killed it, and takes it away.
-pub fn hit(self: *Mobs, index: usize, damage: u8, dir: math.Vec3) ?Pos {
-    const mob = &self.mobs.items[index];
+pub fn hit(registry: *Registry, e: Entity, damage: u8, dir: math.Vec3) ?Pos {
+    const body = registry.get(Body, e);
+    const mob = registry.get(Shade, e);
     mob.health -|= damage;
     mob.hurt_timer = hurt_seconds;
     const flat = @sqrt(dir[0] * dir[0] + dir[2] * dir[2]);
     if (flat > 0.01) {
-        mob.body.velocity[0] = dir[0] / flat * knockback;
-        mob.body.velocity[2] = dir[2] / flat * knockback;
+        body.velocity[0] = dir[0] / flat * knockback;
+        body.velocity[2] = dir[2] / flat * knockback;
     }
-    mob.body.velocity[1] = knockback_up;
-    mob.body.on_ground = false;
+    body.velocity[1] = knockback_up;
+    body.on_ground = false;
     if (mob.health > 0) return null;
-    const at = mob.body.position;
-    _ = self.mobs.swapRemove(index);
+    const at = body.position;
+    registry.destroy(e);
     return at;
 }
 
@@ -284,9 +292,12 @@ const Part = struct { half: [3]f32, at: [3]f32 };
 
 /// Adds the shades to `batch` relative to `camera`, `alpha` (0..1) of the way from
 /// their previous step. `light.at(position) f32` gives each one's brightness.
-pub fn draw(self: *const Mobs, batch: *sprites.Batch, camera: Pos, alpha: f64, light: anytype) void {
-    for (self.mobs.items) |mob| {
-        const p = mob.body.prev_position + (mob.body.position - mob.body.prev_position) * @as(Pos, @splat(alpha));
+pub fn draw(registry: *const Registry, batch: *sprites.Batch, camera: Pos, alpha: f64, light: anytype) void {
+    var it = registry.viewConst(.{ Body, Shade });
+    while (it.next()) |e| {
+        const body = it.get(Body, e);
+        const mob = it.get(Shade, e);
+        const p = body.prev_position + (body.position - body.prev_position) * @as(Pos, @splat(alpha));
         const origin: math.Vec3 = @floatCast(p - camera);
         const brightness = light.at(p + Pos{ 0, 1, 0 });
         const rad = std.math.degreesToRadians(mob.yaw);
@@ -349,77 +360,84 @@ const test_dt = 1.0 / 60.0;
 const night: Env = .{ .daylight = 0 };
 
 test "they spawn in the dark, away from the player, and no more than the cap" {
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
     var mobs: Mobs = .{};
-    defer mobs.deinit(testing.allocator);
     const player = Player.init(.{ 0.5, 0, 0.5 });
 
     // daylight under the open sky: none
-    for (0..600) |_| _ = try mobs.step(testing.allocator, TestWorld{ .light = 0xf0 }, &player, true, .{ .daylight = 1 }, test_dt);
-    try testing.expectEqual(0, mobs.mobs.items.len);
+    for (0..600) |_| _ = try mobs.step(&reg, TestWorld{ .light = 0xf0 }, &player, true, .{ .daylight = 1 }, test_dt);
+    try testing.expectEqual(0, count(&reg));
     // not in creative either
-    for (0..600) |_| _ = try mobs.step(testing.allocator, TestWorld{}, &player, false, night, test_dt);
-    try testing.expectEqual(0, mobs.mobs.items.len);
+    for (0..600) |_| _ = try mobs.step(&reg, TestWorld{}, &player, false, night, test_dt);
+    try testing.expectEqual(0, count(&reg));
 
-    for (0..60 * 120) |_| _ = try mobs.step(testing.allocator, TestWorld{}, &player, true, night, test_dt);
-    try testing.expectEqual(max_count, mobs.mobs.items.len);
+    for (0..60 * 120) |_| _ = try mobs.step(&reg, TestWorld{}, &player, true, night, test_dt);
+    try testing.expectEqual(max_count, count(&reg));
     try testing.expect(dark(0xf0, night));
     try testing.expect(!dark(0x0e, night));
 }
 
 test "a shade chases the player and hits it, not more than once a second" {
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
     var mobs: Mobs = .{};
-    defer mobs.deinit(testing.allocator);
     const player = Player.init(.{ 0.5, 0, 0.5 });
-    try mobs.spawn(testing.allocator, .{ 8.5, 0, 0.5 });
+    _ = try mobs.spawn(&reg, .{ 8.5, 0, 0.5 });
     var damage: u32 = 0;
     var knock: Pos = .{ 0, 0, 0 };
     // spawning is kept out of it by the light
     for (0..60 * 5) |_| {
-        const ev = try mobs.step(testing.allocator, TestWorld{ .light = 0x0f }, &player, true, night, test_dt);
+        const ev = try mobs.step(&reg, TestWorld{ .light = 0x0f }, &player, true, night, test_dt);
         damage += ev.damage;
         knock += ev.knock;
     }
-    try testing.expectEqual(1, mobs.mobs.items.len);
+    try testing.expectEqual(1, count(&reg));
     try testing.expect(damage >= 2 * attack_damage and damage <= 5 * attack_damage);
     // pushed away from the shade, which came from +X
     try testing.expect(knock[0] < 0 and knock[1] > 0);
 }
 
 test "a far away player isn't chased, and a very far one makes it vanish" {
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
     var mobs: Mobs = .{};
-    defer mobs.deinit(testing.allocator);
     var player = Player.init(.{ 0.5, 0, 0.5 });
-    try mobs.spawn(testing.allocator, .{ 40.5, 0, 0.5 });
-    for (0..60 * 3) |_| try testing.expectEqual(0, (try mobs.step(testing.allocator, TestWorld{ .light = 0x0f }, &player, true, night, test_dt)).damage);
-    try testing.expect(mobs.mobs.items[0].body.position[0] > 30);
+    const shade = try mobs.spawn(&reg, .{ 40.5, 0, 0.5 });
+    for (0..60 * 3) |_| try testing.expectEqual(0, (try mobs.step(&reg, TestWorld{ .light = 0x0f }, &player, true, night, test_dt)).damage);
+    try testing.expect(reg.get(Body, shade).position[0] > 30);
     player.position = .{ 200, 0, 0 };
-    _ = try mobs.step(testing.allocator, TestWorld{ .light = 0x0f }, &player, true, night, test_dt);
-    try testing.expectEqual(0, mobs.mobs.items.len);
+    _ = try mobs.step(&reg, TestWorld{ .light = 0x0f }, &player, true, night, test_dt);
+    try testing.expect(!reg.valid(shade));
+    try testing.expectEqual(0, count(&reg));
 }
 
 test "daylight under the open sky burns them away" {
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
     var mobs: Mobs = .{};
-    defer mobs.deinit(testing.allocator);
     const player = Player.init(.{ 0.5, 0, 0.5 });
-    try mobs.spawn(testing.allocator, .{ 30.5, 0, 0.5 });
-    for (0..60 * 10) |_| _ = try mobs.step(testing.allocator, TestWorld{ .light = 0xf0 }, &player, true, .{ .daylight = 1 }, test_dt);
-    try testing.expectEqual(0, mobs.mobs.items.len);
+    _ = try mobs.spawn(&reg, .{ 30.5, 0, 0.5 });
+    for (0..60 * 10) |_| _ = try mobs.step(&reg, TestWorld{ .light = 0xf0 }, &player, true, .{ .daylight = 1 }, test_dt);
+    try testing.expectEqual(0, count(&reg));
 }
 
 test "the ray finds the nearest shade; hits push it back and kill it" {
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
     var mobs: Mobs = .{};
-    defer mobs.deinit(testing.allocator);
-    try mobs.spawn(testing.allocator, .{ 0.5, 0, -4.5 });
-    try mobs.spawn(testing.allocator, .{ 0.5, 0, -2.5 });
+    const far = try mobs.spawn(&reg, .{ 0.5, 0, -4.5 });
+    const near = try mobs.spawn(&reg, .{ 0.5, 0, -2.5 });
     const eye: Pos = .{ 0.5, 1.6, 0.5 };
-    const h = mobs.raycast(eye, .{ 0, 0, -1 }, 5).?;
-    try testing.expectEqual(1, h.index);
+    const h = raycast(&reg, eye, .{ 0, 0, -1 }, 5).?;
+    try testing.expect(h.entity.eql(near));
     try testing.expectApproxEqAbs(3 - Player.half_width, h.distance, 1e-4);
-    try testing.expectEqual(null, mobs.raycast(eye, .{ 0, 0, -1 }, 2));
-    try testing.expectEqual(null, mobs.raycast(eye, .{ 1, 0, 0 }, 5));
+    try testing.expectEqual(null, raycast(&reg, eye, .{ 0, 0, -1 }, 2));
+    try testing.expectEqual(null, raycast(&reg, eye, .{ 1, 0, 0 }, 5));
 
-    try testing.expectEqual(null, mobs.hit(1, 10, .{ 0, 0, -1 }));
-    try testing.expect(mobs.mobs.items[1].body.velocity[2] < 0);
-    try testing.expect(mobs.hit(1, 10, .{ 0, 0, -1 }) != null);
-    try testing.expectEqual(1, mobs.mobs.items.len);
+    try testing.expectEqual(null, hit(&reg, near, 10, .{ 0, 0, -1 }));
+    try testing.expect(reg.get(Body, near).velocity[2] < 0);
+    try testing.expect(hit(&reg, near, 10, .{ 0, 0, -1 }) != null);
+    try testing.expect(!reg.valid(near) and reg.valid(far));
+    try testing.expectEqual(1, count(&reg));
 }
