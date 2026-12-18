@@ -130,15 +130,7 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         var section = dvui.box(@src(), .{}, .{ .expand = .horizontal, .margin = .{ .x = 12 } });
         defer section.deinit();
         dvui.labelNoFmt(@src(), "Click the world to play, Esc for the menu", .{}, .{});
-        dvui.labelNoFmt(
-            @src(),
-            "WASD: move, Space: jump / up, Ctrl: down, Shift: sprint",
-            .{},
-            .{},
-        );
-        dvui.labelNoFmt(@src(), "LMB: break (hold in survival), RMB: place, Q: throw", .{}, .{});
-        dvui.labelNoFmt(@src(), "wheel / 1-9: slot, MMB: pick block (creative)", .{}, .{});
-        dvui.labelNoFmt(@src(), "G: survival / creative, F: fly (creative), P: peaceful", .{}, .{});
+        dvui.labelNoFmt(@src(), "Keys and buttons: Esc > Controls", .{}, .{});
         {
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
             defer row.deinit();

@@ -3,6 +3,7 @@
 //! so only the parts without those are referenced.
 
 test {
+    _ = @import("controls.zig");
     _ = @import("ecs.zig");
     _ = @import("math.zig");
     _ = @import("Motion.zig");
@@ -14,6 +15,7 @@ test {
     _ = @import("ui.zig").hud;
     _ = @import("ui.zig").inventory_screen;
     _ = @import("ui.zig").menu;
+    _ = @import("ui/controls_screen.zig");
     _ = @import("ui/Font.zig");
     _ = @import("ui/widgets.zig");
     _ = @import("gfx/ui_batch.zig");

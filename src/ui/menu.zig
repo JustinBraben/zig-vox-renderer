@@ -1,6 +1,6 @@
-//! The title screen (pick a saved world or make a new one) and the pause menu, drawn
-//! over the world with the shader-drawn widgets of widgets.zig. The game doesn't run
-//! while either is open.
+//! The title screen (pick a saved world or make a new one), the pause menu and the
+//! Controls screen (controls_screen.zig), drawn over the world with the shader-drawn
+//! widgets of widgets.zig. The game doesn't run while any is open.
 
 const std = @import("std");
 
@@ -13,8 +13,10 @@ const id = widgets.id;
 const theme = widgets.theme;
 const Batch = @import("../gfx/ui_batch.zig").Batch;
 const rgba = @import("../gfx/ui_batch.zig").rgba;
+const controls_screen = @import("controls_screen.zig");
+const Bindings = @import("../controls.zig").Bindings;
 
-pub const Screen = enum { title, paused };
+pub const Screen = enum { title, paused, controls };
 
 pub const State = struct {
     /// the open menu; null while playing
@@ -28,6 +30,9 @@ pub const State = struct {
     new_creative: bool = false,
     /// whether the game is in peaceful (shown in the pause menu)
     peaceful: bool = false,
+    /// the screen the Controls screen goes back to
+    controls_from: Screen = .paused,
+    controls: controls_screen.State = .{},
 
     pub fn exists(self: *const State, seed: u64) bool {
         for (self.worlds) |w| if (w.seed == seed) return true;
@@ -47,6 +52,8 @@ pub const Action = union(enum) {
     toggle_peaceful,
     /// save and go back to the title screen
     to_title,
+    /// the Controls screen changed the bindings: save them
+    controls_changed,
     quit,
 };
 
@@ -71,13 +78,21 @@ pub fn scaleFor(height: f32) f32 {
     return std.math.clamp(height / 900, 0.6, 4);
 }
 
+/// The open menus' inputs: `bindings` is what the Controls screen shows and changes.
+pub const Context = struct {
+    bindings: *Bindings,
+    /// seeds the Random button
+    now_ns: i128,
+};
+
 /// Draws the open menu, if any, over a `width` × `height` window, and returns what
-/// was picked. `now_ns` seeds the Random button.
-pub fn draw(ui: *Ui, state: *State, width: f32, height: f32, now_ns: i128) Action {
+/// was picked.
+pub fn draw(ui: *Ui, state: *State, width: f32, height: f32, ctx: Context) Action {
     const screen = state.screen orelse return .none;
 
-    // dim the world: lightly on the title screen, which shows it turning
-    const dim: [2]u8 = if (screen == .title) .{ 40, 150 } else .{ 120, 170 };
+    // dim the world: lightly on the title screen (and its Controls), which shows it turning
+    const over_title = screen == .title or (screen == .controls and state.controls_from == .title);
+    const dim: [2]u8 = if (over_title) .{ 40, 150 } else .{ 120, 170 };
     ui.batch.rect(.{ .x = 0, .y = 0, .w = width, .h = height }, .{
         .top = rgba(8, 10, 18, dim[0]),
         .bottom = rgba(8, 10, 18, dim[1]),
@@ -89,8 +104,8 @@ pub fn draw(ui: *Ui, state: *State, width: f32, height: f32, now_ns: i128) Actio
     measure.batch = &empty;
     measure.dry = true;
     var ignored: Action = .none;
-    const content_w = ui.px(content_width);
-    const content_h = body(&measure, state, screen, .{ .x = 0, .y = 0, .w = content_w }, now_ns, &ignored);
+    const content_w = ui.px(if (screen == .controls) controls_screen.content_width else content_width);
+    const content_h = body(&measure, state, screen, .{ .x = 0, .y = 0, .w = content_w }, ctx, &ignored);
 
     const pad = ui.px(padding);
     const panel_w = content_w + 2 * pad;
@@ -104,17 +119,22 @@ pub fn draw(ui: *Ui, state: *State, width: f32, height: f32, now_ns: i128) Actio
     ui.panel(panel);
 
     var action: Action = .none;
-    _ = body(ui, state, screen, .{ .x = panel.x + pad, .y = panel.y + pad, .w = content_w }, now_ns, &action);
+    _ = body(ui, state, screen, .{ .x = panel.x + pad, .y = panel.y + pad, .w = content_w }, ctx, &action);
     ui.finish();
     return action;
 }
 
 /// Lays out (and draws, unless `ui.dry`) a screen's content down `col`; returns its height.
-fn body(ui: *Ui, state: *State, screen: Screen, col: Column, now_ns: i128, action: *Action) f32 {
+fn body(ui: *Ui, state: *State, screen: Screen, col: Column, ctx: Context, action: *Action) f32 {
     var c = col;
     switch (screen) {
-        .title => title(ui, state, &c, now_ns, action),
-        .paused => paused(ui, state, &c, action),
+        .title => title(ui, state, &c, ctx.now_ns, action),
+        .paused => paused(ui, state, &c, ctx.bindings, action),
+        .controls => switch (controls_screen.draw(ui, &state.controls, ctx.bindings, &c)) {
+            .none => {},
+            .changed => action.* = .controls_changed,
+            .back => state.screen = state.controls_from,
+        },
     }
     return c.y - col.y;
 }
@@ -186,6 +206,10 @@ fn title(ui: *Ui, state: *State, col: *Column, now_ns: i128, action: *Action) vo
     col.skip(ui.px(8));
     ui.separator(col.take(ui.px(16)));
     col.skip(ui.px(4));
+    if (ui.button(id("title_controls"), col.take(ui.px(button_height)), "Controls", .normal)) {
+        openControls(ui, state, .title);
+    }
+    col.skip(ui.px(10));
     if (ui.button(id("quit"), col.take(ui.px(button_height)), "Quit", .normal)) action.* = .quit;
 }
 
@@ -226,27 +250,16 @@ fn worldList(ui: *Ui, state: *State, col: *Column, action: *Action) void {
         }
     }
 
-    if (max_scroll > 0) {
-        const track: Rect = .{
-            .x = area.x + area.w - ui.px(4),
-            .y = area.y,
-            .w = ui.px(4),
-            .h = area.h,
-        };
-        ui.batch.rect(track, .{ .top = rgba(255, 255, 255, 12), .radius = track.w / 2 });
-        const total: f32 = @floatFromInt(state.worlds.len);
-        const thumb_h = @max(track.w * 3, track.h * n / total);
-        const along = @as(f32, @floatFromInt(state.scroll)) / @as(f32, @floatFromInt(max_scroll));
-        ui.batch.rect(.{
-            .x = track.x,
-            .y = track.y + (track.h - thumb_h) * along,
-            .w = track.w,
-            .h = thumb_h,
-        }, .{ .top = rgba(255, 255, 255, 70), .radius = track.w / 2 });
-    }
+    if (max_scroll > 0) controls_screen.scrollbar(ui, area, state.scroll, max_scroll, shown, state.worlds.len);
 }
 
-fn paused(ui: *Ui, state: *const State, col: *Column, action: *Action) void {
+fn openControls(ui: *Ui, state: *State, from: Screen) void {
+    state.controls_from = from;
+    state.screen = .controls;
+    controls_screen.open(&state.controls, ui.memory);
+}
+
+fn paused(ui: *Ui, state: *State, col: *Column, bindings: *const Bindings, action: *Action) void {
     ui.textCentered(col.take(ui.px(44)), 32, theme.text, "Paused");
     col.skip(ui.px(18));
     const gap = ui.px(10);
@@ -254,12 +267,23 @@ fn paused(ui: *Ui, state: *const State, col: *Column, action: *Action) void {
         action.* = .back_to_game;
     }
     col.skip(gap);
+    var key_buf: [16]u8 = undefined;
+    var label_buf: [48]u8 = undefined;
+    const peaceful_label = std.fmt.bufPrint(
+        &label_buf,
+        "Peaceful: no shades ({s})",
+        .{bindings.get(.toggle_peaceful).name(&key_buf)},
+    ) catch "Peaceful: no shades";
     if (ui.checkbox(
         id("peaceful"),
         col.take(ui.px(32)),
         state.peaceful,
-        "Peaceful: no shades (P)",
+        peaceful_label,
     )) action.* = .toggle_peaceful;
+    col.skip(gap);
+    if (ui.button(id("controls"), col.take(ui.px(button_height)), "Controls", .normal)) {
+        openControls(ui, state, .paused);
+    }
     col.skip(gap);
     if (ui.button(id("debug"), col.take(ui.px(button_height)), "Settings and debug windows", .normal)) {
         action.* = .show_debug;
@@ -306,15 +330,17 @@ test "the panel is laid out the same with and without drawing" {
         .{ .seed = 2, .creative = true, .played = .zero },
     };
     var state: State = .{ .worlds = &worlds, .new_seed = 2 };
+    var bindings: Bindings = .defaults;
+    const ctx: Context = .{ .bindings = &bindings, .now_ns = 0 };
     var ignored: Action = .none;
-    for ([_]Screen{ .title, .paused }) |screen| {
+    for ([_]Screen{ .title, .paused, .controls }) |screen| {
         state.screen = screen;
         var empty: Batch = .empty;
         var dry = ui;
         dry.batch = &empty;
         dry.dry = true;
-        const a = body(&dry, &state, screen, .{ .x = 0, .y = 0, .w = 400 }, 0, &ignored);
-        const b = body(&ui, &state, screen, .{ .x = 50, .y = 70, .w = 400 }, 0, &ignored);
+        const a = body(&dry, &state, screen, .{ .x = 0, .y = 0, .w = 400 }, ctx, &ignored);
+        const b = body(&ui, &state, screen, .{ .x = 50, .y = 70, .w = 400 }, ctx, &ignored);
         try std.testing.expectEqual(a, b);
         try std.testing.expect(a > 0);
     }
@@ -332,6 +358,8 @@ test "clicking a saved world plays it" {
     var batch: Batch = .empty;
     const worlds = [_]WorldInfo{.{ .seed = 77, .creative = false, .played = .zero }};
     var state: State = .{ .worlds = &worlds };
+    var bindings: Bindings = .defaults;
+    const ctx: Context = .{ .bindings = &bindings, .now_ns = 0 };
     const width = 1600;
     const height = 900;
 
@@ -354,13 +382,13 @@ test "clicking a saved world plays it" {
         var empty: Batch = .empty;
         probe.batch = &empty;
         var ignored: Action = .none;
-        const content_h = body(&probe, &state, .title, .{ .x = 0, .y = 0, .w = content_width }, 0, &ignored);
+        const content_h = body(&probe, &state, .title, .{ .x = 0, .y = 0, .w = content_width }, ctx, &ignored);
         const panel_y = @round(@max(12, (height - (content_h + 2 * padding)) / 2));
         const panel_x = @round((width - (content_width + 2 * padding)) / 2.0);
         input.mouse = .{ panel_x + padding + 20, panel_y + padding + 52 + 14 + 20 + 8 + row_height / 2 };
         if (frame == 1) input.press();
         if (frame == 2) input.release();
-        action = draw(&ui, &state, width, height, 0);
+        action = draw(&ui, &state, width, height, ctx);
         input.nextFrame();
     }
     try std.testing.expectEqual(@as(u64, 77), action.play.seed);

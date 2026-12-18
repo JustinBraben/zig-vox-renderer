@@ -34,6 +34,7 @@ const raycast = @import("world.zig").raycast;
 const Player = @import("Player.zig");
 const Camera = @import("Camera.zig");
 const Settings = @import("Settings.zig");
+const controls = @import("controls.zig");
 const debug_ui = @import("ui.zig").debug_ui;
 const perf = @import("ui.zig").perf;
 const hud = @import("ui.zig").hud;
@@ -105,6 +106,8 @@ win: dvui.Window,
 // the world and the game
 saves_dir: ?std.Io.Dir,
 menu: menu_ui.State,
+/// the keys and buttons of the game's actions, kept in saves/controls.zon
+bindings: controls.Bindings,
 /// the menus' input this frame, and what their widgets remember
 ui_input: widgets.Input,
 ui_memory: widgets.Memory,
@@ -347,6 +350,7 @@ pub fn init(
     self.menu.worlds = listWorlds(io, gpa, self.saves_dir);
     errdefer gpa.free(self.menu.worlds);
     self.menu.new_seed = menu_ui.seedFrom(self.backend.nanoTime());
+    self.bindings = loadControls(io, gpa, self.saves_dir);
     if (self.menu.worlds.len > 0) self.settings.seed = self.menu.worlds[0].seed;
 
     self.world = try World.init(gpa, io, self.settings.seed);
@@ -517,17 +521,19 @@ pub fn iterate(self: *App) !bool {
                     }
                 } else if (!self.captured) {
                     if (!over_ui and menu.screen == null) self.captured = setCaptured(window, true);
-                } else if (event.button.button == c.SDL_BUTTON_LEFT) {
-                    self.break_click = true;
-                    self.break_held = true;
-                } else if (event.button.button == c.SDL_BUTTON_RIGHT) {
-                    self.place_block = true;
-                } else if (event.button.button == c.SDL_BUTTON_MIDDLE) {
-                    self.pick_block = true;
+                } else if (self.bindings.actionFor(mouseInput(event.button.button))) |action| {
+                    self.actionPressed(action);
                 }
             },
-            c.SDL_EVENT_MOUSE_BUTTON_UP => if (event.button.button == c.SDL_BUTTON_LEFT) {
-                self.break_held = false;
+            c.SDL_EVENT_MOUSE_BUTTON_UP => {
+                if (self.bindings.actionFor(mouseInput(event.button.button)) == .break_block) {
+                    self.break_held = false;
+                }
+            },
+            c.SDL_EVENT_KEY_UP => {
+                if (self.bindings.actionFor(keyInput(event.key.scancode)) == .break_block) {
+                    self.break_held = false;
+                }
             },
             c.SDL_EVENT_MOUSE_MOTION => if (self.captured) {
                 camera.look(event.motion.xrel, event.motion.yrel, settings.mouse_sensitivity);
@@ -540,7 +546,8 @@ pub fn iterate(self: *App) !bool {
             },
             c.SDL_EVENT_KEY_DOWN => if (in_screen and !event.key.repeat) {
                 const sc = event.key.scancode;
-                if (sc == c.SDL_SCANCODE_ESCAPE or sc == c.SDL_SCANCODE_E) {
+                const action = self.bindings.actionFor(keyInput(sc));
+                if (sc == c.SDL_SCANCODE_ESCAPE or action == .inventory) {
                     try game.closeScreen(camera.forward());
                     self.captured = setCaptured(window, true);
                 }
@@ -549,18 +556,8 @@ pub fn iterate(self: *App) !bool {
                 if (sc == c.SDL_SCANCODE_ESCAPE) {
                     self.captured = setCaptured(window, false);
                     menu.screen = .paused;
-                } else if (sc == c.SDL_SCANCODE_E) {
-                    game.openScreen(.inventory);
-                } else if (sc == c.SDL_SCANCODE_F) {
-                    if (game.mode == .creative) game.body().setFlying(!game.body().flying);
-                } else if (sc == c.SDL_SCANCODE_G) {
-                    game.setMode(if (game.mode == .creative) .survival else .creative);
-                } else if (sc == c.SDL_SCANCODE_P) {
-                    game.setPeaceful(!game.peaceful);
-                } else if (sc == c.SDL_SCANCODE_F3) {
-                    settings.show_debug = !settings.show_debug;
-                } else if (sc == c.SDL_SCANCODE_Q) {
-                    self.throw_block = true;
+                } else if (self.bindings.actionFor(keyInput(sc))) |action| {
+                    self.actionPressed(action);
                 } else if (sc >= c.SDL_SCANCODE_1 and sc <= c.SDL_SCANCODE_9) {
                     game.inventory.selected = @intCast(sc - c.SDL_SCANCODE_1);
                 }
@@ -572,7 +569,9 @@ pub fn iterate(self: *App) !bool {
                 } else if (menu.screen == null and self.in_world) {
                     menu.screen = .paused;
                 }
-            } else if (!self.captured and !event.key.repeat and event.key.scancode == c.SDL_SCANCODE_F3) {
+            } else if (!self.captured and !event.key.repeat and
+                self.bindings.actionFor(keyInput(event.key.scancode)) == .debug_window)
+            {
                 if (menu.screen == null and self.in_world) settings.show_debug = !settings.show_debug;
             },
             else => {},
@@ -634,7 +633,7 @@ pub fn iterate(self: *App) !bool {
 
     // player physics at a fixed rate; the camera interpolates between the last two steps.
     // Nothing moves while a menu is open; the title screen slowly looks around.
-    var input: Player.Input = if (self.captured) playerInput(settings) else .{ .fly_speed = settings.move_speed };
+    var input: Player.Input = if (self.captured) playerInput(settings, &self.bindings) else .{ .fly_speed = settings.move_speed };
     input.sprint = input.sprint and game.canSprint();
     const running = menu.screen == null;
     if (running) self.physics_time += @min(dt_ms / 1000, 0.25);
@@ -835,7 +834,10 @@ pub fn iterate(self: *App) !bool {
             .scale = menu_ui.scaleFor(height),
             .time = @as(f64, @floatFromInt(now_ns)) / std.time.ns_per_s,
         };
-        menu_action = menu_ui.draw(&ui, menu, width, height, now_ns);
+        menu_action = menu_ui.draw(&ui, menu, width, height, .{
+            .bindings = &self.bindings,
+            .now_ns = now_ns,
+        });
     } else {
         self.ui_memory = .{};
     }
@@ -1047,6 +1049,7 @@ pub fn iterate(self: *App) !bool {
             menu.screen = null;
         },
         .toggle_peaceful => game.setPeaceful(!game.peaceful),
+        .controls_changed => saveControls(self.io, gpa, self.saves_dir, &self.bindings),
         .to_title => {
             saveGame(world, camera, settings, game);
             self.in_world = false;
@@ -1359,18 +1362,128 @@ fn loadBlockTextures(assets: *const Assets, uploader: Texture.Uploader) !Texture
     return Texture.initAtlas(uploader, atlas, 16, Tile.count);
 }
 
-fn playerInput(settings: *const Settings) Player.Input {
-    const keys = c.SDL_GetKeyboardState(null);
+fn playerInput(settings: *const Settings, bindings: *const controls.Bindings) Player.Input {
+    var key_count: c_int = 0;
+    const keys = c.SDL_GetKeyboardState(&key_count);
+    const down: controls.Held = .{
+        .keys = keys[0..@intCast(key_count)],
+        .buttons = c.SDL_GetMouseState(null, null),
+    };
     var input: Player.Input = .{ .fly_speed = settings.move_speed };
-    if (keys[c.SDL_SCANCODE_D]) input.right += 1;
-    if (keys[c.SDL_SCANCODE_A]) input.right -= 1;
-    if (keys[c.SDL_SCANCODE_W]) input.forward += 1;
-    if (keys[c.SDL_SCANCODE_S]) input.forward -= 1;
-    if (keys[c.SDL_SCANCODE_SPACE]) input.up += 1;
-    if (keys[c.SDL_SCANCODE_LCTRL]) input.up -= 1;
-    input.jump = keys[c.SDL_SCANCODE_SPACE];
-    input.sprint = keys[c.SDL_SCANCODE_LSHIFT];
+    if (bindings.held(.move_right, down)) input.right += 1;
+    if (bindings.held(.move_left, down)) input.right -= 1;
+    if (bindings.held(.move_forward, down)) input.forward += 1;
+    if (bindings.held(.move_back, down)) input.forward -= 1;
+    if (bindings.held(.jump, down)) input.up += 1;
+    if (bindings.held(.descend, down)) input.up -= 1;
+    input.jump = bindings.held(.jump, down);
+    input.sprint = bindings.held(.sprint, down);
     return input;
+}
+
+/// What a press of an action's input does while playing; held actions (moving,
+/// jumping, sprinting) are read each frame by `playerInput` instead.
+fn actionPressed(self: *App, action: controls.Action) void {
+    const game = &self.game;
+    switch (action) {
+        .break_block => {
+            self.break_click = true;
+            self.break_held = true;
+        },
+        .place_block => self.place_block = true,
+        .pick_block => self.pick_block = true,
+        .throw_item => self.throw_block = true,
+        .inventory => game.openScreen(.inventory),
+        .toggle_fly => if (game.mode == .creative) game.body().setFlying(!game.body().flying),
+        .toggle_mode => game.setMode(if (game.mode == .creative) .survival else .creative),
+        .toggle_peaceful => game.setPeaceful(!game.peaceful),
+        .debug_window => self.settings.show_debug = !self.settings.show_debug,
+        .move_forward,
+        .move_back,
+        .move_left,
+        .move_right,
+        .jump,
+        .descend,
+        .sprint,
+        .hotbar_slots,
+        .hotbar_scroll,
+        .pause,
+        => {},
+    }
+}
+
+fn keyInput(scancode: c.SDL_Scancode) controls.Input {
+    return .{ .key = @fromBackingInt(@intCast(@as(u16, @intCast(scancode)))) };
+}
+
+fn mouseInput(button: u8) controls.Input {
+    return .{ .mouse = @fromBackingInt(@intCast(button)) };
+}
+
+comptime {
+    // controls.Key numbers keys as SDL's scancodes do, and MouseButton as its buttons
+    std.debug.assert(@backingInt(controls.Key.a) == c.SDL_SCANCODE_A);
+    std.debug.assert(@backingInt(controls.Key.@"1") == c.SDL_SCANCODE_1);
+    std.debug.assert(@backingInt(controls.Key.space) == c.SDL_SCANCODE_SPACE);
+    std.debug.assert(@backingInt(controls.Key.f12) == c.SDL_SCANCODE_F12);
+    std.debug.assert(@backingInt(controls.Key.up) == c.SDL_SCANCODE_UP);
+    std.debug.assert(@backingInt(controls.Key.left_ctrl) == c.SDL_SCANCODE_LCTRL);
+    std.debug.assert(@backingInt(controls.Key.right_alt) == c.SDL_SCANCODE_RALT);
+    std.debug.assert(@backingInt(controls.MouseButton.middle) == c.SDL_BUTTON_MIDDLE);
+    std.debug.assert(@backingInt(controls.MouseButton.right) == c.SDL_BUTTON_RIGHT);
+    std.debug.assert(@backingInt(controls.MouseButton.x2) == c.SDL_BUTTON_X2);
+}
+
+const controls_file = "controls.zon";
+
+/// The bindings in saves/controls.zon, or the defaults when there's none (or it can't
+/// be read, which is logged).
+fn loadControls(io: std.Io, gpa: std.mem.Allocator, saves: ?std.Io.Dir) controls.Bindings {
+    const dir = saves orelse return .defaults;
+    const text = dir.readFileAllocOptions(
+        io,
+        controls_file,
+        gpa,
+        .limited(64 * 1024),
+        .of(u8),
+        0,
+    ) catch |err| switch (err) {
+        error.FileNotFound => return .defaults,
+        else => {
+            log.err("reading saves/{s} failed: {t}; using the default controls", .{ controls_file, err });
+            return .defaults;
+        },
+    };
+    defer gpa.free(text);
+    return controls.Bindings.parse(gpa, text) catch |err| {
+        log.err("saves/{s} can't be read ({t}); using the default controls", .{ controls_file, err });
+        return .defaults;
+    };
+}
+
+/// Writes the bindings that differ from the defaults to saves/controls.zon; failures
+/// are logged, not fatal.
+fn saveControls(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    saves: ?std.Io.Dir,
+    bindings: *const controls.Bindings,
+) void {
+    const dir = saves orelse return;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    bindings.write(&out.writer) catch {
+        log.err("saving the controls failed: out of memory", .{});
+        return;
+    };
+    const tmp = controls_file ++ ".tmp";
+    dir.writeFile(io, .{ .sub_path = tmp, .data = out.written() }) catch |err| {
+        log.err("writing saves/{s} failed: {t}", .{ tmp, err });
+        return;
+    };
+    dir.rename(tmp, dir, controls_file, io) catch |err| {
+        log.err("replacing saves/{s} failed: {t}", .{ controls_file, err });
+    };
 }
 
 /// Feeds an SDL event to the menus' widgets.
@@ -1382,9 +1495,12 @@ fn menuEvent(self: *App, event: c.SDL_Event) void {
             event.motion.x * density,
             event.motion.y * density,
         },
-        c.SDL_EVENT_MOUSE_BUTTON_DOWN => if (event.button.button == c.SDL_BUTTON_LEFT) {
-            input.mouse = .{ event.button.x * density, event.button.y * density };
-            input.press();
+        c.SDL_EVENT_MOUSE_BUTTON_DOWN => {
+            if (input.button == null) input.button = event.button.button;
+            if (event.button.button == c.SDL_BUTTON_LEFT) {
+                input.mouse = .{ event.button.x * density, event.button.y * density };
+                input.press();
+            }
         },
         c.SDL_EVENT_MOUSE_BUTTON_UP => if (event.button.button == c.SDL_BUTTON_LEFT) {
             input.mouse = .{ event.button.x * density, event.button.y * density };
@@ -1392,20 +1508,26 @@ fn menuEvent(self: *App, event: c.SDL_Event) void {
         },
         c.SDL_EVENT_MOUSE_WHEEL => input.wheel += event.wheel.y,
         c.SDL_EVENT_TEXT_INPUT => input.addText(std.mem.span(event.text.text)),
-        c.SDL_EVENT_KEY_DOWN => switch (event.key.scancode) {
-            c.SDL_SCANCODE_BACKSPACE => input.backspaces +|= 1,
-            c.SDL_SCANCODE_RETURN, c.SDL_SCANCODE_KP_ENTER => input.enter = true,
-            c.SDL_SCANCODE_ESCAPE => input.escape = true,
-            // paste into the focused field
-            c.SDL_SCANCODE_V => if (c.SDL_GetModState() & c.SDL_KMOD_CTRL != 0 and
-                self.ui_memory.focus != 0)
-            {
-                if (c.SDL_GetClipboardText()) |text| {
-                    defer c.SDL_free(text);
-                    input.addText(std.mem.span(text));
-                }
-            },
-            else => {},
+        c.SDL_EVENT_KEY_DOWN => {
+            // the Controls screen rebinds to the first new key of a frame
+            if (!event.key.repeat and input.key == null) input.key = @intCast(event.key.scancode);
+            const ctrl = c.SDL_GetModState() & c.SDL_KMOD_CTRL != 0;
+            switch (event.key.scancode) {
+                c.SDL_SCANCODE_BACKSPACE => input.backspaces +|= 1,
+                c.SDL_SCANCODE_RETURN, c.SDL_SCANCODE_KP_ENTER => input.enter = true,
+                c.SDL_SCANCODE_ESCAPE => input.escape = true,
+                c.SDL_SCANCODE_Z => if (ctrl) {
+                    input.undo = true;
+                },
+                // paste into the focused field
+                c.SDL_SCANCODE_V => if (ctrl and self.ui_memory.focus != 0) {
+                    if (c.SDL_GetClipboardText()) |text| {
+                        defer c.SDL_free(text);
+                        input.addText(std.mem.span(text));
+                    }
+                },
+                else => {},
+            }
         },
         else => {},
     }

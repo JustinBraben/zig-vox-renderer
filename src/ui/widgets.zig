@@ -1,5 +1,5 @@
 //! A small immediate-mode widget kit for the menus, drawn with ui_batch.zig: labels,
-//! buttons, checkboxes, radio buttons, a number field and panels. Each frame the
+//! buttons, checkboxes, radio buttons, number and text fields, and panels. Each frame the
 //! caller fills an `Input` from SDL's events, makes a `Ui` and calls the widgets, which
 //! draw themselves and say whether they were used. Sizes are in UI units, `Ui.scale`
 //! pixels each, so the menus grow with the window.
@@ -27,6 +27,12 @@ pub const Input = struct {
     backspaces: u8 = 0,
     enter: bool = false,
     escape: bool = false,
+    /// Ctrl+Z
+    undo: bool = false,
+    /// the first key that went down this frame (an SDL scancode), for rebinding
+    key: ?u16 = null,
+    /// the first mouse button that went down this frame (SDL's number), for rebinding
+    button: ?u8 = null,
 
     pub fn press(self: *Input) void {
         self.down = true;
@@ -390,6 +396,73 @@ pub const Ui = struct {
         }
         return changed;
     }
+
+    /// A one-line field editing `buf[0..len.*]`: click to type into it, Enter or a click
+    /// elsewhere to finish; Esc is left to the caller. `placeholder` shows, dim, while
+    /// it's empty. True on a frame that changed the text.
+    pub fn textField(
+        self: *Ui,
+        widget: u32,
+        r: Rect,
+        buf: []u8,
+        len: *usize,
+        placeholder: []const u8,
+    ) bool {
+        const m = self.memory;
+        var changed = false;
+        if (!self.dry) {
+            const over = r.contains(self.input.mouse);
+            if (self.input.pressed) {
+                if (over) m.focus = widget else if (m.focus == widget) m.focus = 0;
+            }
+            if (m.focus == widget) {
+                for (0..self.input.backspaces) |_| {
+                    if (len.* == 0) break;
+                    // a whole UTF-8 sequence at a time
+                    len.* -= 1;
+                    while (len.* > 0 and buf[len.*] & 0xc0 == 0x80) len.* -= 1;
+                    changed = true;
+                }
+                for (self.input.typed()) |char| {
+                    // control characters (a pasted newline) and what doesn't fit are dropped
+                    if (char < ' ' or char == 0x7f or len.* == buf.len) continue;
+                    buf[len.*] = char;
+                    len.* += 1;
+                    changed = true;
+                }
+                if (self.input.enter) m.focus = 0;
+            }
+        }
+
+        const focused = !self.dry and m.focus == widget;
+        const hover = self.hovered(r);
+        self.batch.rect(r, .{
+            .top = rgba(16, 18, 24, 255),
+            .bottom = rgba(22, 25, 32, 255),
+            .border = if (focused) theme.accent else if (hover) rgba(255, 255, 255, 60) else theme.border,
+            .border_width = @max(1, self.px(if (focused) 1.5 else 1)),
+            .radius = self.px(theme.control_radius),
+        });
+        const shown = buf[0..len.*];
+        const x = r.x + self.px(12);
+        if (shown.len == 0) {
+            self.text(x, r.y + r.h / 2, theme.body_size, theme.text_dim, placeholder);
+        } else {
+            self.text(x, r.y + r.h / 2, theme.body_size, theme.text, shown);
+        }
+        if (focused and @mod(self.time, 1.0) < 0.6) {
+            const size = self.px(theme.body_size);
+            const caret_x = x + self.font.measure(shown, size) + self.px(1);
+            const caret_h = size * 1.1;
+            self.batch.rect(.{
+                .x = @round(caret_x),
+                .y = @round(r.y + (r.h - caret_h) / 2),
+                .w = @max(1, @round(self.px(1.5))),
+                .h = caret_h,
+            }, .{ .top = theme.accent });
+        }
+        return changed;
+    }
 };
 
 /// Rectangles one under another down a column.
@@ -530,6 +603,46 @@ test "a number field takes digits and backspace once clicked" {
     t.input.press();
     t.input.release();
     _ = t.frame(Ui.numberField, .{ f, test_box, &value });
+    try testing.expectEqual(@as(u32, 0), t.memory.focus);
+}
+
+test "a text field takes text and backspace once clicked" {
+    var t: TestUi = .{};
+    try t.init();
+    const f = id("search");
+    var buf: [8]u8 = undefined;
+    var len: usize = 0;
+    t.input.mouse = .{ 20, 20 };
+    t.input.addText("x");
+    try testing.expect(!t.frame(Ui.textField, .{ f, test_box, &buf, &len, "Search" }));
+    try testing.expectEqual(@as(usize, 0), len);
+
+    t.input.press();
+    t.input.release();
+    _ = t.frame(Ui.textField, .{ f, test_box, &buf, &len, "Search" });
+    try testing.expectEqual(f, t.memory.focus);
+
+    // control characters and what doesn't fit are dropped
+    t.input.addText("Jump\n caf\xc3\xa9!");
+    try testing.expect(t.frame(Ui.textField, .{ f, test_box, &buf, &len, "Search" }));
+    try testing.expectEqualStrings("Jump caf", buf[0..len]);
+
+    len = 0;
+    t.input.addText("\xc3\xa9a");
+    _ = t.frame(Ui.textField, .{ f, test_box, &buf, &len, "Search" });
+    // backspace takes the whole é
+    t.input.backspaces = 2;
+    try testing.expect(t.frame(Ui.textField, .{ f, test_box, &buf, &len, "Search" }));
+    try testing.expectEqual(@as(usize, 0), len);
+    t.input.backspaces = 1;
+    try testing.expect(!t.frame(Ui.textField, .{ f, test_box, &buf, &len, "Search" }));
+
+    // Esc keeps focus (the caller decides); Enter finishes
+    t.input.escape = true;
+    _ = t.frame(Ui.textField, .{ f, test_box, &buf, &len, "Search" });
+    try testing.expectEqual(f, t.memory.focus);
+    t.input.enter = true;
+    _ = t.frame(Ui.textField, .{ f, test_box, &buf, &len, "Search" });
     try testing.expectEqual(@as(u32, 0), t.memory.focus);
 }
 
