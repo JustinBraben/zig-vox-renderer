@@ -83,7 +83,9 @@ fn hash(comptime T: type, comptime depth: u32) u64 {
             mix(&h, @backingInt(i.signedness));
         },
         .float => |f| mix(&h, f.bits),
-        // the rest (bool, void, error sets, opaque, ...) is told apart by its tag and size
+        // types with no runtime size (e.g. `?noreturn` in some std types) have only their tag
+        .noreturn, .@"opaque", .@"fn", .type, .comptime_int, .comptime_float, .enum_literal, .undefined, .null => {},
+        // the rest (bool, void, error sets, ...) is told apart by its tag and size
         else => if (@sizeOf(T) > 0) mix(&h, @sizeOf(T)),
     }
     return h.final();
