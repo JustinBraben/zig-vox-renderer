@@ -408,6 +408,7 @@ pub fn dig(
         if (!clicked) return false;
         try world.setBlock(b[0], b[1], b[2], .air);
         try self.spillContainer(b);
+        try self.uprootAbove(world, b);
         return true;
     }
     if (!held) {
@@ -427,7 +428,9 @@ pub fn dig(
     self.mining = null;
     try world.setBlock(b[0], b[1], b[2], .air);
     try self.spillContainer(b);
-    if (tool != null) self.wearHeld();
+    try self.uprootAbove(world, b);
+    // cutting grass and flowers doesn't wear a tool
+    if (tool != null and !hit.id.isPlant()) self.wearHeld();
     self.exhaust(exhaustion_dig);
     const drop = if (canHarvest(hit.id, tool)) ItemId.dropOf(hit.id) else null;
     if (drop) |id| try self.dropAt(b, .of(id, 1));
@@ -439,6 +442,17 @@ pub fn dig(
         .of(.apple, 1),
     );
     return true;
+}
+
+/// A plant standing on the broken block `b` goes with it, dropping what it drops in
+/// survival. `world.getBlock(x, y, z) ?BlockId` as well.
+fn uprootAbove(self: *Game, world: anytype, b: [3]i32) !void {
+    const above = [3]i32{ b[0], b[1] + 1, b[2] };
+    const id = world.getBlock(above[0], above[1], above[2]) orelse return;
+    if (!id.isPlant()) return;
+    try world.setBlock(above[0], above[1], above[2], .air);
+    if (self.mode == .creative) return;
+    if (ItemId.dropOf(id)) |drop| try self.dropAt(above, .of(drop, 1));
 }
 
 /// Pops `stack` out of block `b` as a dropped item.
@@ -533,8 +547,14 @@ pub fn place(self: *Game, world: anytype, hit: raycast.Hit) !bool {
     }
     if (std.meta.eql(hit.normal, .{ 0, 0, 0 })) return false;
     const id = (self.inventory.held() orelse return false).block() orelse return false;
-    const p = hit.adjacent();
+    // grass and flowers make way, like air
+    const p = if (hit.id.isPlant()) hit.block else hit.adjacent();
     if (world.getBlock(p[0], p[1], p[2]) == null) return false;
+    if (id.isPlant()) {
+        // only grows on soil
+        const below = world.getBlock(p[0], p[1] - 1, p[2]) orelse return false;
+        if (below != .grass and below != .dirt) return false;
+    }
     if (id.isSolid() and self.body().intersectsBlock(p[0], p[1], p[2])) return false;
     try world.setBlock(p[0], p[1], p[2], id);
     if (Containers.Kind.of(id) != null) try self.containers.create(&self.registry, p, id);
@@ -1150,6 +1170,41 @@ test "eating fills hunger and uses up the food; a golden apple heals" {
     try testing.expect(game.eat());
     try testing.expectEqual(max_health - 2, game.health().points);
     try testing.expectEqual(null, game.inventory.held());
+}
+
+test "plants: a flower drops and replants on soil only; grass drops nothing" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.body().* = .init(.{ 0.5, 0, 0.5 });
+    try world.setBlock(3, -1, 0, .dirt);
+    try world.setBlock(3, 0, 0, .poppy);
+    try world.setBlock(4, -1, 0, .grass);
+    try world.setBlock(4, 0, 0, .tall_grass);
+
+    // breaking the dirt under the poppy pops the poppy too
+    var steps: usize = 0;
+    while (!try game.dig(&world, hitAt(.{ 3, -1, 0 }, .dirt), true, false, test_dt)) steps += 1;
+    try testing.expectEqual(BlockId.air, world.getBlock(3, 0, 0).?);
+    try testing.expectEqual(2, Items.count(&game.registry));
+
+    // tall grass breaks almost at once and leaves nothing
+    steps = 0;
+    while (!try game.dig(&world, hitAt(.{ 4, 0, 0 }, .tall_grass), true, false, test_dt)) steps += 1;
+    try testing.expect(steps < 5);
+    try testing.expectEqual(BlockId.air, world.getBlock(4, 0, 0).?);
+    try testing.expectEqual(2, Items.count(&game.registry));
+
+    // a poppy in hand goes on grass, not on stone
+    game.inventory.slots[game.inventory.selected] = .of(.poppy, 2);
+    try testing.expect(!try game.place(&world, hitAt(.{ 6, -1, 0 }, .stone)));
+    try testing.expect(try game.place(&world, hitAt(.{ 4, -1, 0 }, .grass)));
+    try testing.expectEqual(BlockId.poppy, world.getBlock(4, 0, 0).?);
+    // a block placed against a plant takes its place
+    game.inventory.slots[game.inventory.selected] = .of(.dirt, 1);
+    try testing.expect(try game.place(&world, hitAt(.{ 4, 0, 0 }, .poppy)));
+    try testing.expectEqual(BlockId.dirt, world.getBlock(4, 0, 0).?);
 }
 
 test "leaves sometimes drop an apple" {

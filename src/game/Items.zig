@@ -181,7 +181,11 @@ pub fn draw(
         const brightness = light.at(p);
         if (item.stack.item.block()) |id| {
             const faces = sprites.Faces.of(id).shaded(sprites.face_shade, brightness);
-            batch.cube(center, half, age * 1.2, faces.layers, faces.colors);
+            if (id.isPlant()) {
+                batch.flat(center, 1.6 * half, age * 1.2, faces.layers[0], faces.colors[2]);
+            } else {
+                batch.cube(center, half, age * 1.2, faces.layers, faces.colors);
+            }
         } else if (item.stack.item.icon()) |tile| {
             batch.flat(
                 center,

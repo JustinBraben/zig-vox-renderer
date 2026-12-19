@@ -30,22 +30,26 @@ layout(location = 5) flat out uint v_layer;
 layout(location = 6) out vec2 v_light; // sky and block light, 0..1
 layout(location = 7) flat out uint v_solid;
 
-const vec3 normals[6] = vec3[](
+// faces 6 and 7 are a plant's two diagonal quads, lit like a top face
+const vec3 normals[8] = vec3[](
     vec3(1, 0, 0), vec3(-1, 0, 0),
     vec3(0, 1, 0), vec3(0, -1, 0),
-    vec3(0, 0, 1), vec3(0, 0, -1)
+    vec3(0, 0, 1), vec3(0, 0, -1),
+    vec3(0, 1, 0), vec3(0, 1, 0)
 );
 
 // texture axes per face, as rows of (x, y, z) weights: u points right and v down when
 // looking at the face from outside
-const vec3 face_u[6] = vec3[](
+const vec3 face_u[8] = vec3[](
     vec3(0, 0, -1), vec3(0, 0, 1),
     vec3(1, 0, 0), vec3(1, 0, 0),
-    vec3(1, 0, 0), vec3(-1, 0, 0)
+    vec3(1, 0, 0), vec3(-1, 0, 0),
+    vec3(1, 0, 0), vec3(0, 0, 1)
 );
-const vec3 face_v[6] = vec3[](
+const vec3 face_v[8] = vec3[](
     vec3(0, -1, 0), vec3(0, -1, 0),
     vec3(0, 0, 1), vec3(0, 0, -1),
+    vec3(0, -1, 0), vec3(0, -1, 0),
     vec3(0, -1, 0), vec3(0, -1, 0)
 );
 

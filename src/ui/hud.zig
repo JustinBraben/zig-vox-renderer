@@ -164,9 +164,14 @@ fn wearBar(batch: *Batch, x: f32, y: f32, w: f32, u: f32, left: f32) void {
     batch.rect(x, y, @max(u, @round(w * left / u) * u), u, no_texture, rgba(r, g, 40, 255));
 }
 
-/// An isometric cube `2 * w` across centered on (cx, cy): top, front (+Z) and right (+X) faces.
+/// An isometric cube `2 * w` across centered on (cx, cy): top, front (+Z) and right (+X)
+/// faces. Plants are drawn flat instead, as their texture.
 pub fn icon(batch: *Batch, id: BlockId, cx: f32, cy: f32, w: f32) void {
     const faces = sprites.Faces.of(id);
+    if (id.isPlant()) {
+        batch.rect(cx - w, cy - w, 2 * w, 2 * w, faces.layers[0], sprites.white);
+        return;
+    }
     const t = [3]f32{ cx, cy - w, 0 };
     const l = [3]f32{ cx - w, cy - w / 2, 0 };
     const r = [3]f32{ cx + w, cy - w / 2, 0 };

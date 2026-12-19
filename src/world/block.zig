@@ -27,6 +27,10 @@ pub const BlockId = enum(u8) {
     crafting_table,
     furnace,
     chest,
+    tall_grass,
+    buttercup,
+    poppy,
+    bluebell,
     _,
 
     /// Every named block except air, in declaration order (the player's block palette).
@@ -46,6 +50,8 @@ pub const BlockId = enum(u8) {
         cutout,
         /// blended, drawn after everything opaque
         translucent,
+        /// two crossed upright quads (grass, flowers), drawn with the opaque blocks
+        plant,
     };
 
     pub fn layer(self: BlockId) Layer {
@@ -53,6 +59,7 @@ pub const BlockId = enum(u8) {
             .air => .none,
             .leaves => .cutout,
             .water, .glass => .translucent,
+            .tall_grass, .buttercup, .poppy, .bluebell => .plant,
             else => .opaque_cube,
         };
     }
@@ -62,9 +69,14 @@ pub const BlockId = enum(u8) {
         return self.layer() == .opaque_cube;
     }
 
+    /// Grass and flowers: drawn as a cross, walked through, and they need ground under them.
+    pub fn isPlant(self: BlockId) bool {
+        return self.layer() == .plant;
+    }
+
     /// Blocks movement.
     pub fn isSolid(self: BlockId) bool {
-        return self != .air and self != .water;
+        return self != .air and self != .water and !self.isPlant();
     }
 
     /// Can be targeted (broken, built against); rays pass through the rest.
@@ -76,7 +88,7 @@ pub const BlockId = enum(u8) {
     /// 15 stops it.
     pub fn lightOpacity(self: BlockId) u4 {
         return switch (self.layer()) {
-            .none => 0,
+            .none, .plant => 0,
             .opaque_cube => 15,
             .cutout => 1,
             .translucent => if (self == .water) 1 else 0,
@@ -88,6 +100,7 @@ pub const BlockId = enum(u8) {
     /// need one take three times as long and drop nothing (game/Game.zig).
     pub fn breakSeconds(self: BlockId) f32 {
         return switch (self) {
+            .tall_grass, .buttercup, .poppy, .bluebell => 0.05,
             .leaves, .snow => 0.3,
             .glass, .lamp => 0.45,
             .dirt, .sand => 0.75,
@@ -173,6 +186,10 @@ pub const BlockId = enum(u8) {
             .crafting_table => sided(.crafting_table_side, .crafting_table_top, .planks),
             .furnace => sided(.furnace_front, .furnace_top, .furnace_top),
             .chest => sided(.chest_side, .chest_top, .chest_top),
+            .tall_grass => all(.tall_grass),
+            .buttercup => all(.buttercup),
+            .poppy => all(.poppy),
+            .bluebell => all(.bluebell),
             _ => null,
         };
     }
@@ -205,6 +222,10 @@ pub const BlockId = enum(u8) {
             .crafting_table => rgb(0x9a, 0x6e, 0x40),
             .furnace => rgb(0x70, 0x70, 0x72),
             .chest => rgb(0xa8, 0x7a, 0x44),
+            .tall_grass => rgb(0x5a, 0xa0, 0x38),
+            .buttercup => rgb(0xf4, 0xd0, 0x2c),
+            .poppy => rgb(0xd8, 0x2c, 0x24),
+            .bluebell => rgb(0x4c, 0x6c, 0xe0),
             _ => rgb(0xff, 0x00, 0xff),
         };
     }
@@ -289,6 +310,11 @@ pub const Tile = enum(u8) {
     gold_chestplate,
     gold_leggings,
     gold_boots,
+    // plants (`BlockId.Layer.plant`), on a clear background
+    tall_grass,
+    buttercup,
+    poppy,
+    bluebell,
 
     pub const count = @typeInfo(Tile).@"enum".field_names.len;
     pub const crack_stages = 10;

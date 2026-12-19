@@ -76,6 +76,10 @@ A chest holds 27 stacks. A furnace smelts what's in its top slot, burning the fu
 
 The right tool breaks blocks faster: a pickaxe for stone and ores, an axe for wood, a shovel for dirt, sand and gravel. Stone and ores need a pickaxe, or they take much longer and drop nothing: coal needs a wooden one, iron a stone one, gold and crystal an iron one. Coal ore drops coal, crystal ore drops crystal. Tools wear out, one use per block broken. Gold tools are the fastest but wear out sooner than wooden ones, and dig like stone ones; crystal tools are almost as fast, dig everything and last four times as long as iron.
 
+## Plants
+
+Tufts of tall grass and flowers (yellow buttercups, red poppies and blue bluebells) grow on grass: a flower here and there, and patches of mostly one kind. They're walked through and break at once. Grass leaves nothing behind; a flower drops itself, and can be planted again on grass or dirt. Breaking the block under a plant breaks the plant too, and a block placed against one takes its place.
+
 ## Caves
 
 The world goes down to y = -64, where an unbreakable bedrock floor ends it; below y = 0 the stone turns into darker, harder deepstone. Branching tunnels wind up and down through it and join up into large cave networks, with big caverns mostly in the deepstone. In scattered patches of dry land tunnels lead down from the surface; caves never open into the sea. Ore veins run through the rock and show up on cave walls: coal from just below sea level up to the surface, iron in the middle depths, gold in the deepstone, and rare glowing crystal only near the bottom. In survival, mining an ore with a good enough pickaxe drops it (see Crafting and tools). Caves are dark: bring lamps. The default vertical range (Min chunk y in the debug UI) is -2, which loads everything down to the bedrock.
@@ -168,6 +172,7 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | Save shades with the world | |
 | [ ] | Save the peaceful setting with the world | |
 | [ ] | Try hot reloading on Linux | |
+| [x] | ~~Grass and flowers~~ | |
 | [x] | ~~Controls menu~~ | 1eab825 |
 | [x] | ~~F3 toggles the debug window~~ | b9e1d6c |
 | [x] | ~~macOS build fix~~ | 233ebbe |

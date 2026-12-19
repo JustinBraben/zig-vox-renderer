@@ -202,6 +202,7 @@ fn texel(tile: Tile, x: i32, y: i32) Rgba {
             break :blk p;
         },
         // the icons of items that aren't blocks, from `crystal` on
+        .tall_grass, .buttercup, .poppy, .bluebell => plantTexel(tile, x, y, seed),
         else => itemTexel(tile, x, y, seed),
         .crack_0, .crack_1, .crack_2, .crack_3, .crack_4, .crack_5, .crack_6, .crack_7, .crack_8, .crack_9 => blk: {
             const stage = @backingInt(tile) - @backingInt(Tile.crack_0);
@@ -501,6 +502,117 @@ const apple_mask: Mask = .{
     "................",
     "................",
 };
+
+// Plants, standing on the bottom row: 'G' stem and leaves, 'H' the flower's petals,
+// 'C' its middle.
+const tall_grass_mask: Mask = .{
+    "................",
+    "................",
+    "................",
+    "......G.........",
+    "......G....G....",
+    "..G...G....G....",
+    "..G...GG..G.....",
+    "..GG..GG..G..G..",
+    "...G...G..G..G..",
+    "...G.G.G.GG.G...",
+    "...GG.GG.G..G...",
+    "....G.GG.GGG..G.",
+    ".G..GG.GGGG..G..",
+    "..G.GGGGGG..GG..",
+    "..GGGGGGGGGGG...",
+    "...GGGGGGGGG....",
+};
+
+const buttercup_mask: Mask = .{
+    "................",
+    "................",
+    "................",
+    ".......H........",
+    ".....HHHHH......",
+    "....HHHCHHH.....",
+    ".....HHHHH......",
+    ".......HG.......",
+    "........G.......",
+    "........G..GG...",
+    "..GG....G.GG....",
+    "...GG...GGG.....",
+    "....GG..G.......",
+    ".....GGGG.......",
+    "........G.......",
+    "........G.......",
+};
+
+const poppy_mask: Mask = .{
+    "................",
+    "................",
+    "......HHHH......",
+    ".....HHHHHH.....",
+    "....HHHCCHHH....",
+    "....HHHCCHHH....",
+    ".....HHHHHH.....",
+    "......HHGH......",
+    "........G.......",
+    "........G.......",
+    ".......GG...GG..",
+    "..GG...G...GG...",
+    "...GGG.G.GGG....",
+    ".....GGGGG......",
+    ".......G........",
+    ".......G........",
+};
+
+const bluebell_mask: Mask = .{
+    "................",
+    "................",
+    "......GGGG......",
+    ".....G...GG.....",
+    "....HG...G.G....",
+    "...HHH...G..H...",
+    "...HCH...G.HHH..",
+    ".........G.HCH..",
+    ".........G......",
+    ".........G......",
+    "..GG.....G..GG..",
+    "...GG....G.GG...",
+    "....GG...GGG....",
+    "......GGGG......",
+    ".........G......",
+    ".........G......",
+};
+
+/// A plant on a clear background: its mask, green stems and colored petals, with
+/// light speckles. No rim, since stems are a pixel thin.
+fn plantTexel(tile: Tile, x: i32, y: i32, seed: u32) Rgba {
+    const mask: *const Mask, const center: u32 = switch (tile) {
+        .tall_grass => .{ &tall_grass_mask, 0 },
+        .buttercup => .{ &buttercup_mask, rgb(0xc8, 0x8c, 0x14) },
+        .poppy => .{ &poppy_mask, rgb(0x2c, 0x1c, 0x1c) },
+        .bluebell => .{ &bluebell_mask, rgb(0xe8, 0xe8, 0xf4) },
+        else => unreachable,
+    };
+    const c = mask[@intCast(y)][@intCast(x)];
+    if (c == '.') return .{ 0, 0, 0, 0 };
+    const f: f32 = 0.85 + 0.25 * hash(seed, x, y);
+    return switch (c) {
+        // darker near the ground
+        'G' => shade(
+            BlockId.tall_grass.color(),
+            f * (1.1 - 0.35 * @as(f32, @floatFromInt(y)) / tile_size),
+        ),
+        'C' => shade(center, f),
+        else => shade(tileColor(tile), f),
+    };
+}
+
+fn tileColor(tile: Tile) u32 {
+    return switch (tile) {
+        .buttercup => BlockId.buttercup.color(),
+        .poppy => BlockId.poppy.color(),
+        .bluebell => BlockId.bluebell.color(),
+        else => BlockId.tall_grass.color(),
+    };
+}
 
 const stick_color = rgb(0x8a, 0x64, 0x38);
 const leaf_color = rgb(0x4c, 0x9a, 0x2a);

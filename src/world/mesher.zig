@@ -225,6 +225,18 @@ pub fn meshChunk(
                     .none => continue,
                     .opaque_cube, .cutout => &out.solid,
                     .translucent => &out.translucent,
+                    .plant => {
+                        try meshPlant(
+                            allocator,
+                            block,
+                            x - 1,
+                            y - 1,
+                            z - 1,
+                            light[paddedIndex(x, y, z)],
+                            &out.solid,
+                        );
+                        continue;
+                    },
                 };
                 const block_materials = &materials[@backingInt(block)];
                 const translucent = block.layer() == .translucent;
@@ -275,6 +287,53 @@ pub fn meshChunk(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Face indices of a plant's two diagonal quads (after the six cube faces); voxel.vert
+/// lights both like a top face.
+pub const plant_faces = [2]u32{ 6, 7 };
+
+/// Corners of a plant's two diagonal quads, counter-clockwise from one side: the
+/// (0,0,0)-(1,1,1) diagonal and the (1,0,0)-(0,1,1) one.
+const plant_corners = [2][4][3]u32{
+    .{ .{ 0, 0, 0 }, .{ 1, 0, 1 }, .{ 1, 1, 1 }, .{ 0, 1, 0 } },
+    .{ .{ 1, 0, 0 }, .{ 0, 0, 1 }, .{ 0, 1, 1 }, .{ 1, 1, 0 } },
+};
+
+/// Appends a plant at chunk-local (x, y, z) to `list`: two crossed quads, each wound
+/// both ways so the culled solid pass shows both sides. Every corner gets the light of
+/// the plant's own block and no ambient occlusion.
+fn meshPlant(
+    allocator: Allocator,
+    block: BlockId,
+    x: usize,
+    y: usize,
+    z: usize,
+    light: u8,
+    list: *std.ArrayList(Vertex),
+) !void {
+    const lit = @as(u32, light >> 4) << sky_shift | @as(u32, light & 0xf) << block_light_shift;
+    const color = materials[@backingInt(block)][0];
+    try list.ensureUnusedCapacity(allocator, 4 * 4);
+    for (plant_corners, plant_faces) |corners, face| {
+        for ([2]bool{ false, true }) |back| {
+            const quad = list.addManyAsArrayAssumeCapacity(4);
+            for (quad, 0..) |*vertex, i| {
+                const c = corners[if (back) 3 - i else i];
+                vertex.* = .{
+                    .data = Vertex.init(
+                        @as(u32, @intCast(x)) + c[0],
+                        @as(u32, @intCast(y)) + c[1],
+                        @as(u32, @intCast(z)) + c[2],
+                        face,
+                        3,
+                        0,
+                    ).data | lit,
+                    .color = color,
+                };
             }
         }
     }
@@ -545,6 +604,35 @@ test "water and glass hide their inner faces but not what they cover" {
     // water: 10 outer faces of the pair minus the bottom of the block on stone;
     // glass: all six, including the one against the water
     try testing.expectEqual(@as(usize, (9 + 6) * 4), out.translucent.items.len);
+}
+
+test "plants are two double-sided crossed quads that hide nothing" {
+    const padded = try emptyVolume();
+    defer testing.allocator.destroy(padded);
+    const light = try testing.allocator.create(PaddedLight);
+    defer testing.allocator.destroy(light);
+    @memset(light, 0);
+    set(padded, 5, 5, 5, .poppy);
+    set(padded, 5, 4, 5, .stone);
+    light[paddedIndex(6, 6, 6)] = 0xc3; // sky 12, block 3, in the poppy's cell
+
+    var out: Output = .{};
+    defer out.deinit(testing.allocator);
+    try meshChunk(testing.allocator, padded, light, .{}, &out);
+    // poppy: 4 quads; stone: all six faces, its top included
+    try testing.expectEqual(@as(usize, (4 + 6) * 4), out.solid.items.len);
+    try testing.expectEqual(@as(usize, 0), out.translucent.items.len);
+    var plant_vertices: usize = 0;
+    for (out.solid.items) |v| {
+        const face = (v.data >> 18) & 7;
+        if (face < 6) continue;
+        plant_vertices += 1;
+        try testing.expectEqual(@as(u32, @backingInt(Tile.poppy)), v.color >> 24);
+        try testing.expectEqual(@as(u2, 3), v.ao());
+        try testing.expectEqual(@as(u4, 12), v.skyLight());
+        try testing.expectEqual(@as(u4, 3), v.blockLight());
+    }
+    try testing.expectEqual(@as(usize, 4 * 4), plant_vertices);
 }
 
 test "leaves keep the faces between them" {

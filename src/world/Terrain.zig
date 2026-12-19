@@ -129,7 +129,8 @@ pub fn heightmap(self: Terrain, column_x: i32, column_z: i32, map: *Heightmap) v
         map.sphere_count += 1;
     }
     if (builtin.is_test) std.debug.assert(map.sphere_count <= max_spheres);
-    map.top = map.max;
+    // plants stand one above the surface
+    map.top = map.max + 1;
     for (map.trees[0..map.tree_count]) |t| map.top = @max(map.top, t.top());
 }
 
@@ -237,6 +238,27 @@ pub fn fill(
             }
         }
     }
+
+    // plants after the trees, so a trunk or a low branch wins
+    for (0..Chunk.size) |z| {
+        for (0..Chunk.size) |x| {
+            const surface = map.heights[z][x];
+            const y = surface + 1 - y0;
+            if (y < 0 or y >= Chunk.size) continue;
+            if (surfaceBlock(surface) != .grass) continue;
+            const wx = map.x + @as(i32, @intCast(x));
+            const wz = map.z + @as(i32, @intCast(z));
+            const plant = self.plantAt(wx, wz) orelse continue;
+            const i = Chunk.index(x, @intCast(y), z);
+            if (blocks[i] != .air) continue;
+            // the ground under it may be carved out, here or in the chunk below
+            const on_grass = if (y > 0)
+                blocks[Chunk.index(x, @intCast(y - 1), z)] == .grass
+            else
+                !self.carved(wx, surface, wz, map.tunnels());
+            if (on_grass) blocks[i] = plant;
+        }
+    }
 }
 
 /// The generated block at (x, y, z), as `fill` makes it. Slow where caves may be: for
@@ -248,7 +270,8 @@ pub fn block(self: Terrain, x: i32, y: i32, z: i32) BlockId {
 /// `block`, with the tunnel spheres within `sphere_pad` of (x, z) (sideways) if the
 /// caller has them, or null to collect them when needed.
 fn blockWith(self: Terrain, x: i32, y: i32, z: i32, spheres: ?[]const Sphere) BlockId {
-    var ground_block = self.ground(x, y, z, self.height(x, z));
+    const surface = self.height(x, z);
+    var ground_block = self.ground(x, y, z, surface);
     if (ground_block == .stone or ground_block == .deepstone) ground_block = self.oreAt(
         x,
         y,
@@ -262,7 +285,45 @@ fn blockWith(self: Terrain, x: i32, y: i32, z: i32, spheres: ?[]const Sphere) Bl
     for (trees[0..count]) |t| {
         if (self.treeBlock(t, x, y, z)) |b| return b;
     }
+    // a plant, as `fill` puts them
+    if (y == surface + 1 and surfaceBlock(surface) == .grass) {
+        if (self.plantAt(x, z)) |plant| {
+            if (!self.carved(x, surface, z, spheres)) return plant;
+        }
+    }
     return .air;
+}
+
+/// Grass tufts on about one grass column in eight.
+const tall_grass_chance = 0.12;
+/// Flowers: a few here and there, many more in a patch.
+const flower_chance = 0.01;
+const patch_flower_chance = 0.09;
+/// Flower patches are where the patch noise is above this.
+const patch_threshold = 0.62;
+const patch_scale = 28;
+/// Each patch's color changes over this many blocks, so a patch is mostly one kind.
+const flower_color_scale = 48;
+const flowers = [_]BlockId{ .buttercup, .poppy, .bluebell };
+
+/// The plant that grows on top of the grass column at (x, z), if any. Whether the
+/// column is grass, and free, is up to the caller.
+fn plantAt(self: Terrain, x: i32, z: i32) ?BlockId {
+    const h = self.hash(x, z, 1000);
+    const roll = @as(f32, @floatFromInt(h >> 40)) / @as(f32, 1 << 24);
+    const fx: f32 = @floatFromInt(x);
+    const fz: f32 = @floatFromInt(z);
+    const in_patch = self.fbm(fx / patch_scale, fz / patch_scale, 2, 1001) > patch_threshold;
+    const flower: f32 = if (in_patch) patch_flower_chance else flower_chance;
+    if (roll < flower) {
+        const tint = self.valueNoise(fx / flower_color_scale, fz / flower_color_scale, 1002);
+        // a few of another kind mixed in
+        const shift: usize = if ((h >> 8) & 7 == 0) 1 else 0;
+        const kind = @min(@as(usize, @intFromFloat(tint * flowers.len)), flowers.len - 1);
+        return flowers[(kind + shift) % flowers.len];
+    }
+    if (roll < flower + tall_grass_chance) return .tall_grass;
+    return null;
 }
 
 /// A column near (x, z), stepping along +x, whose surface block isn't carved out by a
@@ -1106,6 +1167,8 @@ test "trees grow on grass and match the per-block function" {
 
     var logs: usize = 0;
     var leaves: usize = 0;
+    var plants: usize = 0;
+    var flower_count: usize = 0;
     var cx: i32 = -4;
     while (cx <= 4) : (cx += 1) {
         var map: Heightmap = undefined;
@@ -1135,6 +1198,14 @@ test "trees grow on grass and match the per-block function" {
                         );
                         if (b == .log) logs += 1;
                         if (b == .leaves) leaves += 1;
+                        if (b.isPlant()) {
+                            plants += 1;
+                            if (b != .tall_grass) flower_count += 1;
+                            try std.testing.expectEqual(
+                                BlockId.grass,
+                                terrain.blockWith(wx, wy - 1, wz, spheres.slice()),
+                            );
+                        }
                     }
                 }
             }
@@ -1142,6 +1213,8 @@ test "trees grow on grass and match the per-block function" {
     }
     try std.testing.expect(logs > 0);
     try std.testing.expect(leaves > logs);
+    try std.testing.expect(flower_count > 0);
+    try std.testing.expect(plants > flower_count);
 }
 
 test "low ground is flooded up to sea level" {
