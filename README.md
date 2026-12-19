@@ -121,7 +121,7 @@ Then edit the game, and in a second terminal rebuild only the game library:
 zig build game -Dhot
 ```
 
-The running game picks up the new build within a moment and logs `game code reloaded`. Use the `game` step, not a plain `zig build -Dhot`: on Windows the running exe can't be overwritten, so a full build fails with `AccessDenied` as soon as anything in the host changed.
+The running game picks up the new build within a moment and logs `game code reloaded`. The `game` step also recompiles any shader that changed, and the game rebuilds its pipelines from the new shaders and logs `shaders reloaded`. Shaders that didn't change aren't compiled again, and the pipelines are left alone. After editing only shaders, `zig build shaders` is enough: the running game notices the new files within a moment. A shader that doesn't compile fails the build, and the game keeps running its old shaders. Use the `game` step, not a plain `zig build -Dhot`: on Windows the running exe can't be overwritten, so a full build fails with `AccessDenied` as soon as anything in the host changed.
 
 `-Dhot` builds a small host exe (`zig_vox_renderer_hot`) that loads the game as a library (`vox_game.dll`) next to it, with SDL3 as a DLL too. Plain `zig build` and `zig build run` are unchanged and build the usual single exe. Hot reloading uses the [rl](https://github.com/JustinBraben/rl) library, which is only fetched for `-Dhot` builds. It has only been tried on Windows so far.
 
@@ -135,6 +135,7 @@ Each of these shows right away, without restarting:
 - **Shades:** `chase_speed`, `chase_distance`, `attack_damage` and `knockback` at the top of `src/game/Mobs.zig` (in survival, at night or in a cave).
 - **Underwater fog:** `underwater_fog_color` and `underwater_fog_end` in `src/App.zig`.
 - **The HUD and menus:** layout and drawing code in `src/ui/hud.zig`, `src/ui/menu.zig`, `src/ui/debug_ui.zig`. The menus' widgets and colors are in `src/ui/widgets.zig`, and their shapes and text are antialiased in `assets/shaders/ui.frag`.
+- **Shaders:** in `assets/shaders/voxel.frag`, multiply the final `out_color` by a tint, or change `ao_curve` in `voxel.vert` to make corners darker, then run `zig build shaders` (or `zig build game -Dhot`).
 - **Terrain and caves:** `src/world/Terrain.zig` and `src/world/worms.zig`. Chunks that are already loaded keep their old terrain; walk somewhere new, or press Regenerate in the debug UI, to see the change.
 
 ### What needs a restart
@@ -143,7 +144,7 @@ Close the game, then `zig build run -Dhot` again, for:
 
 - **A change to the game's data layout:** adding, removing or retyping a field of a struct the game keeps (`App`, `Game`, `World`, `Player`, `Settings`, ...), or adding an enum member. The game detects this, logs `the new build changes App's memory layout; restart the game to use it`, and keeps running the old code.
 - **Initial values:** a field's default value or anything set in `App.init` only takes effect on a fresh start, since the running game already has its values. Change them live in the debug UI instead, or restart.
-- **Shaders and textures:** they're loaded at startup (and `zig build game` doesn't install them).
+- **Textures:** they're loaded at startup (and `zig build game` doesn't install them).
 - **The host:** `src/hot_reload/host.zig` and `src/hot_reload/api.zig` belong to the exe, not the library.
 - **More than 16 reloads:** each replaced build stays loaded (the running game may still point into it), so after 16 the game asks for a restart.
 
@@ -172,8 +173,6 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | Save shades with the world | |
 | [ ] | Save the peaceful setting with the world | |
 | [ ] | Try hot reloading on Linux | |
-| [x] | ~~Grass and flowers~~ | |
-| [x] | ~~Controls menu~~ | 1eab825 |
-| [x] | ~~F3 toggles the debug window~~ | b9e1d6c |
-| [x] | ~~macOS build fix~~ | 233ebbe |
+| [x] | ~~Hot reloading for shaders~~ | |
+| [x] | ~~Grass and flowers~~ | 33fdde6 |
 | [x] | ~~Hot reloading on macOS~~ | 308ab4c |

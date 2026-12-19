@@ -60,8 +60,16 @@ pub fn build(b: *std.Build) !void {
         .{ .name = "sdl3-c", .module = sdl_c_mod },
         .{ .name = "sdl_vk_backend", .module = backend_mod },
     };
+    // assets are loaded at startup from `assets/` next to the executable (see src/Assets.zig).
+    // `zig build shaders` only compiles and installs the shaders: a running `-Dhot` game
+    // picks up the changed ones (src/gfx/ShaderWatch.zig). glslc is cached, so an
+    // unchanged shader isn't compiled again.
+    const shaders_step = b.step("shaders", "Compile the shaders and install them");
+    for (shader_sources) |source| shaders_step.dependOn(addShader(b, optimize, source));
+    b.getInstallStep().dependOn(shaders_step);
+
     const exe = if (hot)
-        addHotReload(b, target, optimize, game_imports, sdl3_lib) orelse return
+        addHotReload(b, target, optimize, game_imports, sdl3_lib, shaders_step) orelse return
     else blk: {
         const exe = b.addExecutable(.{
             .name = "zig_vox_renderer",
@@ -76,17 +84,6 @@ pub fn build(b: *std.Build) !void {
         break :blk exe;
     };
 
-    // assets are loaded at startup from `assets/` next to the executable (see src/Assets.zig)
-    addShader(b, optimize, "assets/shaders/voxel.vert");
-    addShader(b, optimize, "assets/shaders/voxel.frag");
-    addShader(b, optimize, "assets/shaders/sky.vert");
-    addShader(b, optimize, "assets/shaders/sky.frag");
-    addShader(b, optimize, "assets/shaders/outline.vert");
-    addShader(b, optimize, "assets/shaders/outline.frag");
-    addShader(b, optimize, "assets/shaders/overlay.vert");
-    addShader(b, optimize, "assets/shaders/overlay.frag");
-    addShader(b, optimize, "assets/shaders/ui.vert");
-    addShader(b, optimize, "assets/shaders/ui.frag");
     addUiFont(b, dvui_dep);
     b.installDirectory(.{
         .source_dir = b.path("assets/textures"),
@@ -134,6 +131,21 @@ pub fn build(b: *std.Build) !void {
     test_step.dependOn(&b.addRunArtifact(tests).step);
 }
 
+/// GLSL sources compiled to `bin/assets/shaders/<name>.spv`; src/gfx/ShaderWatch.zig
+/// lists the same names.
+const shader_sources = [_][]const u8{
+    "assets/shaders/voxel.vert",
+    "assets/shaders/voxel.frag",
+    "assets/shaders/sky.vert",
+    "assets/shaders/sky.frag",
+    "assets/shaders/outline.vert",
+    "assets/shaders/outline.frag",
+    "assets/shaders/overlay.vert",
+    "assets/shaders/overlay.frag",
+    "assets/shaders/ui.vert",
+    "assets/shaders/ui.frag",
+};
+
 /// `-Dhot`: a thin host exe (`zig_vox_renderer_hot`) and the game as a library next to it
 /// (`vox_game.dll`), plus `SDL3.dll`. Rebuilding with `-Dhot` while the host runs swaps in
 /// the library's new code (see `src/hot_reload/host.zig`). Returns the host, or null while the
@@ -144,6 +156,7 @@ fn addHotReload(
     optimize: std.builtin.OptimizeMode,
     game_imports: []const std.Build.Module.Import,
     sdl3_lib: *std.Build.Step.Compile,
+    shaders_step: *std.Build.Step,
 ) ?*std.Build.Step.Compile {
     const rl_dep = b.lazyDependency("rl", .{
         .target = target,
@@ -172,11 +185,13 @@ fn addHotReload(
     for (game_imports) |import| hr.guest.root_module.addImport(import.name, import.module);
     hr.guest.root_module.addImport("app", app_mod);
     // Windows can't overwrite the running host exe, so rebuilding for a running game
-    // must install the library alone
-    b.step(
+    // must install the library alone, plus any shaders that changed
+    const game_step = b.step(
         "game",
-        "Rebuild only the game library (with -Dhot), to reload it into a running game",
-    ).dependOn(hr.guest_install);
+        "Rebuild only the game library and shaders (with -Dhot), to reload them into a running game",
+    );
+    game_step.dependOn(hr.guest_install);
+    game_step.dependOn(shaders_step);
     b.installArtifact(sdl3_lib);
     return hr.host;
 }
@@ -252,17 +267,17 @@ fn addUiFont(b: *std.Build, dvui_dep: *std.Build.Dependency) void {
 }
 
 /// Compiles a GLSL shader to SPIR-V with glslc (from the Vulkan SDK) and installs it
-/// as `bin/assets/shaders/<file name>.spv`, e.g. `voxel.vert.spv`.
-fn addShader(b: *std.Build, optimize: std.builtin.OptimizeMode, source: []const u8) void {
+/// as `bin/assets/shaders/<file name>.spv`, e.g. `voxel.vert.spv`. Returns the install step.
+fn addShader(b: *std.Build, optimize: std.builtin.OptimizeMode, source: []const u8) *std.Build.Step {
     const name = b.fmt("{s}.spv", .{std.fs.path.basename(source)});
     const glslc = b.addSystemCommand(&.{ "glslc", "--target-env=vulkan1.3" });
     if (optimize != .debug) glslc.addArg("-O") else glslc.addArg("-g");
     glslc.addArg("-o");
     const spv = glslc.addOutputFileArg(name);
     glslc.addFileArg(b.path(source));
-    b.getInstallStep().dependOn(&b.addInstallFileWithDir(
+    return &b.addInstallFileWithDir(
         spv,
         .bin,
         b.fmt("assets/shaders/{s}", .{name}),
-    ).step);
+    ).step;
 }

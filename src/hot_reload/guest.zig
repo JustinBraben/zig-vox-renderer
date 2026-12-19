@@ -68,6 +68,8 @@ fn init(ptr: *anyopaque, ctx: *const HostContext) callconv(.c) bool {
         s.threaded.deinit();
         return false;
     };
+    // installing new shaders while the game runs rebuilds its pipelines
+    s.app.shader_watch.enabled = true;
     return true;
 }
 

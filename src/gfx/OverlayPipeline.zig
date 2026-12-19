@@ -62,59 +62,8 @@ pub fn init(
     }, null);
     errdefer device.destroyPipelineLayout(layout, null);
 
-    const vertex_input: vk.PipelineVertexInputStateCreateInfo = .{
-        .vertex_binding_description_count = 1,
-        .p_vertex_binding_descriptions = &.{.{
-            .binding = 0,
-            .stride = @sizeOf(Vertex),
-            .input_rate = .vertex,
-        }},
-        .vertex_attribute_description_count = 4,
-        .p_vertex_attribute_descriptions = &.{
-            .{
-                .location = 0,
-                .binding = 0,
-                .format = .r32g32b32_sfloat,
-                .offset = @offsetOf(Vertex, "pos"),
-            },
-            .{
-                .location = 1,
-                .binding = 0,
-                .format = .r32g32_sfloat,
-                .offset = @offsetOf(Vertex, "uv"),
-            },
-            .{
-                .location = 2,
-                .binding = 0,
-                .format = .r32_uint,
-                .offset = @offsetOf(Vertex, "layer"),
-            },
-            .{
-                .location = 3,
-                .binding = 0,
-                .format = .r8g8b8a8_unorm,
-                .offset = @offsetOf(Vertex, "color"),
-            },
-        },
-    };
-
-    var pipelines: std.EnumArray(Pass, vk.Pipeline) = undefined;
-    var created: usize = 0;
-    errdefer for (pipelines.values[0..created]) |pipeline| device.destroyPipeline(pipeline, null);
-    for (std.enums.values(Pass)) |pass| {
-        pipelines.set(pass, try Pipeline.create(device, assets, layout, color_format, depth_format, .{
-            .vert = "overlay.vert",
-            .frag = "overlay.frag",
-            .topology = .triangle_list,
-            // reverse-Z: hidden behind closer geometry
-            .depth_compare = .greater_or_equal,
-            .depth_test = pass != .screen,
-            .depth_write = pass == .world,
-            .blend = true,
-            .vertex_input = &vertex_input,
-        }));
-        created += 1;
-    }
+    const pipelines = try createPipelines(device, assets, layout, color_format, depth_format);
+    errdefer for (pipelines.values) |pipeline| device.destroyPipeline(pipeline, null);
 
     var self: OverlayPipeline = .{
         .device = device,
@@ -135,6 +84,84 @@ pub fn init(
         buffers += 1;
     }
     return self;
+}
+
+/// Vertex layout of `Vertex`.
+const vertex_input: vk.PipelineVertexInputStateCreateInfo = .{
+    .vertex_binding_description_count = 1,
+    .p_vertex_binding_descriptions = &.{.{
+        .binding = 0,
+        .stride = @sizeOf(Vertex),
+        .input_rate = .vertex,
+    }},
+    .vertex_attribute_description_count = 4,
+    .p_vertex_attribute_descriptions = &.{
+        .{
+            .location = 0,
+            .binding = 0,
+            .format = .r32g32b32_sfloat,
+            .offset = @offsetOf(Vertex, "pos"),
+        },
+        .{
+            .location = 1,
+            .binding = 0,
+            .format = .r32g32_sfloat,
+            .offset = @offsetOf(Vertex, "uv"),
+        },
+        .{
+            .location = 2,
+            .binding = 0,
+            .format = .r32_uint,
+            .offset = @offsetOf(Vertex, "layer"),
+        },
+        .{
+            .location = 3,
+            .binding = 0,
+            .format = .r8g8b8a8_unorm,
+            .offset = @offsetOf(Vertex, "color"),
+        },
+    },
+};
+
+/// One pipeline per pass; none are left over when it fails.
+fn createPipelines(
+    device: vk.DeviceProxy,
+    assets: *const Assets,
+    layout: vk.PipelineLayout,
+    color_format: vk.Format,
+    depth_format: vk.Format,
+) !std.EnumArray(Pass, vk.Pipeline) {
+    var pipelines: std.EnumArray(Pass, vk.Pipeline) = undefined;
+    var created: usize = 0;
+    errdefer for (pipelines.values[0..created]) |pipeline| device.destroyPipeline(pipeline, null);
+    for (std.enums.values(Pass)) |pass| {
+        pipelines.set(pass, try Pipeline.create(device, assets, layout, color_format, depth_format, .{
+            .vert = "overlay.vert",
+            .frag = "overlay.frag",
+            .topology = .triangle_list,
+            // reverse-Z: hidden behind closer geometry
+            .depth_compare = .greater_or_equal,
+            .depth_test = pass != .screen,
+            .depth_write = pass == .world,
+            .blend = true,
+            .vertex_input = &vertex_input,
+        }));
+        created += 1;
+    }
+    return pipelines;
+}
+
+/// Hot reload: rebuilds the pipelines from the shaders now in `assets`, keeping the old
+/// ones if that fails. The GPU must be idle.
+pub fn reloadShaders(
+    self: *OverlayPipeline,
+    assets: *const Assets,
+    color_format: vk.Format,
+    depth_format: vk.Format,
+) !void {
+    const pipelines = try createPipelines(self.device, assets, self.layout, color_format, depth_format);
+    for (self.pipelines.values) |pipeline| self.device.destroyPipeline(pipeline, null);
+    self.pipelines = pipelines;
 }
 
 pub fn deinit(self: *OverlayPipeline) void {

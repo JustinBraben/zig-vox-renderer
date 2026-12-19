@@ -201,6 +201,29 @@ pub fn init(
     return self;
 }
 
+/// Hot reload: rebuilds both passes' pipelines from the shaders now in `assets`,
+/// keeping the old ones if that fails. The GPU must be idle.
+pub fn reloadShaders(
+    self: *VoxelPipeline,
+    assets: *const Assets,
+    color_format: vk.Format,
+    depth_format: vk.Format,
+) !void {
+    const device = self.device;
+    const solid = try createPipeline(device, assets, self.layout, color_format, depth_format, .solid);
+    errdefer device.destroyPipeline(solid, null);
+    const translucent = try createPipeline(
+        device,
+        assets,
+        self.layout,
+        color_format,
+        depth_format,
+        .translucent,
+    );
+    for (self.pipelines.values) |pipeline| device.destroyPipeline(pipeline, null);
+    self.pipelines = .init(.{ .solid = solid, .translucent = translucent });
+}
+
 pub fn deinit(self: *VoxelPipeline) void {
     for (self.scene_buffers[0..self.frame_count]) |*buffer| buffer.deinit();
     self.device.destroyDescriptorPool(self.descriptor_pool, null);

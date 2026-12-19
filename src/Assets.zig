@@ -62,3 +62,11 @@ pub fn readShader(self: *const Assets, name: []const u8) ![]align(@alignOf(u32))
         return err;
     };
 }
+
+/// Last change of `assets/shaders/<name>.spv`, for noticing that it was rewritten.
+pub fn statShader(self: *const Assets, name: []const u8) !struct { mtime: i96, size: u64 } {
+    var buf: [256]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, "shaders/{s}.spv", .{name});
+    const stat = try self.dir.statFile(self.io, path, .{});
+    return .{ .mtime = stat.mtime.nanoseconds, .size = stat.size };
+}

@@ -22,6 +22,7 @@ const SkyPipeline = @import("gfx.zig").SkyPipeline;
 const OutlinePipeline = @import("gfx.zig").OutlinePipeline;
 const OverlayPipeline = @import("gfx.zig").OverlayPipeline;
 const UiPipeline = @import("gfx.zig").UiPipeline;
+const ShaderWatch = @import("gfx.zig").ShaderWatch;
 const sprites = @import("gfx.zig").sprites;
 const Texture = @import("gfx.zig").Texture;
 const GpuTimer = @import("gfx.zig").GpuTimer;
@@ -94,6 +95,8 @@ font_file: []u8,
 ui_font: Font,
 font_texture: Texture,
 ui_pipeline: UiPipeline,
+/// with `-Dhot`, rebuilds the pipelines when new shaders are installed
+shader_watch: ShaderWatch,
 gpu_timer: GpuTimer,
 arena: MeshArena,
 frames: [frames_in_flight]Frame,
@@ -298,6 +301,7 @@ pub fn init(
         frames_in_flight,
     );
     errdefer self.ui_pipeline.deinit();
+    self.shader_watch = .init(&self.assets);
 
     self.gpu_timer = try GpuTimer.init(&self.ctx, frames_in_flight);
     errdefer self.gpu_timer.deinit();
@@ -459,6 +463,28 @@ pub fn reloaded(self: *App) void {
     self.win.backend = self.backend.backend();
     self.world.startWorkers(World.defaultWorkerCount());
     log.info("game code reloaded", .{});
+    // shaders that `zig build game -Dhot` recompiled along with the code
+    if (self.shader_watch.check(&self.assets)) |hash| self.reloadShaders(hash);
+}
+
+/// Hot reload: rebuilds every pipeline from the shaders now installed, whose hash is
+/// `hash`. A pipeline whose new shaders don't build keeps its old ones.
+fn reloadShaders(self: *App, hash: u64) void {
+    self.ctx.device.deviceWaitIdle() catch |err| {
+        log.err("shader reload: waiting for the GPU failed: {t}", .{err});
+        return;
+    };
+    const color_format = self.swapchain.surface_format.format;
+    const assets = &self.assets;
+    var failed = false;
+    inline for (.{ "voxel", "sky_pipeline", "outline", "overlay", "ui_pipeline" }) |field| {
+        @field(self, field).reloadShaders(assets, color_format, DepthBuffer.format) catch |err| {
+            log.err("shader reload failed for {s}: {t}; keeping its old shaders", .{ field, err });
+            failed = true;
+        };
+    }
+    self.shader_watch.loaded(hash);
+    if (!failed) log.info("shaders reloaded", .{});
 }
 
 fn destroyFrame(device: vk.DeviceProxy, frame: Frame) void {
@@ -600,6 +626,9 @@ pub fn iterate(self: *App) !bool {
         try self.depth.recreate(self.swapchain.extent);
         self.needs_recreate = false;
     }
+
+    // with `-Dhot`: shaders installed by `zig build shaders` (or `game`), between frames
+    if (self.shader_watch.poll(&self.assets, self.backend.nanoTime())) |hash| self.reloadShaders(hash);
 
     const frame_index: usize = @intCast(self.frame_counter % frames_in_flight);
     const frame = &self.frames[frame_index];

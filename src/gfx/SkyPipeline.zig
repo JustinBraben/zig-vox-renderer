@@ -44,18 +44,41 @@ pub fn init(
     }, null);
     errdefer device.destroyPipelineLayout(layout, null);
 
-    const pipeline = try Pipeline.create(device, assets, layout, color_format, depth_format, .{
+    const pipeline = try createPipeline(device, assets, layout, color_format, depth_format);
+    return .{
+        .device = device,
+        .layout = layout,
+        .pipeline = pipeline,
+    };
+}
+
+fn createPipeline(
+    device: vk.DeviceProxy,
+    assets: *const Assets,
+    layout: vk.PipelineLayout,
+    color_format: vk.Format,
+    depth_format: vk.Format,
+) !vk.Pipeline {
+    return Pipeline.create(device, assets, layout, color_format, depth_format, .{
         .vert = "sky.vert",
         .frag = "sky.frag",
         .topology = .triangle_list,
         // reverse-Z: only passes where the depth is still at the cleared 0
         .depth_compare = .greater_or_equal,
     });
-    return .{
-        .device = device,
-        .layout = layout,
-        .pipeline = pipeline,
-    };
+}
+
+/// Hot reload: rebuilds the pipeline from the shaders now in `assets`, keeping the old
+/// one if that fails. The GPU must be idle.
+pub fn reloadShaders(
+    self: *SkyPipeline,
+    assets: *const Assets,
+    color_format: vk.Format,
+    depth_format: vk.Format,
+) !void {
+    const pipeline = try createPipeline(self.device, assets, self.layout, color_format, depth_format);
+    self.device.destroyPipeline(self.pipeline, null);
+    self.pipeline = pipeline;
 }
 
 pub fn deinit(self: *SkyPipeline) void {

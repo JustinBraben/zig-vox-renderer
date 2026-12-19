@@ -17,4 +17,5 @@ pub const OutlinePipeline = @import("gfx/OutlinePipeline.zig");
 pub const OverlayPipeline = @import("gfx/OverlayPipeline.zig");
 pub const sprites = @import("gfx/sprites.zig");
 pub const UiPipeline = @import("gfx/UiPipeline.zig");
+pub const ShaderWatch = @import("gfx/ShaderWatch.zig");
 pub const ui_batch = @import("gfx/ui_batch.zig");

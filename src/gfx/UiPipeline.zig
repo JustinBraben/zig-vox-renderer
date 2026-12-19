@@ -97,62 +97,7 @@ pub fn init(
     }, null);
     errdefer device.destroyPipelineLayout(layout, null);
 
-    const vertex_input: vk.PipelineVertexInputStateCreateInfo = .{
-        .vertex_binding_description_count = 1,
-        .p_vertex_binding_descriptions = &.{.{
-            .binding = 0,
-            .stride = @sizeOf(Vertex),
-            .input_rate = .vertex,
-        }},
-        .vertex_attribute_description_count = 6,
-        .p_vertex_attribute_descriptions = &.{
-            .{
-                .location = 0,
-                .binding = 0,
-                .format = .r32g32_sfloat,
-                .offset = @offsetOf(Vertex, "pos"),
-            },
-            .{
-                .location = 1,
-                .binding = 0,
-                .format = .r32g32_sfloat,
-                .offset = @offsetOf(Vertex, "local"),
-            },
-            .{
-                .location = 2,
-                .binding = 0,
-                .format = .r32g32b32a32_sfloat,
-                .offset = @offsetOf(Vertex, "shape"),
-            },
-            .{
-                .location = 3,
-                .binding = 0,
-                .format = .r8g8b8a8_unorm,
-                .offset = @offsetOf(Vertex, "color"),
-            },
-            .{
-                .location = 4,
-                .binding = 0,
-                .format = .r8g8b8a8_unorm,
-                .offset = @offsetOf(Vertex, "border"),
-            },
-            .{
-                .location = 5,
-                .binding = 0,
-                .format = .r32_uint,
-                .offset = @offsetOf(Vertex, "mode"),
-            },
-        },
-    };
-    const pipeline = try Pipeline.create(device, assets, layout, color_format, depth_format, .{
-        .vert = "ui.vert",
-        .frag = "ui.frag",
-        .topology = .triangle_list,
-        .depth_compare = .always,
-        .depth_test = false,
-        .blend = true,
-        .vertex_input = &vertex_input,
-    });
+    const pipeline = try createPipeline(device, assets, layout, color_format, depth_format);
     errdefer device.destroyPipeline(pipeline, null);
 
     var self: UiPipeline = .{
@@ -177,6 +122,86 @@ pub fn init(
         buffers += 1;
     }
     return self;
+}
+
+/// Vertex layout of `Vertex`.
+const vertex_input: vk.PipelineVertexInputStateCreateInfo = .{
+    .vertex_binding_description_count = 1,
+    .p_vertex_binding_descriptions = &.{.{
+        .binding = 0,
+        .stride = @sizeOf(Vertex),
+        .input_rate = .vertex,
+    }},
+    .vertex_attribute_description_count = 6,
+    .p_vertex_attribute_descriptions = &.{
+        .{
+            .location = 0,
+            .binding = 0,
+            .format = .r32g32_sfloat,
+            .offset = @offsetOf(Vertex, "pos"),
+        },
+        .{
+            .location = 1,
+            .binding = 0,
+            .format = .r32g32_sfloat,
+            .offset = @offsetOf(Vertex, "local"),
+        },
+        .{
+            .location = 2,
+            .binding = 0,
+            .format = .r32g32b32a32_sfloat,
+            .offset = @offsetOf(Vertex, "shape"),
+        },
+        .{
+            .location = 3,
+            .binding = 0,
+            .format = .r8g8b8a8_unorm,
+            .offset = @offsetOf(Vertex, "color"),
+        },
+        .{
+            .location = 4,
+            .binding = 0,
+            .format = .r8g8b8a8_unorm,
+            .offset = @offsetOf(Vertex, "border"),
+        },
+        .{
+            .location = 5,
+            .binding = 0,
+            .format = .r32_uint,
+            .offset = @offsetOf(Vertex, "mode"),
+        },
+    },
+};
+
+fn createPipeline(
+    device: vk.DeviceProxy,
+    assets: *const Assets,
+    layout: vk.PipelineLayout,
+    color_format: vk.Format,
+    depth_format: vk.Format,
+) !vk.Pipeline {
+    return Pipeline.create(device, assets, layout, color_format, depth_format, .{
+        .vert = "ui.vert",
+        .frag = "ui.frag",
+        .topology = .triangle_list,
+        .depth_compare = .always,
+        .depth_test = false,
+        .blend = true,
+        .vertex_input = &vertex_input,
+    });
+}
+
+/// Hot reload: rebuilds the pipeline from the shaders now in `assets`, keeping the old
+/// one if that fails. The GPU must be idle.
+pub fn reloadShaders(
+    self: *UiPipeline,
+    assets: *const Assets,
+    color_format: vk.Format,
+    depth_format: vk.Format,
+) !void {
+    const pipeline = try createPipeline(self.device, assets, self.layout, color_format, depth_format);
+    self.device.destroyPipeline(self.pipeline, null);
+    self.pipeline = pipeline;
 }
 
 pub fn deinit(self: *UiPipeline) void {
