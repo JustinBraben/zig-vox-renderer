@@ -19,6 +19,7 @@ test {
     _ = @import("ui/Font.zig");
     _ = @import("ui/widgets.zig");
     _ = @import("gfx/ui_batch.zig");
+    _ = @import("gfx/AssetWatch.zig");
     _ = @import("ui/perf_history.zig");
     _ = @import("hot_reload/layout.zig");
 }

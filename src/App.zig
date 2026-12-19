@@ -22,7 +22,7 @@ const SkyPipeline = @import("gfx.zig").SkyPipeline;
 const OutlinePipeline = @import("gfx.zig").OutlinePipeline;
 const OverlayPipeline = @import("gfx.zig").OverlayPipeline;
 const UiPipeline = @import("gfx.zig").UiPipeline;
-const ShaderWatch = @import("gfx.zig").ShaderWatch;
+const AssetWatch = @import("gfx.zig").AssetWatch;
 const sprites = @import("gfx.zig").sprites;
 const Texture = @import("gfx.zig").Texture;
 const GpuTimer = @import("gfx.zig").GpuTimer;
@@ -96,7 +96,9 @@ ui_font: Font,
 font_texture: Texture,
 ui_pipeline: UiPipeline,
 /// with `-Dhot`, rebuilds the pipelines when new shaders are installed
-shader_watch: ShaderWatch,
+shader_watch: AssetWatch.ShaderWatch,
+/// with `-Dhot`, uploads the textures again when new ones are installed
+texture_watch: AssetWatch.TextureWatch,
 gpu_timer: GpuTimer,
 arena: MeshArena,
 frames: [frames_in_flight]Frame,
@@ -225,12 +227,7 @@ pub fn init(
     }, null);
     errdefer device.destroyCommandPool(self.command_pool, null);
 
-    const uploader: Texture.Uploader = .{
-        .device = device,
-        .memory = memory,
-        .queue = self.ctx.graphics_queue,
-        .command_pool = self.command_pool,
-    };
+    const uploader = self.textureUploader(memory);
     self.sky_texture = try loadSkybox(&self.assets, uploader);
     errdefer self.sky_texture.deinit();
 
@@ -302,6 +299,7 @@ pub fn init(
     );
     errdefer self.ui_pipeline.deinit();
     self.shader_watch = .init(&self.assets);
+    self.texture_watch = .init(&self.assets);
 
     self.gpu_timer = try GpuTimer.init(&self.ctx, frames_in_flight);
     errdefer self.gpu_timer.deinit();
@@ -465,6 +463,9 @@ pub fn reloaded(self: *App) void {
     log.info("game code reloaded", .{});
     // shaders that `zig build game -Dhot` recompiled along with the code
     if (self.shader_watch.check(&self.assets)) |hash| self.reloadShaders(hash);
+    // textures that `zig build game -Dhot` installed along with the code (the new code
+    // may also have a different number of block tiles)
+    if (self.texture_watch.check(&self.assets)) |hash| self.reloadTextures(hash);
 }
 
 /// Hot reload: rebuilds every pipeline from the shaders now installed, whose hash is
@@ -485,6 +486,53 @@ fn reloadShaders(self: *App, hash: u64) void {
     }
     self.shader_watch.loaded(hash);
     if (!failed) log.info("shaders reloaded", .{});
+}
+
+/// Hot reload: uploads the skybox and block textures again from the files now
+/// installed, whose hash is `hash`. A texture whose new files don't load keeps its old
+/// image.
+fn reloadTextures(self: *App, hash: u64) void {
+    self.ctx.device.deviceWaitIdle() catch |err| {
+        log.err("texture reload: waiting for the GPU failed: {t}", .{err});
+        return;
+    };
+    const memory = VkRenderer.VkMemory.init(
+        self.ctx.memory_properties,
+        self.ctx.properties.limits.non_coherent_atom_size,
+    ) orelse {
+        log.err("texture reload: no compatible memory type", .{});
+        return;
+    };
+    const uploader = self.textureUploader(memory);
+    var failed = false;
+    var sky: ?Texture = loadSkybox(&self.assets, uploader) catch |err| blk: {
+        log.err("texture reload failed for the skybox: {t}; keeping the old one", .{err});
+        failed = true;
+        break :blk null;
+    };
+    var blocks: ?Texture = loadBlockTextures(&self.assets, uploader) catch |err| blk: {
+        log.err("texture reload failed for the blocks: {t}; keeping the old ones", .{err});
+        failed = true;
+        break :blk null;
+    };
+    if (sky) |*new| std.mem.swap(Texture, &self.sky_texture, new);
+    if (blocks) |*new| std.mem.swap(Texture, &self.block_textures, new);
+    self.voxel.setTextures(&self.sky_texture, &self.block_textures);
+    // the replaced textures, now unused
+    if (sky) |*old| old.deinit();
+    if (blocks) |*old| old.deinit();
+    self.texture_watch.loaded(hash);
+    if (!failed) log.info("textures reloaded", .{});
+}
+
+/// What `Texture` needs to upload images, on the graphics queue.
+fn textureUploader(self: *const App, memory: VkRenderer.VkMemory) Texture.Uploader {
+    return .{
+        .device = self.ctx.device,
+        .memory = memory,
+        .queue = self.ctx.graphics_queue,
+        .command_pool = self.command_pool,
+    };
 }
 
 fn destroyFrame(device: vk.DeviceProxy, frame: Frame) void {
@@ -628,7 +676,10 @@ pub fn iterate(self: *App) !bool {
     }
 
     // with `-Dhot`: shaders installed by `zig build shaders` (or `game`), between frames
-    if (self.shader_watch.poll(&self.assets, self.backend.nanoTime())) |hash| self.reloadShaders(hash);
+    // and textures installed by `zig build textures` (or `game`)
+    const poll_ns = self.backend.nanoTime();
+    if (self.shader_watch.poll(&self.assets, poll_ns)) |hash| self.reloadShaders(hash);
+    if (self.texture_watch.poll(&self.assets, poll_ns)) |hash| self.reloadTextures(hash);
 
     const frame_index: usize = @intCast(self.frame_counter % frames_in_flight);
     const frame = &self.frames[frame_index];
@@ -1372,21 +1423,18 @@ const Bench = struct {
 };
 
 fn loadSkybox(assets: *const Assets, uploader: Texture.Uploader) !Texture {
-    // Vulkan cube layer order: +X, -X, +Y, -Y, +Z, -Z
-    const names = [6][]const u8{ "right", "left", "top", "bottom", "front", "back" };
     var faces: [6][]const u8 = undefined;
     var loaded: usize = 0;
     defer for (faces[0..loaded]) |face| assets.gpa.free(face);
-    for (names, &faces) |name, *face| {
-        var buf: [64]u8 = undefined;
-        face.* = try assets.read(try std.fmt.bufPrint(&buf, "textures/skybox/{s}.jpg", .{name}));
+    inline for (AssetWatch.skybox_faces, &faces) |name, *face| {
+        face.* = try assets.read(AssetWatch.skyboxPath(name));
         loaded += 1;
     }
     return Texture.initCube(uploader, faces);
 }
 
 fn loadBlockTextures(assets: *const Assets, uploader: Texture.Uploader) !Texture {
-    const atlas = try assets.read("textures/blocks.png");
+    const atlas = try assets.read(AssetWatch.block_atlas_path);
     defer assets.gpa.free(atlas);
     return Texture.initAtlas(uploader, atlas, 16, Tile.count);
 }

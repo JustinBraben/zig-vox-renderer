@@ -167,38 +167,49 @@ pub fn init(
                 }},
                 .p_texel_buffer_view = &.{},
             },
-            .{
-                .dst_set = self.descriptor_sets[i],
-                .dst_binding = 1,
-                .dst_array_element = 0,
-                .descriptor_count = 1,
-                .descriptor_type = .combined_image_sampler,
-                .p_image_info = &.{.{
-                    .sampler = sky.sampler,
-                    .image_view = sky.view,
-                    .image_layout = .shader_read_only_optimal,
-                }},
-                .p_buffer_info = &.{},
-                .p_texel_buffer_view = &.{},
-            },
-            .{
-                .dst_set = self.descriptor_sets[i],
-                .dst_binding = 2,
-                .dst_array_element = 0,
-                .descriptor_count = 1,
-                .descriptor_type = .combined_image_sampler,
-                .p_image_info = &.{.{
-                    .sampler = blocks.sampler,
-                    .image_view = blocks.view,
-                    .image_layout = .shader_read_only_optimal,
-                }},
-                .p_buffer_info = &.{},
-                .p_texel_buffer_view = &.{},
-            },
         }, &.{});
     }
+    self.setTextures(sky, blocks);
 
     return self;
+}
+
+/// Points every frame's descriptor set at `sky` (binding 1) and `blocks` (binding 2).
+/// No frame using the sets may be in flight.
+pub fn setTextures(self: *VoxelPipeline, sky: *const Texture, blocks: *const Texture) void {
+    const sky_info = imageInfo(sky);
+    const blocks_info = imageInfo(blocks);
+    for (self.descriptor_sets[0..self.frame_count]) |set| {
+        self.device.updateDescriptorSets(&.{
+            textureWrite(set, 1, &sky_info),
+            textureWrite(set, 2, &blocks_info),
+        }, &.{});
+    }
+}
+
+fn imageInfo(texture: *const Texture) vk.DescriptorImageInfo {
+    return .{
+        .sampler = texture.sampler,
+        .image_view = texture.view,
+        .image_layout = .shader_read_only_optimal,
+    };
+}
+
+fn textureWrite(
+    set: vk.DescriptorSet,
+    binding: u32,
+    info: *const vk.DescriptorImageInfo,
+) vk.WriteDescriptorSet {
+    return .{
+        .dst_set = set,
+        .dst_binding = binding,
+        .dst_array_element = 0,
+        .descriptor_count = 1,
+        .descriptor_type = .combined_image_sampler,
+        .p_image_info = info[0..1],
+        .p_buffer_info = &.{},
+        .p_texel_buffer_view = &.{},
+    };
 }
 
 /// Hot reload: rebuilds both passes' pipelines from the shaders now in `assets`,

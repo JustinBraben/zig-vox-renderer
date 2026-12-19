@@ -16,7 +16,7 @@ pub const eye_height = 1.62;
 
 /// blocks per second (squared)
 pub const walk_speed = 4.3;
-pub const sprint_speed = 5.6;
+pub const sprint_speed = 10.0;
 const gravity = 28.0;
 const jump_speed = 8.5;
 const terminal_speed = 60.0;

@@ -61,15 +61,26 @@ pub fn build(b: *std.Build) !void {
         .{ .name = "sdl_vk_backend", .module = backend_mod },
     };
     // assets are loaded at startup from `assets/` next to the executable (see src/Assets.zig).
-    // `zig build shaders` only compiles and installs the shaders: a running `-Dhot` game
-    // picks up the changed ones (src/gfx/ShaderWatch.zig). glslc is cached, so an
-    // unchanged shader isn't compiled again.
+    // `zig build shaders` only compiles and installs the shaders, and `zig build textures`
+    // regenerates the block atlas and installs the textures: a running `-Dhot` game picks
+    // up the changed ones (src/gfx/AssetWatch.zig). glslc is cached, so an unchanged
+    // shader isn't compiled again, and unchanged textures aren't copied again.
     const shaders_step = b.step("shaders", "Compile the shaders and install them");
     for (shader_sources) |source| shaders_step.dependOn(addShader(b, optimize, source));
     b.getInstallStep().dependOn(shaders_step);
+    const textures_install = installTextures(b);
+    b.getInstallStep().dependOn(textures_install);
 
     const exe = if (hot)
-        addHotReload(b, target, optimize, game_imports, sdl3_lib, shaders_step) orelse return
+        addHotReload(
+            b,
+            target,
+            optimize,
+            game_imports,
+            sdl3_lib,
+            shaders_step,
+            textures_install,
+        ) orelse return
     else blk: {
         const exe = b.addExecutable(.{
             .name = "zig_vox_renderer",
@@ -85,13 +96,9 @@ pub fn build(b: *std.Build) !void {
     };
 
     addUiFont(b, dvui_dep);
-    b.installDirectory(.{
-        .source_dir = b.path("assets/textures"),
-        .install_dir = .bin,
-        .install_subdir = "assets/textures",
-    });
 
-    // `zig build textures` regenerates the block atlas from tools/gen_textures.zig
+    // `zig build textures` regenerates the block atlas from tools/gen_textures.zig, then
+    // installs the textures
     const gen_textures = b.addExecutable(.{
         .name = "gen_textures",
         .root_module = b.createModule(.{
@@ -110,8 +117,14 @@ pub fn build(b: *std.Build) !void {
     const atlas = gen_textures_run.addOutputFileArg("blocks.png");
     const update_atlas = b.addUpdateSourceFiles();
     update_atlas.addCopyFileToSource(atlas, "assets/textures/blocks.png");
-    const textures_step = b.step("textures", "Regenerate assets/textures/blocks.png");
-    textures_step.dependOn(&update_atlas.step);
+    const textures_step = b.step(
+        "textures",
+        "Regenerate assets/textures/blocks.png and install the textures",
+    );
+    // a separate install from the default one, so a plain `zig build` doesn't regenerate
+    const textures_reinstall = installTextures(b);
+    textures_reinstall.dependOn(&update_atlas.step);
+    textures_step.dependOn(textures_reinstall);
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
@@ -131,7 +144,7 @@ pub fn build(b: *std.Build) !void {
     test_step.dependOn(&b.addRunArtifact(tests).step);
 }
 
-/// GLSL sources compiled to `bin/assets/shaders/<name>.spv`; src/gfx/ShaderWatch.zig
+/// GLSL sources compiled to `bin/assets/shaders/<name>.spv`; src/gfx/AssetWatch.zig
 /// lists the same names.
 const shader_sources = [_][]const u8{
     "assets/shaders/voxel.vert",
@@ -157,6 +170,7 @@ fn addHotReload(
     game_imports: []const std.Build.Module.Import,
     sdl3_lib: *std.Build.Step.Compile,
     shaders_step: *std.Build.Step,
+    textures_install: *std.Build.Step,
 ) ?*std.Build.Step.Compile {
     const rl_dep = b.lazyDependency("rl", .{
         .target = target,
@@ -185,13 +199,14 @@ fn addHotReload(
     for (game_imports) |import| hr.guest.root_module.addImport(import.name, import.module);
     hr.guest.root_module.addImport("app", app_mod);
     // Windows can't overwrite the running host exe, so rebuilding for a running game
-    // must install the library alone, plus any shaders that changed
+    // must install the library alone, plus any shaders and textures that changed
     const game_step = b.step(
         "game",
-        "Rebuild only the game library and shaders (with -Dhot), to reload them into a running game",
+        "Rebuild only the game library, shaders and textures (with -Dhot), to reload them into a running game",
     );
     game_step.dependOn(hr.guest_install);
     game_step.dependOn(shaders_step);
+    game_step.dependOn(textures_install);
     b.installArtifact(sdl3_lib);
     return hr.host;
 }
@@ -264,6 +279,16 @@ fn addUiFont(b: *std.Build, dvui_dep: *std.Build.Dependency) void {
     run.addFileArg(b.path("assets/fonts/Vera.ttf"));
     const baked = run.addOutputFileArg("ui.font");
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(baked, .bin, "assets/fonts/ui.font").step);
+}
+
+/// Copies `assets/textures` to `bin/assets/textures` (see src/Assets.zig). Returns the
+/// install step.
+fn installTextures(b: *std.Build) *std.Build.Step {
+    return &b.addInstallDirectory(.{
+        .source_dir = b.path("assets/textures"),
+        .install_dir = .bin,
+        .install_subdir = "assets/textures",
+    }).step;
 }
 
 /// Compiles a GLSL shader to SPIR-V with glslc (from the Vulkan SDK) and installs it
