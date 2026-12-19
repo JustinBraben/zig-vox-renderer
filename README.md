@@ -158,3 +158,17 @@ The block atlas `assets/textures/blocks.png` is generated procedurally by `tools
 The menus' font is baked from `assets/fonts/Vera.ttf` (Bitstream Vera, licence in `assets/fonts/Vera-COPYRIGHT.TXT`) by `tools/gen_font.zig` on every `zig build`, into a signed-distance atlas (`fonts/ui.font`). To use another font, replace the TTF and point `addUiFont` in `build.zig` at it.
 
 The sound effects for placing blocks, picking items up, hitting, getting hurt and eating are synthesized at startup by `src/synth.zig`; only the block-breaking sound is a file.
+
+## TODO
+
+Done items stay for three commits after the one that finished them, then come off the list.
+
+| Done | Item | Finished in |
+| --- | --- | --- |
+| [ ] | Save shades with the world | |
+| [ ] | Save the peaceful setting with the world | |
+| [ ] | Try hot reloading on Linux | |
+| [x] | ~~Controls menu~~ | 1eab825 |
+| [x] | ~~F3 toggles the debug window~~ | b9e1d6c |
+| [x] | ~~macOS build fix~~ | 233ebbe |
+| [x] | ~~Hot reloading on macOS~~ | 308ab4c |
