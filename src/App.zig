@@ -1224,6 +1224,7 @@ fn saveGame(
         .health = game.healthConst().points,
         .hunger = game.hungerConst().points,
         .inventory = inventory,
+        .peaceful = game.peaceful,
     }) catch |err| log.err("saving the player failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
     defer entities.deinit(game.allocator);
@@ -1250,8 +1251,8 @@ fn restoreEntities(world: *World, game: *Game) void {
     };
 }
 
-/// Puts the player where the world's save left it, or at the spawn point with an empty
-/// hotbar in a new world (keeping the game mode).
+/// Puts the player where the world's save left it, with its peaceful setting, or at the
+/// spawn point with an empty hotbar and peaceful off in a new world (keeping the game mode).
 fn restorePlayer(
     world: *World,
     camera: *Camera,
@@ -1276,6 +1277,7 @@ fn restorePlayer(
         game.hunger().* = .{ .points = Game.max_hunger };
         game.inventory = .{};
         game.setMode(game.mode);
+        game.setPeaceful(false);
         return;
     };
     player.* = .init(saved.position);
@@ -1287,6 +1289,7 @@ fn restorePlayer(
     game.hunger().* = .{ .points = @min(saved.hunger, Game.max_hunger) };
     game.inventory = saved.inventory;
     game.setMode(if (saved.creative) .creative else .survival);
+    game.setPeaceful(saved.peaceful);
     if (game.mode == .creative) player.setFlying(saved.flying);
 }
 

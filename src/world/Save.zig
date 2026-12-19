@@ -13,7 +13,7 @@
 //! time of day, u8 flying; since version 2 also u8 creative, health, selected slot,
 //! then per slot: in version 2, u8 block, count for the 9 hotbar slots; since version 3,
 //! u16 item, u8 count, u16 durability for every inventory slot; since version 4, u8 hunger;
-//! since version 5, the four armor slots like the inventory's.
+//! since version 5, the four armor slots like the inventory's; since version 6, u8 peaceful.
 //!
 //! `listWorlds` finds the worlds that were played, for the world picker.
 //!
@@ -37,7 +37,7 @@ pub const region_size = 16;
 const region_magic = "VOXR";
 const player_magic = "VOXP";
 const region_version = 1;
-const player_version = 5;
+const player_version = 6;
 /// Largest file read.
 const max_file_size = 64 * 1024 * 1024;
 
@@ -61,6 +61,8 @@ pub const Player = struct {
     inventory: Inventory = .{},
     /// saves from before hunger start full
     hunger: u8 = 20,
+    /// saves from before version 6 load as not peaceful
+    peaceful: bool = false,
 };
 
 io: Io,
@@ -147,7 +149,7 @@ pub fn flush(self: *Save) !void {
     }
 }
 
-const player_size = player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 5 * Inventory.size + 1 + 5 * 4;
+const player_size = player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 5 * Inventory.size + 1 + 5 * 4 + 1;
 
 pub fn writePlayer(self: *Save, player: Player) !void {
     const dir = self.dir orelse return;
@@ -174,6 +176,7 @@ pub fn writePlayer(self: *Save, player: Player) !void {
         w.int(u8, slot.count);
         w.int(u16, slot.durability);
     }
+    w.int(u8, @intFromBool(player.peaceful));
     std.debug.assert(w.at == data.len);
     try writeAtomically(self.io, dir, "player.dat", &data);
 }
@@ -237,6 +240,7 @@ fn readPlayerData(r: *Reader) !Player {
             slot.durability = try r.int(u16);
         }
     }
+    if (v >= 6) player.peaceful = try r.int(u8) != 0;
     player.inventory.sanitize();
     return player;
 }
@@ -517,6 +521,7 @@ test "saved chunks and the player come back after reopening" {
         .creative = false,
         .health = 7,
         .hunger = 11,
+        .peaceful = true,
     };
     _ = player.inventory.add(.cobblestone, 70);
     player.inventory.slots[20] = .of(.iron_pickaxe, 1);
