@@ -109,17 +109,23 @@ Views walk from the back of the smallest storage among their components, so the 
 
 ## Hot reloading
 
-The game can swap in new code while it runs, keeping the world, the player and everything else as they are. Start it with `-Dhot`:
+The game can swap in new code while it runs, keeping the world, the player and everything else as they are. The easiest way to work is with two terminals: one runs the game, the other rebuilds it every time you save a file in your editor.
+
+In the first terminal, start the game with `-Dhot`:
 
 ```
 zig build run -Dhot
 ```
 
-Then edit the game, and in a second terminal rebuild only the game library:
+In a second terminal, start a watcher that rebuilds only the game library:
 
 ```
-zig build game -Dhot
+zig build game -Dhot --watch
 ```
+
+Leave both running. Each time you save a source file, shader or texture that the `game` step uses (from VS Code or any other editor), the watcher rebuilds just what changed and the running game reloads it as soon as the build is done. Compiling the game library takes a while (around 30 seconds in Debug), so wait for `game code reloaded` in the game's terminal before looking for the change; shader and texture changes come through much faster. Each reload uses one of the 16 a run allows (see below), so with VS Code's auto save turned on, a restart comes sooner. A compile error shows up in the watcher's terminal while the game keeps running its old code; fix it and save again. Press Ctrl+C in the watcher's terminal to stop it. If saving several files at once starts more than one rebuild, raise the wait before a rebuild with `--debounce <ms>` (it is 50 ms by default). Without `--watch`, `zig build game -Dhot` rebuilds once and exits, if you'd rather rebuild by hand.
+
+Watch the `game` step, not a plain `zig build -Dhot --watch`: see the note about `AccessDenied` below.
 
 The running game picks up the new build within a moment and logs `game code reloaded`. The `game` step also recompiles any shader that changed, and the game rebuilds its pipelines from the new shaders and logs `shaders reloaded`. Shaders that didn't change aren't compiled again, and the pipelines are left alone. After editing only shaders, `zig build shaders` is enough: the running game notices the new files within a moment. A shader that doesn't compile fails the build, and the game keeps running its old shaders. Textures work the same way: the `game` step also installs any texture that changed, and `zig build textures` regenerates the block atlas and installs the textures (including hand-edited skybox images in `assets/textures/skybox`). The game uploads the new ones and logs `textures reloaded`. An image that doesn't load keeps its old texture. Use the `game` step, not a plain `zig build -Dhot`: on Windows the running exe can't be overwritten, so a full build fails with `AccessDenied` as soon as anything in the host changed.
 
@@ -135,8 +141,8 @@ Each of these shows right away, without restarting:
 - **Shades:** `chase_speed`, `chase_distance`, `attack_damage` and `knockback` at the top of `src/game/Mobs.zig` (in survival, at night or in a cave).
 - **Underwater fog:** `underwater_fog_color` and `underwater_fog_end` in `src/App.zig`.
 - **The HUD and menus:** layout and drawing code in `src/ui/hud.zig`, `src/ui/menu.zig`, `src/ui/debug_ui.zig`. The menus' widgets and colors are in `src/ui/widgets.zig`, and their shapes and text are antialiased in `assets/shaders/ui.frag`.
-- **Shaders:** in `assets/shaders/voxel.frag`, multiply the final `out_color` by a tint, or change `ao_curve` in `voxel.vert` to make corners darker, then run `zig build shaders` (or `zig build game -Dhot`).
-- **Textures:** change a block's colors in `tools/gen_textures.zig`, then run `zig build textures`.
+- **Shaders:** in `assets/shaders/voxel.frag`, multiply the final `out_color` by a tint, or change `ao_curve` in `voxel.vert` to make corners darker, then save (with the watcher running) or run `zig build shaders`.
+- **Textures:** change a block's colors in `tools/gen_textures.zig`, then run `zig build textures`. Regenerating the atlas isn't part of the `game` step, so the watcher doesn't do it; run `zig build textures --watch` in a third terminal to have it regenerate on save too. Hand-edited images in `assets/textures` are picked up by the `game` watcher.
 - **Terrain and caves:** `src/world/Terrain.zig` and `src/world/worms.zig`. Chunks that are already loaded keep their old terrain; walk somewhere new, or press Regenerate in the debug UI, to see the change.
 
 ### What needs a restart

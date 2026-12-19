@@ -459,6 +459,7 @@ pub fn reloaded(self: *App) void {
     // set by `SdlVkBackend.init`
     dvui.io = self.io;
     self.win.backend = self.backend.backend();
+    self.world.reloaded();
     self.world.startWorkers(World.defaultWorkerCount());
     log.info("game code reloaded", .{});
     // shaders that `zig build game -Dhot` recompiled along with the code

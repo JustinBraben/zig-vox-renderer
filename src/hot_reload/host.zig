@@ -98,7 +98,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         };
         reloader.get().reloaded(state.ptr);
-        log.info("reloaded the game code (build {d}) (test edit) MORE", .{reloader.version});
+        log.info("reloaded the game code (build {d})",.{reloader.version});
     }
 }
 

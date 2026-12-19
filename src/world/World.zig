@@ -289,6 +289,16 @@ pub fn startWorkers(self: *World, count: usize) void {
     self.stats.workers = @intCast(self.pool.workers);
 }
 
+/// Hot reload: points every job at this build's `run`, with the workers stopped.
+/// Jobs are allocated once and recycled, so after a reload they would keep running the
+/// old build's code, and `collect`, which tells the kinds apart by comparing `run` with
+/// this build's `&GenJob.run`, would read every old generation job as a mesh job: the
+/// columns stay in flight forever and no new ones are generated.
+pub fn reloaded(self: *World) void {
+    for (self.gen_jobs.items) |job| job.job.run = &GenJob.run;
+    for (self.mesh_jobs.items) |job| job.job.run = &MeshJob.run;
+}
+
 /// Stops the workers after their current jobs; the queued ones wait for `startWorkers`.
 pub fn stopWorkers(self: *World) void {
     self.pool.stop();
