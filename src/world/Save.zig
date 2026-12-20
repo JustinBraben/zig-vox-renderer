@@ -131,6 +131,48 @@ pub fn store(self: *Save, pos: Chunk.Pos, blocks: ?*const Chunk.Blocks, uniform:
     self.regions.getPtr(region).?.dirty = true;
 }
 
+/// Reads every region file of the world, so `encodedChunks` lists all its saved
+/// chunks (to send them to a player joining over the network).
+pub fn readAll(self: *Save) !void {
+    const world = self.dir orelse return;
+    const dir = try world.openDir(self.io, ".", .{ .iterate = true });
+    defer dir.close(self.io);
+    var it = dir.iterate();
+    while (try it.next(self.io)) |entry| {
+        if (entry.kind != .file) continue;
+        const region = parseRegionName(entry.name) orelse continue;
+        try self.readRegion(region);
+    }
+}
+
+/// The saved chunks of the regions read so far, encoded as in the region files.
+pub fn encodedChunks(self: *const Save) std.AutoHashMapUnmanaged(Chunk.Pos, []u8).Iterator {
+    return self.chunks.iterator();
+}
+
+/// Keeps a chunk's encoded blocks, as `encodedChunks` gave them on another machine, in
+/// place of what was saved. Checked when loaded, like a region file.
+pub fn putEncoded(self: *Save, pos: Chunk.Pos, data: []const u8) !void {
+    const region = regionOf(pos);
+    try self.readRegion(region);
+    const copy = try self.allocator.dupe(u8, data);
+    errdefer self.allocator.free(copy);
+    const entry = try self.chunks.getOrPut(self.allocator, pos);
+    if (entry.found_existing) self.allocator.free(entry.value_ptr.*);
+    entry.value_ptr.* = copy;
+    self.regions.getPtr(region).?.dirty = true;
+}
+
+/// The region of a region file's name ("r.<x>.<z>.dat"), or null for any other name.
+fn parseRegionName(name: []const u8) ?[2]i32 {
+    if (!std.mem.startsWith(u8, name, "r.") or !std.mem.endsWith(u8, name, ".dat")) return null;
+    var parts = std.mem.splitScalar(u8, name["r.".len .. name.len - ".dat".len], '.');
+    const x = std.fmt.parseInt(i32, parts.next() orelse return null, 10) catch return null;
+    const z = std.fmt.parseInt(i32, parts.next() orelse return null, 10) catch return null;
+    if (parts.next() != null) return null;
+    return .{ x, z };
+}
+
 /// Writes every region that changed.
 pub fn flush(self: *Save) !void {
     const dir = self.dir orelse return;
@@ -641,4 +683,33 @@ test "a version 2 player keeps its hotbar" {
     try testing.expectEqual(.iron_ore, player.inventory.held().?);
     try testing.expectEqual(5, player.inventory.slots[2].count);
     for (player.inventory.slots[3..]) |slot| try testing.expectEqual(0, slot.count);
+}
+
+test "region file names" {
+    try std.testing.expectEqual([2]i32{ -3, 12 }, parseRegionName("r.-3.12.dat").?);
+    try std.testing.expectEqual(null, parseRegionName("r.1.2.3.dat"));
+    try std.testing.expectEqual(null, parseRegionName("player.dat"));
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqual([2]i32{ 5, -7 }, parseRegionName(regionName(&buf, .{ 5, -7 })).?);
+}
+
+test "encoded chunks move from one save to another" {
+    const allocator = std.testing.allocator;
+    var from: Save = .memory(std.testing.io, allocator);
+    defer from.deinit();
+    const blocks = try allocator.create(Chunk.Blocks);
+    defer allocator.destroy(blocks);
+    @memset(blocks, .stone);
+    blocks[Chunk.index(1, 2, 3)] = .planks;
+    const pos: Chunk.Pos = .{ .x = -2, .y = 1, .z = 40 };
+    try from.store(pos, blocks, .air);
+
+    var to: Save = .memory(std.testing.io, allocator);
+    defer to.deinit();
+    var it = from.encodedChunks();
+    while (it.next()) |entry| try to.putEncoded(entry.key_ptr.*, entry.value_ptr.*);
+    const loaded = (try to.load(allocator, pos)).?;
+    defer allocator.destroy(loaded);
+    try std.testing.expectEqualSlices(BlockId, blocks, loaded);
+    try std.testing.expectEqual(null, try to.load(allocator, .{ .x = 0, .y = 0, .z = 0 }));
 }

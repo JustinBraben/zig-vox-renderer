@@ -18,6 +18,13 @@
             // only `-Dhot` builds use it
             .lazy = true,
         },
+        .client_server = .{
+            .url = "git+https://github.com/JustinBraben/client_server#ccc0f0feac12e4c048d10b8f770ac66ac877d304",
+            .hash = "client_server-0.1.0-TdsU_VJMAgAOEzXsf4ic_fGJ5WGY_Z6RRQAE2QJqWd9S",
+            // networking (src/net/); fetched on first use, and while working on it
+            // `zig build --fork=<path to a client_server checkout>` uses that instead
+            .lazy = true,
+        },
     },
     .paths = .{
         "src",

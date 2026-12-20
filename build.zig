@@ -54,7 +54,15 @@ pub fn build(b: *std.Build) !void {
     });
     dvui_mod.addImport("backend", backend_mod);
 
+    // multiplayer's networking (src/net/); lazy, so it's only fetched when first built
+    const cs_dep = b.lazyDependency("client_server", .{
+        .target = target,
+        .optimize = optimize,
+    }) orelse return;
+    const cs_mod = cs_dep.module("client_server");
+
     const game_imports: []const std.Build.Module.Import = &.{
+        .{ .name = "client_server", .module = cs_mod },
         .{ .name = "dvui", .module = dvui_mod },
         .{ .name = "dvui_vulkan_renderer", .module = vk_renderer_mod },
         .{ .name = "sdl3-c", .module = sdl_c_mod },
@@ -138,6 +146,9 @@ pub fn build(b: *std.Build) !void {
             .root_source_file = b.path("src/tests.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{
+                .{ .name = "client_server", .module = cs_mod },
+            },
         }),
     });
     const test_step = b.step("test", "Run unit tests");

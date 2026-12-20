@@ -1,0 +1,247 @@
+//! The game's messages over client_server: what a joining player is sent (the world's
+//! seed and its edited chunks), block edits both ways, and where everyone is.
+//!
+//! One player hosts: their game's `World` is the one that counts, and a `Server` beside
+//! it lets others join. Each player moves themselves and says where they are; the host
+//! orders block edits and passes them on. Inventories, health, shades, dropped items and
+//! chests stay each player's own for now.
+
+const std = @import("std");
+const cs = @import("client_server");
+const BlockId = @import("../world.zig").block.BlockId;
+
+pub const ClientId = cs.ClientId;
+pub const DisconnectReason = cs.DisconnectReason;
+pub const Delivery = cs.Delivery;
+
+/// the UDP port "Open to LAN" listens on, and joining goes to by default
+pub const default_port = 7777;
+/// at most this many players besides the host: their poses must fit one packet
+pub const max_clients = 16;
+pub const max_name_len = 16;
+
+/// The host isn't a client of its own server; it goes by this id in `players`.
+pub const host_id: ClientId = .{ .index = 0xffff, .generation = 0xffff };
+
+/// Where a player is and looks: the feet's position, and the camera's angles in degrees.
+pub const Pose = struct {
+    pos: [3]f64,
+    yaw: f32,
+    pitch: f32,
+    flying: bool,
+};
+
+/// One block set to `id`.
+pub const Edit = struct {
+    at: [3]i32,
+    id: BlockId,
+};
+
+pub const Join = struct {
+    name: []const u8,
+};
+
+pub const ClientMsg = union(enum(u8)) {
+    /// where the player is now; sequenced
+    moved: Pose = 0,
+    /// the player dug or placed a block; the host applies it and passes it on to
+    /// everyone, the sender too, so edits to the same block end the same everywhere
+    set_block: Edit = 1,
+};
+
+pub const Welcome = struct {
+    seed: u64,
+    creative: bool,
+    spawn: [3]f64,
+    /// the joining player's own id, to leave out of `players`
+    you: ClientId,
+    /// how many `chunk` messages come before `ready`
+    chunks: u32,
+};
+
+pub const ChunkData = struct {
+    pos: [3]i32,
+    /// the blocks as the save keeps them (`Save.encodedChunks`)
+    data: []const u8,
+};
+
+pub const Player = struct {
+    id: ClientId,
+    name: []const u8,
+};
+
+pub const PlayerPose = struct {
+    id: ClientId,
+    pose: Pose,
+};
+
+pub const Players = struct {
+    /// the host's clock (`Server.time`) when it was sent
+    time: i64,
+    /// the host's time of day, in hours
+    time_of_day: f32,
+    poses: []const PlayerPose,
+};
+
+pub const ServerMsg = union(enum(u8)) {
+    /// first, to a player just accepted
+    welcome: Welcome = 0,
+    /// one edited chunk of the world, between `welcome` and `ready`
+    chunk: ChunkData = 1,
+    /// the world is all sent: play
+    ready: void = 2,
+    /// a block was set, by anyone
+    block: Edit = 3,
+    /// someone is playing (sent to a new player for everyone there already)
+    joined: Player = 4,
+    left: ClientId = 5,
+    /// everyone's poses, the host's included; sequenced, all in one message so the
+    /// newest always has every player
+    players: Players = 6,
+};
+
+pub const Net = cs.Protocol(.{
+    .id = "VOX1".*,
+    .version = 1,
+    .Join = Join,
+    .ClientMsg = ClientMsg,
+    .ServerMsg = ServerMsg,
+});
+
+pub const config: cs.Config = .{
+    .max_clients = max_clients,
+};
+
+/// Whether `name` is fit to play under: 1 to `max_name_len` printable ASCII characters,
+/// not all spaces.
+pub fn validName(name: []const u8) bool {
+    if (name.len == 0 or name.len > max_name_len) return false;
+    var blank = true;
+    for (name) |char| {
+        if (char < ' ' or char > '~') return false;
+        if (char != ' ') blank = false;
+    }
+    return !blank;
+}
+
+/// An address to join, as typed: an IP address or "localhost", with an optional port
+/// (`default_port` otherwise): "192.168.1.20", "localhost:7778", "[::1]:7777".
+pub fn parseAddress(text_in: []const u8) error{BadAddress}!std.Io.net.IpAddress {
+    const text = std.mem.trim(u8, text_in, " ");
+    var host = text;
+    var port: u16 = default_port;
+    if (std.mem.startsWith(u8, text, "[")) {
+        // [IPv6]:port
+        const end = std.mem.indexOfScalar(u8, text, ']') orelse return error.BadAddress;
+        host = text[1..end];
+        const rest = text[end + 1 ..];
+        if (rest.len > 0) {
+            if (rest[0] != ':') return error.BadAddress;
+            port = parsePort(rest[1..]) orelse return error.BadAddress;
+        }
+    } else if (std.mem.indexOfScalar(u8, text, ':')) |colon| {
+        // one colon is a port; more is an IPv6 address without one
+        if (std.mem.indexOfScalarPos(u8, text, colon + 1, ':') == null) {
+            host = text[0..colon];
+            port = parsePort(text[colon + 1 ..]) orelse return error.BadAddress;
+        }
+    }
+    if (std.ascii.eqlIgnoreCase(host, "localhost")) host = "127.0.0.1";
+    return std.Io.net.IpAddress.parse(host, port) catch error.BadAddress;
+}
+
+fn parsePort(text: []const u8) ?u16 {
+    const port = std.fmt.parseInt(u16, text, 10) catch return null;
+    return if (port == 0) null else port;
+}
+
+const testing = std.testing;
+const codec = cs.codec;
+
+fn roundTrip(comptime T: type, value: T) !T {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const bytes = try codec.encodeAlloc(testing.allocator, value);
+    defer testing.allocator.free(bytes);
+    const back = try codec.decodeBytes(T, bytes, arena.allocator());
+    // the arena goes away: compare what was decoded here
+    try testing.expectEqualDeep(value, back);
+    return value;
+}
+
+test "messages survive encoding" {
+    _ = try roundTrip(ClientMsg, .{ .moved = .{
+        .pos = .{ 1.5, 70, -3.25 },
+        .yaw = 90,
+        .pitch = -10,
+        .flying = true,
+    } });
+    _ = try roundTrip(ClientMsg, .{ .set_block = .{ .at = .{ -5, 12, 40 }, .id = .planks } });
+    _ = try roundTrip(ServerMsg, .{ .welcome = .{
+        .seed = 123456789,
+        .creative = false,
+        .spawn = .{ 0.5, 64, 0.5 },
+        .you = .{ .index = 3, .generation = 7 },
+        .chunks = 42,
+    } });
+    _ = try roundTrip(ServerMsg, .{ .chunk = .{ .pos = .{ 1, -2, 3 }, .data = "\x00\x80\x03" } });
+    _ = try roundTrip(ServerMsg, .ready);
+    _ = try roundTrip(ServerMsg, .{ .joined = .{ .id = host_id, .name = "host" } });
+    _ = try roundTrip(ServerMsg, .{ .left = .{ .index = 1, .generation = 2 } });
+    const poses = [_]PlayerPose{
+        .{ .id = host_id, .pose = .{
+            .pos = .{ 1, 2, 3 },
+            .yaw = 4,
+            .pitch = 5,
+            .flying = false,
+        } },
+        .{ .id = .{ .index = 0, .generation = 1 }, .pose = .{
+            .pos = .{ 6, 7, 8 },
+            .yaw = 9,
+            .pitch = 0,
+            .flying = true,
+        } },
+    };
+    _ = try roundTrip(ServerMsg, .{ .players = .{
+        .time = 99,
+        .time_of_day = 13.5,
+        .poses = &poses,
+    } });
+}
+
+test "everyone's poses fit one packet" {
+    var poses: [max_clients + 1]PlayerPose = undefined;
+    for (&poses) |*p| p.* = .{
+        .id = host_id,
+        .pose = .{ .pos = .{ 0, 0, 0 }, .yaw = 0, .pitch = 0, .flying = false },
+    };
+    const msg: Net.ToClient = .{ .game = .{ .players = .{
+        .time = 0,
+        .time_of_day = 0,
+        .poses = &poses,
+    } } };
+    const bytes = try codec.encodeAlloc(testing.allocator, msg);
+    defer testing.allocator.free(bytes);
+    try testing.expect(bytes.len <= cs.packet.max_entry_data);
+}
+
+test "names" {
+    try testing.expect(validName("Steve"));
+    try testing.expect(validName("a b"));
+    try testing.expect(!validName(""));
+    try testing.expect(!validName("   "));
+    try testing.expect(!validName("seventeen chars!!"));
+    try testing.expect(!validName("tab\there"));
+}
+
+test "addresses" {
+    const a = try parseAddress("192.168.1.20");
+    try testing.expectEqual(default_port, a.getPort());
+    try testing.expectEqual(7778, (try parseAddress("localhost:7778")).getPort());
+    try testing.expectEqual(7777, (try parseAddress(" [::1]:7777 ")).getPort());
+    try testing.expectEqual(default_port, (try parseAddress("::1")).getPort());
+    try testing.expectError(error.BadAddress, parseAddress("example.com"));
+    try testing.expectError(error.BadAddress, parseAddress("10.0.0.1:0"));
+    try testing.expectError(error.BadAddress, parseAddress("10.0.0.1:70000"));
+    try testing.expectError(error.BadAddress, parseAddress(""));
+}

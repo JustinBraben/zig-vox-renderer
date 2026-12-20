@@ -1,0 +1,735 @@
+//! A multiplayer game in progress: hosting one ("Open to LAN") or joined to one.
+//!
+//! The App drives it once a frame with `update`, giving it the world, the player's pose
+//! and the blocks the player changed; it answers through the same `ctx` when a joined
+//! world arrives (`welcome`) and is ready to play (`ready`). See protocol.zig for what
+//! is shared.
+//!
+//! Lives on the heap and holds no function pointers, so it survives a hot reload: stop
+//! its tasks with `suspendTasks` before one and `resumeTasks` after.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+
+const protocol = @import("protocol.zig");
+const Net = protocol.Net;
+const ClientId = protocol.ClientId;
+const Pose = protocol.Pose;
+const Edit = protocol.Edit;
+const figures = @import("figures.zig");
+const World = @import("../world.zig").World;
+const Chunk = @import("../world.zig").Chunk;
+const sprites = @import("../gfx.zig").sprites;
+
+const log = std.log.scoped(.net);
+
+const Session = @This();
+
+/// poses are sent this often, in nanoseconds (20 Hz)
+const pose_interval = std.time.ns_per_s / 20;
+/// how far behind the newest pose other players are drawn, so there are two to
+/// interpolate between even when one is late
+const interp_delay = 100 * std.time.ns_per_ms;
+/// a joining player's chunks are queued while less than this waits to be sent to them
+const sync_window = 256 * 1024;
+
+gpa: Allocator,
+io: Io,
+/// what arrived in a frame, freed at the next
+arena: std.heap.ArenaAllocator,
+role: union(enum) {
+    host: Host,
+    client: Client,
+},
+/// the other players, as last heard
+players: std.ArrayList(Remote) = .empty,
+last_pose_ns: i64 = 0,
+
+const Host = struct {
+    server: *Net.Server,
+    port: u16,
+    /// joined clients, each with its pose history in `players` under the same id
+    peers: std.ArrayList(Peer) = .empty,
+};
+
+const Peer = struct {
+    id: ClientId,
+    /// still being sent the world: what's left of it, and the edits made meanwhile
+    sync: ?Sync,
+};
+
+const Sync = struct {
+    chunks: std.ArrayList(Chunk.Pos),
+    edits: std.ArrayList(Edit) = .empty,
+
+    fn deinit(self: *Sync, gpa: Allocator) void {
+        self.chunks.deinit(gpa);
+        self.edits.deinit(gpa);
+    }
+};
+
+const Client = struct {
+    client: *Net.Client,
+    address: std.Io.net.IpAddress,
+    /// our own id, once welcomed
+    you: ?ClientId = null,
+    chunks_total: u32 = 0,
+    chunks_received: u32 = 0,
+    ready: bool = false,
+    /// why it ended, once `update` returned `.ended`
+    end_buf: [128]u8 = undefined,
+    end_len: usize = 0,
+};
+
+/// Another player: their name, and their last few poses, oldest first, for drawing
+/// them smoothly between the ones heard.
+pub const Remote = struct {
+    id: ClientId,
+    name_buf: [protocol.max_name_len]u8 = undefined,
+    name_len: usize = 0,
+    poses: [history]Stamped = undefined,
+    count: usize = 0,
+
+    const history = 16;
+
+    const Stamped = struct {
+        time: i64,
+        pose: Pose,
+    };
+
+    pub fn name(self: *const Remote) []const u8 {
+        return self.name_buf[0..self.name_len];
+    }
+
+    fn setName(self: *Remote, text: []const u8) void {
+        self.name_len = @min(text.len, self.name_buf.len);
+        @memcpy(self.name_buf[0..self.name_len], text[0..self.name_len]);
+    }
+
+    /// Adds a pose heard at `time`; one older than the newest is dropped.
+    pub fn push(self: *Remote, time: i64, pose: Pose) void {
+        if (self.count > 0 and time <= self.poses[self.count - 1].time) return;
+        if (self.count == history) {
+            std.mem.copyForwards(Stamped, self.poses[0 .. history - 1], self.poses[1..]);
+            self.count -= 1;
+        }
+        self.poses[self.count] = .{ .time = time, .pose = pose };
+        self.count += 1;
+    }
+
+    /// The pose at `time`, between the two heard around it; the oldest or newest one
+    /// outside them.
+    pub fn poseAt(self: *const Remote, time: i64) ?Pose {
+        if (self.count == 0) return null;
+        const poses = self.poses[0..self.count];
+        if (time <= poses[0].time) return poses[0].pose;
+        for (poses[0 .. poses.len - 1], poses[1..]) |a, b| {
+            if (time > b.time) continue;
+            const t: f32 = @floatCast(@as(f64, @floatFromInt(time - a.time)) /
+                @as(f64, @floatFromInt(b.time - a.time)));
+            return lerp(a.pose, b.pose, t);
+        }
+        return poses[poses.len - 1].pose;
+    }
+};
+
+fn lerp(a: Pose, b: Pose, t: f32) Pose {
+    var pos: [3]f64 = undefined;
+    for (&pos, a.pos, b.pos) |*p, from, to| p.* = std.math.lerp(from, to, @as(f64, t));
+    // the short way round
+    const turn = @mod(b.yaw - a.yaw + 540, 360) - 180;
+    return .{
+        .pos = pos,
+        .yaw = @mod(a.yaw + turn * t, 360),
+        .pitch = std.math.lerp(a.pitch, b.pitch, t),
+        .flying = if (t < 0.5) a.flying else b.flying,
+    };
+}
+
+/// Starts hosting the world being played: listens for players on UDP `port`, on every
+/// network interface.
+pub fn host(gpa: Allocator, io: Io, port: u16) !*Session {
+    const server = try Net.Server.create(gpa, io, protocol.config);
+    errdefer server.destroy();
+    try server.listenUdp(.{ .ip4 = .unspecified(port) });
+    // the port the system picked, for 0
+    const bound = server.udpAddress().?.getPort();
+    const self = try gpa.create(Session);
+    self.* = .{
+        .gpa = gpa,
+        .io = io,
+        .arena = .init(gpa),
+        .role = .{ .host = .{ .server = server, .port = bound } },
+    };
+    log.info("open to LAN on UDP port {d}", .{bound});
+    return self;
+}
+
+/// Asks the game at `address` to join as `name`; `update` tells how it goes.
+pub fn join(gpa: Allocator, io: Io, address: std.Io.net.IpAddress, name: []const u8) !*Session {
+    const client = try Net.Client.connectUdp(
+        gpa,
+        io,
+        address,
+        .{ .name = name },
+        protocol.config,
+    );
+    errdefer client.destroy();
+    const self = try gpa.create(Session);
+    self.* = .{
+        .gpa = gpa,
+        .io = io,
+        .arena = .init(gpa),
+        .role = .{ .client = .{ .client = client, .address = address } },
+    };
+    return self;
+}
+
+/// Stops: a host tells its players the server stopped, a client says goodbye.
+pub fn destroy(self: *Session) void {
+    switch (self.role) {
+        .host => |*h| {
+            h.server.destroy();
+            for (h.peers.items) |*peer| if (peer.sync) |*sync| sync.deinit(self.gpa);
+            h.peers.deinit(self.gpa);
+        },
+        .client => |*c| c.client.destroy(),
+    }
+    self.players.deinit(self.gpa);
+    self.arena.deinit();
+    self.gpa.destroy(self);
+}
+
+/// Hot reload: stops the receive task, which runs this build's code.
+pub fn suspendTasks(self: *Session) void {
+    switch (self.role) {
+        .host => |h| h.server.suspendTasks(),
+        .client => |c| c.client.suspendTasks(),
+    }
+}
+
+pub fn resumeTasks(self: *Session) void {
+    const result = switch (self.role) {
+        .host => |h| h.server.resumeTasks(),
+        .client => |c| c.client.resumeTasks(),
+    };
+    result catch |err| log.err("restarting the network after the reload failed: {t}", .{err});
+}
+
+pub fn isHost(self: *const Session) bool {
+    return self.role == .host;
+}
+
+/// A client that's waiting for the world: not ready to play.
+pub fn isJoining(self: *const Session) bool {
+    return switch (self.role) {
+        .host => false,
+        .client => |c| !c.ready,
+    };
+}
+
+/// For the menus.
+pub const Status = union(enum) {
+    hosting: struct { port: u16, players: usize },
+    /// waiting for the server to answer, then for the world: `total` is null until
+    /// it said how many chunks
+    joining: struct { received: u32, total: ?u32 },
+    playing,
+};
+
+pub fn status(self: *const Session) Status {
+    return switch (self.role) {
+        .host => |h| .{ .hosting = .{ .port = h.port, .players = h.peers.items.len } },
+        .client => |c| if (c.ready) .playing else .{ .joining = .{
+            .received = c.chunks_received,
+            .total = if (c.you != null) c.chunks_total else null,
+        } },
+    };
+}
+
+/// Why a client's session ended, once `update` said so.
+pub fn endReason(self: *const Session) []const u8 {
+    return switch (self.role) {
+        .host => "",
+        .client => |*c| c.end_buf[0..c.end_len],
+    };
+}
+
+pub const Outcome = enum { ok, ended };
+
+/// One frame: takes in what arrived, sends the world to joining players, passes on
+/// block edits and says where the player is. `ctx` has:
+///
+/// - `world: *World`
+/// - `edits: []const Edit`, the blocks the player set this frame (already set here)
+/// - `pose: Pose`, the player's
+/// - `creative: bool` and `spawn: [3]f64`, the host's, for players who join
+/// - `time_of_day: f32`, the host's, sent to players
+/// - `fn setTimeOfDay(ctx, f32) void`: a client takes the host's
+/// - `fn welcome(ctx, protocol.Welcome) !void`: a client is to start the host's world
+/// - `fn ready(ctx) void`: and can play it now
+///
+/// For a client, `.ended` means the connection is over (see `endReason`), and the
+/// session should be destroyed.
+pub fn update(self: *Session, ctx: anytype) !Outcome {
+    _ = self.arena.reset(.retain_capacity);
+    const arena = self.arena.allocator();
+    switch (self.role) {
+        .host => |*h| try self.updateHost(h, arena, ctx),
+        .client => |*c| if (try self.updateClient(c, arena, ctx) == .ended) return .ended,
+    }
+    return .ok;
+}
+
+fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
+    const server = h.server;
+    for (try server.poll(arena)) |event| switch (event.kind) {
+        .join_request => |request| {
+            if (!protocol.validName(request.name)) {
+                server.reject(event.client, "pick a name of 1 to 16 letters, digits or symbols");
+            } else if (self.nameTaken(request.name)) {
+                server.reject(event.client, "that name is taken");
+            } else {
+                server.accept(event.client);
+                self.welcome(h, event.client, request.name, ctx) catch |err| {
+                    log.err("sending the world to {s} failed: {t}", .{ request.name, err });
+                    server.kick(event.client, "the host couldn't send the world");
+                };
+            }
+        },
+        .message => |msg| switch (msg) {
+            .moved => |pose| if (self.remote(event.client)) |r| r.push(server.time(), pose),
+            .set_block => |edit| {
+                try ctx.world.setBlockAnywhere(edit.at[0], edit.at[1], edit.at[2], edit.id);
+                try self.passOn(h, edit);
+            },
+        },
+        .disconnected => |reason| {
+            const index = self.peerIndex(h, event.client) orelse continue;
+            if (self.remote(event.client)) |r| log.info(
+                "{s} left: {t} {s}",
+                .{ r.name(), reason.kind, reason.message },
+            );
+            var peer = h.peers.swapRemove(index);
+            if (peer.sync) |*sync| sync.deinit(self.gpa);
+            self.removeRemote(event.client);
+            server.broadcast(.reliable, .{ .left = event.client }) catch |err| {
+                log.warn("telling players someone left failed: {t}", .{err});
+            };
+        },
+    };
+
+    for (ctx.edits) |edit| try self.passOn(h, edit);
+    for (h.peers.items) |*peer| self.continueSync(h, peer, ctx.world) catch |err| {
+        log.err("sending the world failed: {t}", .{err});
+        server.kick(peer.id, "the host couldn't send the world");
+    };
+
+    const now = server.time();
+    if (now - self.last_pose_ns >= pose_interval) {
+        self.last_pose_ns = now;
+        var poses: std.ArrayList(protocol.PlayerPose) = .empty;
+        try poses.append(arena, .{ .id = protocol.host_id, .pose = ctx.pose });
+        for (self.players.items) |*r| {
+            if (r.count == 0) continue;
+            try poses.append(arena, .{ .id = r.id, .pose = r.poses[r.count - 1].pose });
+        }
+        server.broadcast(.sequenced, .{ .players = .{
+            .time = now,
+            .time_of_day = ctx.time_of_day,
+            .poses = poses.items,
+        } }) catch |err| log.warn("sending poses failed: {t}", .{err});
+    }
+    server.flush();
+}
+
+/// Starts sending the world to a player just accepted: its seed and every saved chunk,
+/// with the edits since the world was last saved stored first.
+fn welcome(self: *Session, h: *Host, id: ClientId, name: []const u8, ctx: anytype) !void {
+    const world: *World = ctx.world;
+    try world.saveAll();
+    try world.save.readAll();
+    var chunks: std.ArrayList(Chunk.Pos) = .empty;
+    errdefer chunks.deinit(self.gpa);
+    var it = world.save.encodedChunks();
+    while (it.next()) |entry| try chunks.append(self.gpa, entry.key_ptr.*);
+
+    const server = h.server;
+    try server.send(id, .reliable, .{ .welcome = .{
+        .seed = world.terrain.seed,
+        .creative = ctx.creative,
+        .spawn = ctx.spawn,
+        .you = id,
+        .chunks = @intCast(chunks.items.len),
+    } });
+    // who's here already, and to them, who came
+    try server.send(id, .reliable, .{ .joined = .{ .id = protocol.host_id, .name = "host" } });
+    for (self.players.items) |*r| {
+        try server.send(id, .reliable, .{ .joined = .{ .id = r.id, .name = r.name() } });
+    }
+    try server.broadcastExcept(id, .reliable, .{ .joined = .{ .id = id, .name = name } });
+
+    try h.peers.ensureUnusedCapacity(self.gpa, 1);
+    try self.players.ensureUnusedCapacity(self.gpa, 1);
+    h.peers.appendAssumeCapacity(.{ .id = id, .sync = .{ .chunks = chunks } });
+    var r: Remote = .{ .id = id };
+    r.setName(name);
+    self.players.appendAssumeCapacity(r);
+    log.info("{s} joined; sending {d} chunks", .{ name, chunks.items.len });
+}
+
+/// Sends a joining player more of the world, as far as their send queue has room; then
+/// the edits made meanwhile, and `ready`.
+fn continueSync(self: *Session, h: *Host, peer: *Peer, world: *const World) !void {
+    const sync = &(peer.sync orelse return);
+    const server = h.server;
+    while (server.pendingBytes(peer.id) < sync_window) {
+        const pos = sync.chunks.pop() orelse break;
+        // the save keeps the chunk's newest stored blocks; later edits are in `edits`
+        const data = world.save.chunks.get(pos) orelse continue;
+        try server.send(peer.id, .reliable, .{ .chunk = .{
+            .pos = .{ pos.x, pos.y, pos.z },
+            .data = data,
+        } });
+    }
+    if (sync.chunks.items.len > 0) return;
+    for (sync.edits.items) |edit| try server.send(peer.id, .reliable, .{ .block = edit });
+    try server.send(peer.id, .reliable, .ready);
+    sync.deinit(self.gpa);
+    peer.sync = null;
+}
+
+/// Passes a block edit on to every player: now to those playing, after their world to
+/// those still joining.
+fn passOn(self: *Session, h: *Host, edit: Edit) !void {
+    for (h.peers.items) |*peer| {
+        if (peer.sync) |*sync| {
+            try sync.edits.append(self.gpa, edit);
+        } else {
+            h.server.send(peer.id, .reliable, .{ .block = edit }) catch |err| {
+                log.warn("sending a block edit failed: {t}", .{err});
+            };
+        }
+    }
+}
+
+fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Outcome {
+    const client = c.client;
+    for (try client.poll(arena)) |event| switch (event) {
+        .connected => {},
+        .message => |msg| switch (msg) {
+            .welcome => |w| {
+                c.you = w.you;
+                c.chunks_total = w.chunks;
+                try ctx.welcome(w);
+            },
+            .chunk => |chunk| {
+                const pos: Chunk.Pos = .{ .x = chunk.pos[0], .y = chunk.pos[1], .z = chunk.pos[2] };
+                try ctx.world.save.putEncoded(pos, chunk.data);
+                c.chunks_received += 1;
+            },
+            .ready => {
+                c.ready = true;
+                ctx.ready();
+            },
+            .block => |edit| try ctx.world.setBlockAnywhere(
+                edit.at[0],
+                edit.at[1],
+                edit.at[2],
+                edit.id,
+            ),
+            .joined => |p| {
+                if (c.you != null and p.id.eql(c.you.?)) continue;
+                const r = try self.remoteOrAdd(p.id);
+                r.setName(p.name);
+                log.info("{s} is playing", .{p.name});
+            },
+            .left => |id| {
+                if (self.remote(id)) |r| log.info("{s} left", .{r.name()});
+                self.removeRemote(id);
+            },
+            .players => |players| {
+                ctx.setTimeOfDay(players.time_of_day);
+                for (players.poses) |p| {
+                    if (c.you != null and p.id.eql(c.you.?)) continue;
+                    (try self.remoteOrAdd(p.id)).push(players.time, p.pose);
+                }
+            },
+        },
+        .disconnected => |reason| {
+            const text = describe(reason);
+            c.end_len = @min(text.len, c.end_buf.len);
+            @memcpy(c.end_buf[0..c.end_len], text[0..c.end_len]);
+            return .ended;
+        },
+    };
+
+    if (c.ready) {
+        for (ctx.edits) |edit| client.send(.reliable, .{ .set_block = edit }) catch |err| {
+            log.warn("sending a block edit failed: {t}", .{err});
+        };
+        const now = client.serverTime() orelse 0;
+        if (now - self.last_pose_ns >= pose_interval or now < self.last_pose_ns) {
+            self.last_pose_ns = now;
+            client.send(.sequenced, .{ .moved = ctx.pose }) catch |err| {
+                log.warn("sending the pose failed: {t}", .{err});
+            };
+        }
+    }
+    client.flush();
+    return .ok;
+}
+
+/// What to tell the player about a lost connection.
+fn describe(reason: protocol.DisconnectReason) []const u8 {
+    if (reason.message.len > 0) return reason.message;
+    return switch (reason.kind) {
+        .left, .server_shutdown => "the host stopped the game",
+        .kicked => "kicked by the host",
+        .rejected => "the host turned the join down",
+        .server_full => "the game is full",
+        .version_mismatch => "the host runs another version of the game",
+        .timed_out => "the connection timed out",
+        .too_slow => "the connection was too slow",
+        .protocol_error => "the host sent something this game doesn't understand",
+        else => "the connection was lost",
+    };
+}
+
+/// Draws the other players where they were a moment ago.
+pub fn drawPlayers(
+    self: *const Session,
+    batch: *sprites.Batch,
+    camera: @Vector(3, f64),
+    light: anytype,
+) void {
+    const time = switch (self.role) {
+        .host => |h| h.server.time() - interp_delay,
+        .client => |c| blk: {
+            const now = c.client.serverTime() orelse return;
+            const rtt = c.client.roundTrip() orelse std.Io.Duration.zero;
+            const half_rtt: i64 = @intCast(@divTrunc(rtt.nanoseconds, 2));
+            break :blk now - half_rtt - interp_delay;
+        },
+    };
+    for (self.players.items) |*r| {
+        const pose = r.poseAt(time) orelse continue;
+        figures.draw(batch, camera, pose, light);
+    }
+}
+
+fn nameTaken(self: *const Session, name: []const u8) bool {
+    if (std.ascii.eqlIgnoreCase(name, "host")) return true;
+    for (self.players.items) |*r| if (std.ascii.eqlIgnoreCase(r.name(), name)) return true;
+    return false;
+}
+
+fn remote(self: *Session, id: ClientId) ?*Remote {
+    for (self.players.items) |*r| if (r.id.eql(id)) return r;
+    return null;
+}
+
+fn remoteOrAdd(self: *Session, id: ClientId) !*Remote {
+    if (self.remote(id)) |r| return r;
+    try self.players.append(self.gpa, .{ .id = id });
+    return &self.players.items[self.players.items.len - 1];
+}
+
+fn removeRemote(self: *Session, id: ClientId) void {
+    for (self.players.items, 0..) |*r, i| if (r.id.eql(id)) {
+        _ = self.players.swapRemove(i);
+        return;
+    };
+}
+
+fn peerIndex(_: *const Session, h: *const Host, id: ClientId) ?usize {
+    for (h.peers.items, 0..) |peer, i| if (peer.id.eql(id)) return i;
+    return null;
+}
+
+const testing = std.testing;
+
+fn testPose(x: f64, yaw: f32) Pose {
+    return .{ .pos = .{ x, 0, 0 }, .yaw = yaw, .pitch = 0, .flying = false };
+}
+
+test "other players are drawn between the poses heard around the time" {
+    var r: Remote = .{ .id = protocol.host_id };
+    try testing.expectEqual(null, r.poseAt(0));
+    r.push(100, testPose(0, 350));
+    r.push(200, testPose(10, 10));
+    // late, so dropped
+    r.push(150, testPose(99, 0));
+    try testing.expectEqual(0, r.poseAt(50).?.pos[0]);
+    try testing.expectApproxEqAbs(5, r.poseAt(150).?.pos[0], 1e-9);
+    // across north, not the long way round
+    try testing.expectApproxEqAbs(0, r.poseAt(150).?.yaw, 1e-3);
+    try testing.expectEqual(10, r.poseAt(500).?.pos[0]);
+}
+
+test "a player's pose history keeps the newest" {
+    var r: Remote = .{ .id = protocol.host_id };
+    for (0..40) |i| r.push(@intCast(i), testPose(@floatFromInt(i), 0));
+    try testing.expectEqual(Remote.history, r.count);
+    try testing.expectEqual(39, r.poseAt(1000).?.pos[0]);
+    try testing.expectEqual(40 - Remote.history, r.poseAt(0).?.pos[0]);
+}
+
+/// A player's side of a test game: a world without a window.
+const TestSide = struct {
+    world: *World,
+    edits: []const Edit = &.{},
+    pose: Pose = testPose(0, 0),
+    creative: bool = true,
+    spawn: [3]f64 = .{ 0.5, 80, 0.5 },
+    time_of_day: f32 = 6,
+    welcomed: ?protocol.Welcome = null,
+    is_ready: bool = false,
+
+    fn init(seed: u64) !TestSide {
+        const world = try testing.allocator.create(World);
+        errdefer testing.allocator.destroy(world);
+        world.* = try World.init(testing.allocator, testing.io, seed);
+        return .{ .world = world };
+    }
+
+    fn deinit(self: *TestSide) void {
+        self.world.deinit();
+        testing.allocator.destroy(self.world);
+    }
+
+    pub fn welcome(self: *TestSide, w: protocol.Welcome) !void {
+        // as `World.regenerate` does, without the GPU
+        self.world.deinit();
+        self.world.* = try World.init(testing.allocator, testing.io, w.seed);
+        self.welcomed = w;
+    }
+
+    pub fn ready(self: *TestSide) void {
+        self.is_ready = true;
+    }
+
+    pub fn setTimeOfDay(self: *TestSide, hours: f32) void {
+        self.time_of_day = hours;
+    }
+};
+
+fn localhost(port: u16) std.Io.net.IpAddress {
+    return .{ .ip4 = .loopback(port) };
+}
+
+/// Updates both sides until `done` says so, or fails after a few seconds.
+fn runUntil(
+    host_session: *Session,
+    host_side: *TestSide,
+    client_session: *Session,
+    client_side: *TestSide,
+    done: anytype,
+) !void {
+    for (0..5000) |_| {
+        _ = try host_session.update(host_side);
+        if (try client_session.update(client_side) == .ended) return error.Ended;
+        host_side.edits = &.{};
+        client_side.edits = &.{};
+        if (done.check()) return;
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    return error.TimedOut;
+}
+
+test "a joining player gets the host's edits, and edits go both ways" {
+    var host_side: TestSide = try .init(7);
+    defer host_side.deinit();
+    // an edit in a loaded chunk, not saved yet, and one far away, in the save only
+    const near: Chunk.Pos = .{ .x = 0, .y = 2, .z = 0 };
+    try host_side.world.generateChunk(near);
+    try host_side.world.setBlock(3, 2 * Chunk.size + 4, 5, .glass);
+    try host_side.world.setBlockAnywhere(20 * Chunk.size + 1, 70, -9 * Chunk.size + 2, .planks);
+
+    const host_session = try Session.host(testing.allocator, testing.io, 0);
+    defer host_session.destroy();
+    const port = host_session.status().hosting.port;
+    var client_side: TestSide = try .init(1);
+    defer client_side.deinit();
+    const client_session = try Session.join(testing.allocator, testing.io, localhost(port), "alex");
+    defer client_session.destroy();
+
+    try runUntil(host_session, &host_side, client_session, &client_side, struct {
+        side: *TestSide,
+        fn check(d: @This()) bool {
+            return d.side.is_ready;
+        }
+    }{ .side = &client_side });
+    try testing.expectEqual(7, client_side.welcomed.?.seed);
+    try testing.expectEqual(1, host_session.status().hosting.players);
+
+    // the client's world has both edits once those chunks load
+    const cw = client_side.world;
+    try cw.generateChunk(near);
+    try testing.expectEqual(.glass, cw.getBlock(3, 2 * Chunk.size + 4, 5).?);
+    try cw.generateChunk(Chunk.Pos.fromBlock(20 * Chunk.size + 1, 70, -9 * Chunk.size + 2));
+    try testing.expectEqual(.planks, cw.getBlock(20 * Chunk.size + 1, 70, -9 * Chunk.size + 2).?);
+
+    // the client digs; the host's world has it, and so does the client's, after the echo
+    const dig = [_]Edit{.{ .at = .{ 3, 2 * Chunk.size + 4, 5 }, .id = .air }};
+    try cw.setBlock(3, 2 * Chunk.size + 4, 5, .air);
+    client_side.edits = &dig;
+    try runUntil(host_session, &host_side, client_session, &client_side, struct {
+        world: *World,
+        fn check(d: @This()) bool {
+            return d.world.getBlock(3, 2 * Chunk.size + 4, 5).? == .air;
+        }
+    }{ .world = host_side.world });
+
+    // the host places; the client sees it, and where the host is
+    try host_side.world.setBlock(4, 2 * Chunk.size + 4, 5, .lamp);
+    const place = [_]Edit{.{ .at = .{ 4, 2 * Chunk.size + 4, 5 }, .id = .lamp }};
+    host_side.edits = &place;
+    host_side.pose = testPose(42, 90);
+    try runUntil(host_session, &host_side, client_session, &client_side, struct {
+        world: *World,
+        session: *Session,
+        fn check(d: @This()) bool {
+            const placed = d.world.getBlock(4, 2 * Chunk.size + 4, 5).? == .lamp;
+            const r = d.session.remote(protocol.host_id) orelse return false;
+            return placed and r.count > 0 and r.poses[r.count - 1].pose.pos[0] == 42;
+        }
+    }{ .world = cw, .session = client_session });
+    try testing.expectEqualStrings("host", client_session.remote(protocol.host_id).?.name());
+}
+
+test "a second player with the same name is turned away" {
+    var host_side: TestSide = try .init(7);
+    defer host_side.deinit();
+    const host_session = try Session.host(testing.allocator, testing.io, 0);
+    defer host_session.destroy();
+    const port = host_session.status().hosting.port;
+
+    var first_side: TestSide = try .init(1);
+    defer first_side.deinit();
+    const first = try Session.join(testing.allocator, testing.io, localhost(port), "alex");
+    defer first.destroy();
+    try runUntil(host_session, &host_side, first, &first_side, struct {
+        side: *TestSide,
+        fn check(d: @This()) bool {
+            return d.side.is_ready;
+        }
+    }{ .side = &first_side });
+
+    var second_side: TestSide = try .init(1);
+    defer second_side.deinit();
+    const second = try Session.join(testing.allocator, testing.io, localhost(port), "ALEX");
+    defer second.destroy();
+    const never = struct {
+        fn check(_: @This()) bool {
+            return false;
+        }
+    }{};
+    try testing.expectError(
+        error.Ended,
+        runUntil(host_session, &host_side, second, &second_side, never),
+    );
+    try testing.expectEqualStrings("that name is taken", second.endReason());
+    try testing.expectEqual(null, second_side.welcomed);
+}

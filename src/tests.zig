@@ -11,6 +11,8 @@ test {
     _ = @import("synth.zig");
     _ = @import("world.zig");
     _ = @import("game.zig");
+    _ = @import("net/protocol.zig");
+    _ = @import("net/Session.zig");
     _ = @import("gfx.zig").sprites;
     _ = @import("ui.zig").hud;
     _ = @import("ui.zig").inventory_screen;

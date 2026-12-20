@@ -1,6 +1,7 @@
-//! The title screen (pick a saved world or make a new one), the pause menu and the
-//! Controls screen (controls_screen.zig), drawn over the world with the shader-drawn
-//! widgets of widgets.zig. The game doesn't run while any is open.
+//! The title screen (pick a saved world or make a new one), the Join screen (play in a
+//! world someone hosts), the pause menu and the Controls screen (controls_screen.zig),
+//! drawn over the world with the shader-drawn widgets of widgets.zig. The game doesn't
+//! run while any is open.
 
 const std = @import("std");
 
@@ -16,7 +17,7 @@ const rgba = @import("../gfx/ui_batch.zig").rgba;
 const controls_screen = @import("controls_screen.zig");
 const Bindings = @import("../controls.zig").Bindings;
 
-pub const Screen = enum { title, paused, controls };
+pub const Screen = enum { title, join, paused, controls };
 
 pub const State = struct {
     /// the open menu; null while playing
@@ -33,11 +34,56 @@ pub const State = struct {
     /// the screen the Controls screen goes back to
     controls_from: Screen = .paused,
     controls: controls_screen.State = .{},
+    /// the Join screen's fields
+    name_buf: [16]u8 = preset(16, "player"),
+    name_len: usize = "player".len,
+    address_buf: [64]u8 = preset(64, "127.0.0.1"),
+    address_len: usize = "127.0.0.1".len,
+    /// a line for the player, such as why the last game ended; shown on the next screen
+    notice_buf: [160]u8 = undefined,
+    notice_len: usize = 0,
+
+    pub fn name(self: *const State) []const u8 {
+        return self.name_buf[0..self.name_len];
+    }
+
+    pub fn address(self: *const State) []const u8 {
+        return self.address_buf[0..self.address_len];
+    }
+
+    pub fn notice(self: *const State) []const u8 {
+        return self.notice_buf[0..self.notice_len];
+    }
+
+    /// Shows `fmt` as the notice, cut short if it's long.
+    pub fn setNotice(self: *State, comptime fmt: []const u8, args: anytype) void {
+        var w: std.Io.Writer = .fixed(&self.notice_buf);
+        w.print(fmt, args) catch {};
+        self.notice_len = w.end;
+    }
 
     pub fn exists(self: *const State, seed: u64) bool {
         for (self.worlds) |w| if (w.seed == seed) return true;
         return false;
     }
+};
+
+fn preset(comptime n: usize, comptime text: []const u8) [n]u8 {
+    var buf: [n]u8 = @splat(0);
+    @memcpy(buf[0..text.len], text);
+    return buf;
+}
+
+/// What the game is doing on the network, for the menus.
+pub const Net = union(enum) {
+    /// playing alone
+    offline,
+    /// open to LAN
+    hosting: struct { port: u16, players: usize },
+    /// asking to join, then loading the world: `total` chunks once the host said
+    joining: struct { received: u32, total: ?u32 },
+    /// playing in someone else's world
+    joined,
 };
 
 pub const Action = union(enum) {
@@ -54,6 +100,14 @@ pub const Action = union(enum) {
     to_title,
     /// the Controls screen changed the bindings: save them
     controls_changed,
+    /// let others on the network join the world being played
+    open_lan,
+    /// join the game at `State.address` as `State.name`
+    join,
+    /// stop joining
+    cancel_join,
+    /// leave someone else's game, for the title screen
+    disconnect,
     quit,
 };
 
@@ -83,6 +137,7 @@ pub const Context = struct {
     bindings: *Bindings,
     /// seeds the Random button
     now_ns: i128,
+    net: Net = .offline,
 };
 
 /// Draws the open menu, if any, over a `width` × `height` window, and returns what
@@ -129,7 +184,8 @@ fn body(ui: *Ui, state: *State, screen: Screen, col: Column, ctx: Context, actio
     var c = col;
     switch (screen) {
         .title => title(ui, state, &c, ctx.now_ns, action),
-        .paused => paused(ui, state, &c, ctx.bindings, action),
+        .join => joinScreen(ui, state, &c, ctx.net, action),
+        .paused => paused(ui, state, &c, ctx.bindings, ctx.net, action),
         .controls => switch (controls_screen.draw(ui, &state.controls, ctx.bindings, &c)) {
             .none => {},
             .changed => action.* = .controls_changed,
@@ -142,6 +198,7 @@ fn body(ui: *Ui, state: *State, screen: Screen, col: Column, ctx: Context, actio
 fn title(ui: *Ui, state: *State, col: *Column, now_ns: i128, action: *Action) void {
     ui.textCentered(col.take(ui.px(52)), 44, theme.text, "zig-vox");
     col.skip(ui.px(14));
+    noticeLine(ui, state, col);
 
     heading(ui, col, "YOUR WORLDS");
     worldList(ui, state, col, action);
@@ -206,6 +263,11 @@ fn title(ui: *Ui, state: *State, col: *Column, now_ns: i128, action: *Action) vo
     col.skip(ui.px(8));
     ui.separator(col.take(ui.px(16)));
     col.skip(ui.px(4));
+    if (ui.button(id("open_join"), col.take(ui.px(button_height)), "Join a game", .normal)) {
+        state.notice_len = 0;
+        state.screen = .join;
+    }
+    col.skip(ui.px(10));
     if (ui.button(id("title_controls"), col.take(ui.px(button_height)), "Controls", .normal)) {
         openControls(ui, state, .title);
     }
@@ -253,20 +315,123 @@ fn worldList(ui: *Ui, state: *State, col: *Column, action: *Action) void {
     if (max_scroll > 0) controls_screen.scrollbar(ui, area, state.scroll, max_scroll, shown, state.worlds.len);
 }
 
+/// The notice, if any, in a line of its own.
+fn noticeLine(ui: *Ui, state: *const State, col: *Column) void {
+    if (state.notice_len == 0) return;
+    ui.label(col.take(ui.px(22)), theme.accent, state.notice());
+    col.skip(ui.px(8));
+}
+
+/// Joining a game someone hosts: name and address, then how it's going.
+fn joinScreen(ui: *Ui, state: *State, col: *Column, net: Net, action: *Action) void {
+    ui.textCentered(col.take(ui.px(44)), 32, theme.text, "Join a game");
+    col.skip(ui.px(14));
+    noticeLine(ui, state, col);
+    switch (net) {
+        .joining => |j| {
+            var buf: [96]u8 = undefined;
+            const text = if (j.total) |total| std.fmt.bufPrint(
+                &buf,
+                "Loading the world: {d} / {d} chunks",
+                .{ j.received, total },
+            ) catch "Loading the world" else std.fmt.bufPrint(
+                &buf,
+                "Connecting to {s}...",
+                .{state.address()},
+            ) catch "Connecting...";
+            ui.label(col.take(ui.px(row_height)), theme.text, text);
+            col.skip(ui.px(10));
+            if (ui.button(id("cancel_join"), col.take(ui.px(button_height)), "Cancel", .normal)) {
+                action.* = .cancel_join;
+            }
+            return;
+        },
+        else => {},
+    }
+    const label_w = ui.px(80);
+    {
+        const row = col.take(ui.px(button_height));
+        ui.label(.{ .x = row.x, .y = row.y, .w = label_w, .h = row.h }, theme.text_dim, "Name");
+        _ = ui.textField(
+            id("join_name"),
+            .{ .x = row.x + label_w, .y = row.y, .w = row.w - label_w, .h = row.h },
+            &state.name_buf,
+            &state.name_len,
+            "your name",
+        );
+    }
+    col.skip(ui.px(8));
+    {
+        const row = col.take(ui.px(button_height));
+        ui.label(.{ .x = row.x, .y = row.y, .w = label_w, .h = row.h }, theme.text_dim, "Address");
+        _ = ui.textField(
+            id("join_address"),
+            .{ .x = row.x + label_w, .y = row.y, .w = row.w - label_w, .h = row.h },
+            &state.address_buf,
+            &state.address_len,
+            "192.168.1.20",
+        );
+    }
+    col.skip(ui.px(4));
+    ui.label(
+        col.take(ui.px(22)),
+        theme.text_dim,
+        "The host's IP address; add :port if it isn't 7777.",
+    );
+    col.skip(ui.px(10));
+    if (ui.button(id("join"), col.take(ui.px(button_height)), "Join", .primary) or
+        (!ui.dry and ui.input.enter and ui.memory.focus == 0))
+    {
+        action.* = .join;
+    }
+    col.skip(ui.px(10));
+    if (ui.button(id("join_back"), col.take(ui.px(button_height)), "Back", .normal)) {
+        state.notice_len = 0;
+        state.screen = .title;
+    }
+}
+
 fn openControls(ui: *Ui, state: *State, from: Screen) void {
     state.controls_from = from;
     state.screen = .controls;
     controls_screen.open(&state.controls, ui.memory);
 }
 
-fn paused(ui: *Ui, state: *State, col: *Column, bindings: *const Bindings, action: *Action) void {
+fn paused(
+    ui: *Ui,
+    state: *State,
+    col: *Column,
+    bindings: *const Bindings,
+    net: Net,
+    action: *Action,
+) void {
     ui.textCentered(col.take(ui.px(44)), 32, theme.text, "Paused");
     col.skip(ui.px(18));
+    noticeLine(ui, state, col);
     const gap = ui.px(10);
     if (ui.button(id("back"), col.take(ui.px(button_height)), "Back to game", .primary)) {
         action.* = .back_to_game;
     }
     col.skip(gap);
+    switch (net) {
+        .offline => {
+            if (ui.button(id("open_lan"), col.take(ui.px(button_height)), "Open to LAN", .normal)) {
+                action.* = .open_lan;
+            }
+            col.skip(gap);
+        },
+        .hosting => |h| {
+            var buf: [64]u8 = undefined;
+            const text = std.fmt.bufPrint(
+                &buf,
+                "Open to LAN on port {d} - {d} {s}",
+                .{ h.port, h.players, if (h.players == 1) "player" else "players" },
+            ) catch "Open to LAN";
+            ui.label(col.take(ui.px(row_height)), theme.text_dim, text);
+            col.skip(gap);
+        },
+        .joining, .joined => {},
+    }
     var key_buf: [16]u8 = undefined;
     var label_buf: [48]u8 = undefined;
     const peaceful_label = std.fmt.bufPrint(
@@ -289,7 +454,16 @@ fn paused(ui: *Ui, state: *State, col: *Column, bindings: *const Bindings, actio
         action.* = .show_debug;
     }
     col.skip(gap);
-    if (ui.button(id("to_title"), col.take(ui.px(button_height)), "Save and quit to title", .normal)) {
+    if (net == .joined) {
+        if (ui.button(id("disconnect"), col.take(ui.px(button_height)), "Disconnect", .normal)) {
+            action.* = .disconnect;
+        }
+    } else if (ui.button(
+        id("to_title"),
+        col.take(ui.px(button_height)),
+        "Save and quit to title",
+        .normal,
+    )) {
         action.* = .to_title;
     }
     col.skip(gap);
@@ -333,7 +507,8 @@ test "the panel is laid out the same with and without drawing" {
     var bindings: Bindings = .defaults;
     const ctx: Context = .{ .bindings = &bindings, .now_ns = 0 };
     var ignored: Action = .none;
-    for ([_]Screen{ .title, .paused, .controls }) |screen| {
+    state.setNotice("Disconnected: {s}", .{"the host stopped the game"});
+    for ([_]Screen{ .title, .join, .paused, .controls }) |screen| {
         state.screen = screen;
         var empty: Batch = .empty;
         var dry = ui;

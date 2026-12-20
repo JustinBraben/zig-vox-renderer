@@ -88,6 +88,18 @@ The world goes down to y = -64, where an unbreakable bedrock floor ends it; belo
 
 Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`) are saved in a `saves/` folder next to the executable (`zig-out/bin/saves`), one `world-<seed>` folder per seed: when a world is picked, every 30 seconds, when chunks unload, when switching seeds, when quitting to the title screen and on exit. The title screen lists the folders with a saved player. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
 
+## Multiplayer (LAN)
+
+One player hosts and others join, over UDP with [client_server](https://github.com/JustinBraben/client_server):
+
+- **Host:** in your world, press Esc and pick **Open to LAN**. The pause menu then shows the port (7777) and how many players are in. Quitting to the title stops the game for everyone.
+- **Join:** on the title screen pick **Join a game**, type a name and the host's IP address (with `:port` if it isn't 7777), and press **Join**. The host's edited chunks load first, then you're in. **Disconnect** in the pause menu leaves. Nothing of a joined world is saved on your side.
+- **From the command line:** `zig build run -- --host` opens the world played last (or a new creative one) to LAN, and `zig build run -- --join=127.0.0.1 --name=alex` joins it, handy for trying it with two windows on one machine.
+
+Everyone builds in the same world and sees each other; the host's world is the one that counts and is saved. Each player moves themselves and sends where they are 20 times a second; others are drawn smoothly a moment in the past. The time of day follows the host's. Inventories, health, hunger, shades, dropped items and chests are still each player's own.
+
+Windows asks whether to let the game through the firewall the first time a world is opened to LAN; allow it on private networks so others can join.
+
 ## Entities (ECS)
 
 Shades and dropped items live in a small entity component system, `src/ecs.zig`, modeled on EnTT. An entity is a 32-bit handle (20-bit index, 12-bit version), so a handle to a destroyed entity stays invalid after its index is reused. Each component type is kept in its own sparse set, packed for fast iteration. Unlike EnTT, the component types are fixed when the registry type is made, so storages are found at compile time, and asking for a type that isn't registered is a compile error:
@@ -177,8 +189,10 @@ Done items stay for three commits after the one that finished them, then come of
 | Done | Item | Finished in |
 | --- | --- | --- |
 | [ ] | Save shades with the world | |
-| [ ] | Save the peaceful setting with the world | |
 | [ ] | Try hot reloading on Linux | |
-| [x] | ~~Hot reloading for textures~~ | |
-| [x] | ~~Hot reloading for shaders~~ | 6cb4455 |
-| [x] | ~~Grass and flowers~~ | 33fdde6 |
+| [ ] | LAN multiplayer: host and join, shared blocks, see each other | |
+| [ ] | Multiplayer: share shades, dropped items, chests and furnaces | |
+| [ ] | Multiplayer: the host moves everyone, with prediction on the clients | |
+| [ ] | Multiplayer: a dedicated server without a window | |
+| [x] | ~~Save the peaceful setting with the world~~ | efc15b9 |
+| [x] | ~~Hot reloading for textures~~ | ee9ca15 |

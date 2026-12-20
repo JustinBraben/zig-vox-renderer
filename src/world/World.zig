@@ -116,6 +116,9 @@ last_center: ?Chunk.Pos = null,
 last_config: ?Config = null,
 /// every chunk in range is generated and meshed, so updates can be skipped
 settled: bool = false,
+/// `setBlockAnywhere` edits to columns being generated, applied once they're added
+pending_edits: std.AutoHashMapUnmanaged([3]i32, BlockId) = .empty,
+scratch_edits: std.ArrayList(struct { [3]i32, BlockId }) = .empty,
 stats: Stats = .{},
 
 const TranslucentDraw = struct {
@@ -328,6 +331,8 @@ pub fn deinit(self: *World) void {
     self.finished_jobs.deinit(self.allocator);
     self.ready_columns.deinit(self.allocator);
     self.columns_in_flight.deinit(self.allocator);
+    self.pending_edits.deinit(self.allocator);
+    self.scratch_edits.deinit(self.allocator);
 
     var it = self.chunks.valueIterator();
     while (it.next()) |c| self.destroyChunk(c.*);
@@ -359,21 +364,16 @@ pub fn setFastLeaves(self: *World, fast: bool) void {
 
 /// Saves the edits, then drops every chunk to generate the world of `seed` (and load
 /// its edits); their mesh ranges are freed as of `frame`.
-pub fn regenerate(self: *World, arena: *MeshArena, seed: u64, frame: u64) !void {
+pub fn regenerate(
+    self: *World,
+    arena: *MeshArena,
+    seed: u64,
+    frame: u64,
+    where: SaveIn,
+) !void {
     try self.saveAll();
-    if (seed != self.terrain.seed) {
-        const save: Save = if (self.saves_dir) |saves| try .open(
-            self.io,
-            self.allocator,
-            saves,
-            seed,
-        ) else .memory(
-            self.io,
-            self.allocator,
-        );
-        self.save.deinit();
-        self.save = save;
-    }
+    try self.switchSave(seed, where);
+    self.pending_edits.clearRetainingCapacity();
     // columns in flight finish for nothing; mesh jobs find their chunk gone
     self.epoch +%= 1;
     for (self.ready_columns.items) |job| self.releaseGenJob(job);
@@ -419,6 +419,76 @@ pub fn isWater(self: *const World, x: i32, y: i32, z: i32) bool {
 
 fn blockOrTerrain(self: *const World, x: i32, y: i32, z: i32) BlockId {
     return self.getBlock(x, y, z) orelse self.terrain.block(x, y, z);
+}
+
+/// Opens the save of world `seed` in `where`, unless it's the one open.
+fn switchSave(self: *World, seed: u64, where: SaveIn) !void {
+    const to_disk = where == .disk and self.saves_dir != null;
+    const on_disk = self.save.dir != null;
+    // a world joined over the network starts from what the host sends, every time
+    if (seed == self.terrain.seed and to_disk == on_disk and where == .disk) return;
+    const save: Save = if (to_disk) try .open(
+        self.io,
+        self.allocator,
+        self.saves_dir.?,
+        seed,
+    ) else .memory(
+        self.io,
+        self.allocator,
+    );
+    self.save.deinit();
+    self.save = save;
+}
+
+/// Where `regenerate` keeps the world's edits: in the saves folder (when the world has
+/// one, see `openSave`), or only in memory, for a world joined over the network.
+pub const SaveIn = enum { disk, memory };
+
+/// Changes one block wherever it is, as an edit from another player may be: in a
+/// loaded chunk as `setBlock` does; in a column being generated once it's added; and
+/// elsewhere in the save, so the chunk has it when it loads.
+pub fn setBlockAnywhere(self: *World, x: i32, y: i32, z: i32, block: BlockId) !void {
+    const pos = Chunk.Pos.fromBlock(x, y, z);
+    if (self.chunks.contains(pos)) return self.setBlock(x, y, z, block);
+    if (self.columns_in_flight.contains(.{ pos.x, pos.z })) {
+        return self.pending_edits.put(self.allocator, .{ x, y, z }, block);
+    }
+    const blocks = try self.savedBlocks(pos);
+    defer self.allocator.destroy(blocks);
+    const l = local(x, y, z);
+    blocks[Chunk.index(l[0], l[1], l[2])] = block;
+    try self.save.store(pos, blocks, .air);
+}
+
+/// The blocks of an unloaded chunk: saved, or else generated. Free with `allocator`.
+fn savedBlocks(self: *World, pos: Chunk.Pos) !*Chunk.Blocks {
+    if (try self.save.load(self.allocator, pos)) |blocks| return blocks;
+    const map = try self.allocator.create(Terrain.Heightmap);
+    defer self.allocator.destroy(map);
+    self.terrain.heightmap(pos.x, pos.z, map);
+    const c = try buildChunk(self.allocator, self.terrain, pos, map, null);
+    defer freeChunk(self.allocator, c);
+    const blocks = try self.allocator.create(Chunk.Blocks);
+    if (c.blocks) |b| blocks.* = b.* else @memset(blocks, c.uniform);
+    return blocks;
+}
+
+/// Applies the pending edits of a column that is no longer in flight.
+fn applyPendingEdits(self: *World, column: [2]i32) !void {
+    if (self.pending_edits.count() == 0) return;
+    self.scratch_edits.clearRetainingCapacity();
+    var it = self.pending_edits.iterator();
+    while (it.next()) |entry| {
+        const p = entry.key_ptr.*;
+        const pos = Chunk.Pos.fromBlock(p[0], p[1], p[2]);
+        if (pos.x != column[0] or pos.z != column[1]) continue;
+        try self.scratch_edits.append(self.allocator, .{ p, entry.value_ptr.* });
+    }
+    for (self.scratch_edits.items) |edit| {
+        const p, const block = edit;
+        _ = self.pending_edits.remove(p);
+        try self.setBlockAnywhere(p[0], p[1], p[2], block);
+    }
 }
 
 /// Changes one block and queues remeshing of its chunk and of every neighbor whose
@@ -754,7 +824,10 @@ fn takeColumn(self: *World, job: *GenJob) !void {
 fn addColumn(self: *World, job: *GenJob, center: Chunk.Pos, r: i32, config: Config) !u32 {
     defer self.releaseGenJob(job);
     _ = self.columns_in_flight.remove(job.column);
-    if (@abs(job.column[0] - center.x) > r + 2 or @abs(job.column[1] - center.z) > r + 2) return 0;
+    if (@abs(job.column[0] - center.x) > r + 2 or @abs(job.column[1] - center.z) > r + 2) {
+        try self.applyPendingEdits(job.column);
+        return 0;
+    }
     if (!self.heightmaps.contains(job.column)) {
         const map = try self.allocator.create(Terrain.Heightmap);
         errdefer self.allocator.destroy(map);
@@ -793,6 +866,7 @@ fn addColumn(self: *World, job: *GenJob, center: Chunk.Pos, r: i32, config: Conf
             try light.integrateChunk(self, c);
         }
     }
+    try self.applyPendingEdits(job.column);
     return added;
 }
 
@@ -970,7 +1044,7 @@ fn heightmap(self: *World, x: i32, z: i32) !*const Terrain.Heightmap {
 
 /// Generates and lights one chunk on the calling thread (the workers generate whole
 /// columns; see `GenJob`).
-fn generateChunk(self: *World, pos: Chunk.Pos) !void {
+pub fn generateChunk(self: *World, pos: Chunk.Pos) !void {
     const map = try self.heightmap(pos.x, pos.z);
     const c = try buildChunk(
         self.allocator,
@@ -1356,4 +1430,74 @@ test "edits are saved and come back, lit, when the world is loaded again" {
     try testing.expect(!world.chunks.get(Chunk.Pos.fromBlock(x, h + 4, z)).?.modified);
     // the shadow under it, as when it was placed
     try testing.expectEqual(@as(u4, 14), sky(&world, x, h + 3, z));
+}
+
+test "an edit to a loaded chunk applies at once" {
+    var world = try testWorld();
+    defer world.deinit();
+    const x, const h, const z = openColumn(&world);
+    try world.setBlockAnywhere(x, h + 3, z, .planks);
+    try testing.expectEqual(BlockId.planks, world.getBlock(x, h + 3, z).?);
+    try testing.expect(world.chunks.get(Chunk.Pos.fromBlock(x, h + 3, z)).?.modified);
+}
+
+test "an edit to an unloaded chunk is there when it loads" {
+    var world = try World.init(testing.allocator, testing.io, 7);
+    defer world.deinit();
+    // far from anything loaded
+    const x = 10 * Chunk.size + 5;
+    const z = -7 * Chunk.size + 9;
+    const h = world.terrain.height(x, z);
+    try world.setBlockAnywhere(x, h + 2, z, .glass);
+    try testing.expectEqual(null, world.getBlock(x, h + 2, z));
+    try world.generateChunk(Chunk.Pos.fromBlock(x, h + 2, z));
+    try testing.expectEqual(BlockId.glass, world.getBlock(x, h + 2, z).?);
+    // the rest of the chunk is the terrain's
+    try testing.expectEqual(world.terrain.block(x, h, z), world.getBlock(x, h, z).?);
+}
+
+test "an edit to a column being generated applies once it's added" {
+    var world = try World.init(testing.allocator, testing.io, 7);
+    defer world.deinit();
+    world.startWorkers(1);
+    const config: Config = .{
+        .render_distance = 1,
+        .min_y = 0,
+        .max_y = 2,
+        .gen_budget = 1000,
+        .mesh_budget = 0,
+    };
+    try world.submitColumn(.{ 0, 0 }, config);
+    const x = 5;
+    const z = 7;
+    const y = 2 * Chunk.size + 3;
+    try world.setBlockAnywhere(x, y, z, .planks);
+    try testing.expectEqual(1, world.pending_edits.count());
+    world.pool.help(&world.main_context, true);
+    while (world.ready_columns.items.len == 0) {
+        try world.pool.poll(&world.finished_jobs);
+        for (world.finished_jobs.items) |job| try world.takeColumn(@fieldParentPtr("job", job));
+        world.finished_jobs.clearRetainingCapacity();
+    }
+    _ = try world.addColumn(
+        world.ready_columns.orderedRemove(0),
+        .{ .x = 0, .y = 0, .z = 0 },
+        1,
+        config,
+    );
+    try testing.expectEqual(BlockId.planks, world.getBlock(x, y, z).?);
+    try testing.expectEqual(0, world.pending_edits.count());
+}
+
+test "a joined world keeps its edits in memory only" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var world = try World.init(testing.allocator, testing.io, 7);
+    defer world.deinit();
+    try world.openSave(tmp.dir);
+    try testing.expect(world.save.dir != null);
+    try world.switchSave(7, .memory);
+    try testing.expectEqual(null, world.save.dir);
+    try world.switchSave(7, .disk);
+    try testing.expect(world.save.dir != null);
 }

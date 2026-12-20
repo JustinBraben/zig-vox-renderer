@@ -45,6 +45,7 @@ const widgets = @import("ui.zig").widgets;
 const Font = @import("ui.zig").Font;
 const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
+const net = @import("net.zig");
 const math = @import("math.zig");
 const vk = VulkanContext.vk;
 
@@ -124,6 +125,11 @@ game: Game,
 camera: Camera,
 /// whether a world was picked; the title screen only shows the world, and never saves it
 in_world: bool,
+/// hosting the world for others on the LAN, or playing in someone else's (whose world
+/// is never saved here)
+session: ?*net.Session,
+/// `--host` and `--join`: menu picks still to make, to try multiplayer quickly
+autostart: Autostart,
 last_save_ns: i128,
 physics_time: f64,
 target: ?raycast.Hit,
@@ -379,6 +385,25 @@ pub fn init(
         restorePlayer(&self.world, &self.camera, &self.settings, &self.game);
     }
     self.in_world = self.bench != null;
+    self.session = null;
+    self.autostart = .none;
+    if (self.bench == null) for (args) |arg| {
+        if (std.mem.eql(u8, arg, "--host")) {
+            self.autostart = .host_play;
+        } else if (std.mem.startsWith(u8, arg, "--join=")) {
+            const address = arg["--join=".len..];
+            const n = @min(address.len, self.menu.address_buf.len);
+            @memcpy(self.menu.address_buf[0..n], address[0..n]);
+            self.menu.address_len = n;
+            self.menu.screen = .join;
+            self.autostart = .join;
+        } else if (std.mem.startsWith(u8, arg, "--name=")) {
+            const name = arg["--name=".len..];
+            const n = @min(name.len, self.menu.name_buf.len);
+            @memcpy(self.menu.name_buf[0..n], name[0..n]);
+            self.menu.name_len = n;
+        }
+    };
 
     // the frame loop
     self.physics_time = 0;
@@ -408,7 +433,14 @@ pub fn deinit(self: *App) void {
     // wait for the GPU before anything is destroyed
     device.deviceWaitIdle() catch {};
     // saved again on the way out, and every `autosave_interval_ns`
-    if (self.in_world) saveGame(&self.world, &self.camera, &self.settings, &self.game);
+    if (self.in_world and self.savesLocally()) saveGame(
+        &self.world,
+        &self.camera,
+        &self.settings,
+        &self.game,
+    );
+    // tells the other players
+    if (self.session) |session| session.destroy();
 
     self.game.deinit();
     self.lod.deinit();
@@ -449,6 +481,8 @@ pub fn deinit(self: *App) void {
 /// The world's workers run this build's code, so they stop until `reloaded`.
 pub fn beforeReload(self: *App) void {
     self.world.stopWorkers();
+    // the network's receive task too: the host joins every thread before the swap
+    if (self.session) |session| session.suspendTasks();
 }
 
 /// Hot reload: called on the new build right after the swap, or on the running one
@@ -461,6 +495,7 @@ pub fn reloaded(self: *App) void {
     self.win.backend = self.backend.backend();
     self.world.reloaded();
     self.world.startWorkers(World.defaultWorkerCount());
+    if (self.session) |session| session.resumeTasks();
     log.info("game code reloaded", .{});
     // shaders that `zig build game -Dhot` recompiled along with the code
     if (self.shader_watch.check(&self.assets)) |hash| self.reloadShaders(hash);
@@ -750,14 +785,24 @@ pub fn iterate(self: *App) !bool {
             }
         }
     }
+    // the blocks the player changes, for the other players
+    var edit_buf: [32]net.protocol.Edit = undefined;
+    var edits: std.ArrayList(net.protocol.Edit) = .initBuffer(&edit_buf);
+    const logged: EditLog = .{ .world = world, .edits = &edits };
     var changed = false;
-    if (try game.dig(world, self.target, self.break_held, self.break_click, @min(dt_ms, 250) / 1000)) {
+    if (try game.dig(
+        logged,
+        self.target,
+        self.break_held,
+        self.break_click,
+        @min(dt_ms, 250) / 1000,
+    )) {
         changed = true;
         self.sounds.playDig();
     }
     if (self.place_block and !changed) {
         const fed = .{ game.hunger().points, game.health().points };
-        changed = try game.use(world, self.target);
+        changed = try game.use(logged, self.target);
         if (changed) self.sounds.play(.place);
         if (game.hunger().points > fed[0] or game.health().points > fed[1]) self.sounds.play(.eat);
     }
@@ -791,6 +836,32 @@ pub fn iterate(self: *App) !bool {
     self.pick_block = false;
     self.throw_block = false;
 
+    // the other players: what they did, and what this one did
+    if (self.session) |session| {
+        const body = game.bodyConst();
+        const outcome = try session.update(NetContext{
+            .app = self,
+            .world = world,
+            .edits = edits.items,
+            .pose = .{
+                .pos = body.motion.position,
+                .yaw = camera.yaw,
+                .pitch = camera.pitch,
+                .flying = body.flying,
+            },
+            .creative = game.mode == .creative,
+            .spawn = game.spawn,
+            .time_of_day = settings.time_of_day,
+        });
+        if (outcome == .ended) {
+            var reason_buf: [128]u8 = undefined;
+            const reason = reason_buf[0..@min(reason_buf.len, session.endReason().len)];
+            @memcpy(reason, session.endReason()[0..reason.len]);
+            try self.leaveGame(if (self.in_world) .title else .join, now_ns);
+            menu.setNotice("Disconnected: {s}", .{reason});
+        }
+    }
+
     const world_config: World.Config = .{
         .render_distance = settings.render_distance,
         .min_y = settings.min_chunk_y,
@@ -799,8 +870,10 @@ pub fn iterate(self: *App) !bool {
         .mesh_budget = @intCast(settings.mesh_budget),
     };
     world.setFastLeaves(settings.fast_leaves);
-    try world.update(&self.arena, camera.position, world_config, self.frame_counter);
-    if (settings.lod_enabled) {
+    // a world being joined waits for all of its edited chunks
+    const loading = if (self.session) |session| session.isJoining() else false;
+    if (!loading) try world.update(&self.arena, camera.position, world_config, self.frame_counter);
+    if (loading) {} else if (settings.lod_enabled) {
         try self.lod.update(&self.arena, world, camera.position, world_config, .{
             .max_level = @intCast(settings.lod_levels),
             .root_radius = settings.lod_root_radius,
@@ -822,6 +895,7 @@ pub fn iterate(self: *App) !bool {
     var batch = self.overlay.batch(frame_index);
     const item_light: ItemLight = .{ .world = world, .daylight = settings.daylight() };
     game.drawEntities(&batch, camera.position, self.physics_time / physics_dt, item_light);
+    if (self.session) |session| session.drawPlayers(&batch, camera.position, item_light);
     const items_range = batch.since(0);
     const crack_first = batch.len;
     if (game.crack()) |crack| {
@@ -918,9 +992,29 @@ pub fn iterate(self: *App) !bool {
         menu_action = menu_ui.draw(&ui, menu, width, height, .{
             .bindings = &self.bindings,
             .now_ns = now_ns,
+            .net = self.netStatus(),
         });
     } else {
         self.ui_memory = .{};
+    }
+    switch (self.autostart) {
+        .none => {},
+        // the world played last (or a new creative one), then open it
+        .host_play => {
+            menu_action = .{ .play = .{
+                .seed = settings.seed,
+                .creative = if (menu.exists(settings.seed)) null else true,
+            } };
+            self.autostart = .host_open;
+        },
+        .host_open => {
+            menu_action = .open_lan;
+            self.autostart = .none;
+        },
+        .join => {
+            menu_action = .join;
+            self.autostart = .none;
+        },
     }
     self.ui_input.nextFrame();
     self.setTextInput(menu.screen != null and self.ui_memory.focus != 0);
@@ -1093,10 +1187,11 @@ pub fn iterate(self: *App) !bool {
     };
     if (present_result != .success) self.needs_recreate = true;
 
-    if (actions.regenerate) {
+    // a joined world is the host's to change
+    if (actions.regenerate and self.savesLocally()) {
         // the player stays with the world it was in, and returns to where it was in the new one
         saveGame(world, camera, settings, game);
-        try world.regenerate(&self.arena, settings.seed, self.frame_counter);
+        try world.regenerate(&self.arena, settings.seed, self.frame_counter, .disk);
         try self.lod.clear(&self.arena, self.frame_counter);
         game.spawn = spawnPoint(world);
         restorePlayer(world, camera, settings, game);
@@ -1109,7 +1204,7 @@ pub fn iterate(self: *App) !bool {
             if (picked_world.creative) |creative| game.setMode(if (creative) .creative else .survival);
             if (picked_world.seed != world.terrain.seed) {
                 settings.seed = picked_world.seed;
-                try world.regenerate(&self.arena, settings.seed, self.frame_counter);
+                try world.regenerate(&self.arena, settings.seed, self.frame_counter, .disk);
                 try self.lod.clear(&self.arena, self.frame_counter);
                 game.spawn = spawnPoint(world);
             }
@@ -1133,15 +1228,46 @@ pub fn iterate(self: *App) !bool {
         .controls_changed => saveControls(self.io, gpa, self.saves_dir, &self.bindings),
         .to_title => {
             saveGame(world, camera, settings, game);
+            // the players still here are told the game stopped
+            if (self.session) |session| session.destroy();
+            self.session = null;
+            menu.notice_len = 0;
             self.in_world = false;
             gpa.free(menu.worlds);
             menu.worlds = listWorlds(self.io, gpa, self.saves_dir);
             menu.new_seed = menu_ui.seedFrom(now_ns);
             menu.screen = .title;
         },
+        .open_lan => if (self.session == null) {
+            if (net.Session.host(gpa, self.io, net.protocol.default_port)) |session| {
+                self.session = session;
+                menu.notice_len = 0;
+            } else |err| {
+                log.err("opening to LAN failed: {t}", .{err});
+                menu.setNotice("Couldn't open to LAN: {t}", .{err});
+            }
+        },
+        .join => if (self.session == null) {
+            menu.notice_len = 0;
+            if (!net.protocol.validName(menu.name())) {
+                menu.setNotice("Pick a name of 1 to 16 letters, digits or symbols.", .{});
+            } else if (net.protocol.parseAddress(menu.address())) |address| {
+                if (net.Session.join(gpa, self.io, address, menu.name())) |session| {
+                    self.session = session;
+                } else |err| {
+                    log.err("joining failed: {t}", .{err});
+                    menu.setNotice("Couldn't join: {t}", .{err});
+                }
+            } else |_| {
+                menu.setNotice("That isn't an IP address (with an optional :port).", .{});
+            }
+        },
+        .cancel_join => try self.leaveGame(.join, now_ns),
+        .disconnect => try self.leaveGame(.title, now_ns),
         .quit => return false,
     }
-    if (self.in_world and now_ns - self.last_save_ns > autosave_interval_ns) {
+    const autosave_due = now_ns - self.last_save_ns > autosave_interval_ns;
+    if (self.in_world and self.savesLocally() and autosave_due) {
         saveGame(world, camera, settings, game);
         self.last_save_ns = now_ns;
     }
@@ -1167,6 +1293,119 @@ pub fn iterate(self: *App) !bool {
 }
 
 const autosave_interval_ns = 30 * std.time.ns_per_s;
+
+const Autostart = enum { none, host_play, host_open, join };
+
+/// Whether this game's world is its own, to save: not one joined over the network.
+fn savesLocally(self: *const App) bool {
+    const session = self.session orelse return true;
+    return session.isHost();
+}
+
+fn netStatus(self: *const App) menu_ui.Net {
+    const session = self.session orelse return .offline;
+    return switch (session.status()) {
+        .hosting => |h| .{ .hosting = .{ .port = h.port, .players = h.players } },
+        .joining => |j| .{ .joining = .{ .received = j.received, .total = j.total } },
+        .playing => .joined,
+    };
+}
+
+/// Leaves a game joined over the network (or stops joining one) for the menu `screen`,
+/// with the last world played here behind it again.
+fn leaveGame(self: *App, screen: menu_ui.Screen, now_ns: i128) !void {
+    const session = self.session orelse return;
+    if (session.isHost()) return;
+    session.destroy();
+    self.session = null;
+    const menu = &self.menu;
+    const world = &self.world;
+    if (self.in_world) {
+        // the joined world is dropped; the saved one comes back
+        if (menu.worlds.len > 0) self.settings.seed = menu.worlds[0].seed;
+        try world.regenerate(&self.arena, self.settings.seed, self.frame_counter, .disk);
+        try self.lod.clear(&self.arena, self.frame_counter);
+        self.game.spawn = spawnPoint(world);
+        restorePlayer(world, &self.camera, &self.settings, &self.game);
+    }
+    self.in_world = false;
+    self.game.screen = null;
+    menu.new_seed = menu_ui.seedFrom(now_ns);
+    menu.screen = screen;
+    self.captured = setCaptured(self.window, false);
+}
+
+/// What `net.Session.update` asks of the game.
+const NetContext = struct {
+    app: *App,
+    world: *World,
+    edits: []const net.protocol.Edit,
+    pose: net.protocol.Pose,
+    creative: bool,
+    spawn: [3]f64,
+    time_of_day: f32,
+
+    /// The host's world arrived: start it, empty but for its seed, as a new player.
+    /// Its edited chunks follow, and the world is shown once they're all in (`ready`).
+    pub fn welcome(self: NetContext, w: net.protocol.Welcome) !void {
+        const app = self.app;
+        app.settings.seed = w.seed;
+        try app.world.regenerate(&app.arena, w.seed, app.frame_counter, .memory);
+        try app.lod.clear(&app.arena, app.frame_counter);
+        app.game.spawn = w.spawn;
+        app.game.setMode(if (w.creative) .creative else .survival);
+        // nothing is saved for a joined world, so this starts a new player
+        restorePlayer(&app.world, &app.camera, &app.settings, &app.game);
+        app.in_world = true;
+    }
+
+    pub fn ready(self: NetContext) void {
+        const app = self.app;
+        app.menu.screen = null;
+        app.menu.notice_len = 0;
+        app.captured = setCaptured(app.window, true);
+    }
+
+    pub fn setTimeOfDay(self: NetContext, hours: f32) void {
+        self.app.settings.time_of_day = hours;
+    }
+};
+
+/// The world as the game changes it (`Game.dig` and `Game.use`), noting the blocks set
+/// for the other players.
+const EditLog = struct {
+    world: *World,
+    edits: *std.ArrayList(net.protocol.Edit),
+
+    pub fn getBlock(self: EditLog, x: i32, y: i32, z: i32) ?@import("world.zig").BlockId {
+        return self.world.getBlock(x, y, z);
+    }
+
+    pub fn getLight(self: EditLog, x: i32, y: i32, z: i32) ?u8 {
+        return self.world.getLight(x, y, z);
+    }
+
+    pub fn isSolid(self: EditLog, x: i32, y: i32, z: i32) bool {
+        return self.world.isSolid(x, y, z);
+    }
+
+    pub fn isWater(self: EditLog, x: i32, y: i32, z: i32) bool {
+        return self.world.isWater(x, y, z);
+    }
+
+    pub fn setBlock(
+        self: EditLog,
+        x: i32,
+        y: i32,
+        z: i32,
+        block: @import("world.zig").BlockId,
+    ) !void {
+        try self.world.setBlock(x, y, z, block);
+        self.edits.appendBounded(.{ .at = .{ x, y, z }, .id = block }) catch {
+            log.warn("too many block edits in one frame; the other players miss some", .{});
+        };
+    }
+};
 /// how fast the title screen's camera turns, in degrees per second
 const title_turn_speed = 2;
 
