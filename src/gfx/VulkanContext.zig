@@ -96,6 +96,22 @@ pub fn deinit(self: *VulkanContext) void {
     self.destroyInstance();
 }
 
+/// The size of the largest device-local memory heap: the GPU's own memory on a
+/// discrete GPU, shared memory on an integrated one.
+pub fn deviceLocalBytes(self: *const VulkanContext) u64 {
+    var most: u64 = 0;
+    const heaps = self.memory_properties.memory_heaps[0..self.memory_properties.memory_heap_count];
+    for (heaps) |heap| if (heap.flags.device_local) {
+        most = @max(most, heap.size);
+    };
+    return most;
+}
+
+/// Whether the GPU is Apple's (vendor 0x106B), as it is under MoltenVK on a Mac.
+pub fn appleGpu(self: *const VulkanContext) bool {
+    return self.properties.vendor_id == 0x106B or builtin.os.tag == .macos;
+}
+
 fn createInstance(self: *VulkanContext) !void {
     var enabled_layers: std.ArrayList([*:0]const u8) = .empty;
     defer enabled_layers.deinit(self.allocator);

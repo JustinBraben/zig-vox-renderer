@@ -244,11 +244,15 @@ Close the game, then `zig build run -Dhot` again, for:
 
 Run `zig build run -- --bench[=render_distance]` to measure world loading and frame times. The benchmark neither loads nor saves the world, and ignores `graphics.zon`. It runs with VSync off, to show how much headroom there is; add `--vsync` to measure as the game plays by default, and `--render-scale=0.7` (for example) to try a render scale.
 
+While loading it also prints how long a player would wait: until the columns around the camera are ready (what the loading screen waits for), and until the distant terrain has nothing left to build.
+
 `--bench=fly[,render_distance]` also flies fast (60 blocks/s, weaving) for 10 s after that, and reports the stutters that loading new terrain on the way causes: the average, 99th percentile and worst frame times, and for the slowest frames where their time went (world update, light, meshing, distant terrain, GPU). Without a render distance it uses the game's own. Build with `-Doptimize=ReleaseFast` for numbers worth comparing.
 
 The benchmarks live in `src/benchmarks/` (`Bench.zig` is `--bench`); add new ones there, under `src/benchmarks.zig`.
 
-Distant terrain tiles are sampled and meshed on two worker threads of their own (`Lod.default_workers`); the main thread only picks the tiles and uploads finished ones, so flying fast doesn't stall a frame on them.
+Distant terrain tiles are sampled and meshed on worker threads of their own (two to four, by tier, below); the main thread only picks the tiles and uploads finished ones, so flying fast doesn't stall a frame on them. They're built nearest first, so detail sharpens around the player before far away.
+
+How much loading a frame may do adapts to the machine (`src/world/LoadSpeed.zig`, "Load terrain as fast as this machine allows" on the Graphics screen). The GPU (from Vulkan: discrete or not, its memory, Apple/MoltenVK) and the core count pick a tier, logged at startup. A Mac gets the low tier, the budgets that keep flying smooth there. The budgets then grow while loading costs the main thread under 3 ms a frame and shrink when it costs more. After entering a world, a teleport or a respawn, a loading screen holds the player until the columns around them are ready (at most 10 s), with much larger budgets meanwhile. With the setting off, the debug window's sliders set the budgets.
 
 On macOS with VSync off, the GPU times include waiting for the display to take the frame (about 12 ms on a Retina screen), whatever is drawn; they only show the GPU's real work with `--vsync`, or in a small window. On an M3 Pro the game holds 120 fps at full Retina resolution with VSync on.
 
@@ -299,4 +303,4 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [x] | ~~Render scale: draw the world at less than full resolution, the UI kept sharp~~ | |
 | [x] | ~~Graphics screen in the menus, saved in `graphics.zon`~~ | |
-| [x] | ~~Distant terrain built on worker threads; `--bench=fly` for stutters~~ | 84f9591 |
+| [x] | ~~Loading speed from the hardware and what loading costs; a loading screen until nearby terrain is in~~ | |

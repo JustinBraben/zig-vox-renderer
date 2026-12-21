@@ -3,6 +3,10 @@
 //! than logged so it also shows in release builds). `--bench=fly[,render_distance]`
 //! then also flies fast for `fly_seconds`, weaving, and reports the frame-time spikes
 //! that loading new terrain on the way causes.
+//!
+//! While loading it also times how long the player would wait: until the columns
+//! around the camera are ready (what the loading screen waits for), and until the
+//! distant terrain has nothing left to build.
 
 const std = @import("std");
 const World = @import("../world.zig").World;
@@ -46,6 +50,10 @@ sample_count: usize = 0,
 
 load_start_ns: ?i128 = null,
 load_ms: f64 = 0,
+/// since `load_start_ns`, until the columns around the camera were first all ready
+near_ms: ?f64 = null,
+/// and until the distant terrain first had nothing left to build
+lod_ms: ?f64 = null,
 frames: u32 = 0,
 frame_ms: f64 = 0,
 update_ms: f64 = 0,
@@ -161,11 +169,13 @@ fn printFlight(self: *Bench) void {
     );
 }
 
-/// Returns true once the benchmark is done.
+/// Returns true once the benchmark is done. `near` is how much of the terrain around
+/// the camera is ready (`World.nearProgress`).
 pub fn frame(
     self: *Bench,
     stats: *const World.Stats,
     lod: *const Lod.Stats,
+    near: World.Progress,
     cull: ?CullPipeline.Stats,
     gpu: ?GpuTimer.Times,
     arena_used: u32,
@@ -178,6 +188,11 @@ pub fn frame(
         return false;
     };
     if (self.frames == 0 and self.load_ms == 0) {
+        const since_ms = @as(f64, @floatFromInt(now_ns - start)) / std.time.ns_per_ms;
+        if (self.near_ms == null and near.done()) self.near_ms = since_ms;
+        if (self.lod_ms == null and lod.pending == 0 and lod.in_flight == 0 and lod.tiles > 0) {
+            self.lod_ms = since_ms;
+        }
         const loading = stats.pending > 0 or stats.gen_jobs > 0 or stats.mesh_jobs > 0 or stats.generated_this_frame > 0 or stats.meshed_this_frame > 0 or lod.pending > 0 or lod.built_this_frame > 0;
         if (loading) return false;
         self.load_ms = @as(f64, @floatFromInt(now_ns - start)) / std.time.ns_per_ms;
@@ -197,6 +212,14 @@ pub fn frame(
     std.debug.print("bench: loaded {d} chunks ({d} meshed, {d} drawn, {d:.2} M vertices, {d:.0} MiB of meshes) in {d:.0} ms\n", .{
         stats.loaded, stats.meshed, stats.drawn, @as(f64, @floatFromInt(stats.drawn_vertices)) / 1e6, @as(f64, @floatFromInt(arena_used)) * @sizeOf(MeshArena.Vertex) / (1 << 20), self.load_ms,
     });
+    std.debug.print(
+        "bench: the {d} columns around the camera ready in {d:.0} ms, distant terrain built in {d:.0} ms\n",
+        .{
+            near.total,
+            self.near_ms orelse self.load_ms,
+            self.lod_ms orelse self.load_ms,
+        },
+    );
     std.debug.print("bench: distant terrain {d} tiles ({d} leaves, {d} drawn, {d:.2} M vertices)\n", .{
         lod.tiles, lod.leaves, lod.drawn, @as(f64, @floatFromInt(lod.drawn_vertices)) / 1e6,
     });

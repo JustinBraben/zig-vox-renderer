@@ -110,6 +110,61 @@ pub fn targetBanner(
     return r;
 }
 
+/// The loading screen over the world: a bar for how much of the terrain around the
+/// player is ready, `ready` of `total` columns. Drawn with the menus' look.
+pub fn loadingScreen(ui: *widgets.Ui, width: f32, height: f32, ready: u32, total: u32) void {
+    const theme = widgets.theme;
+    ui.batch.rect(.{
+        .x = 0,
+        .y = 0,
+        .w = width,
+        .h = height,
+    }, .{
+        .top = widgets.rgba(10, 12, 18, 190),
+        .bottom = widgets.rgba(10, 12, 18, 230),
+    });
+    const w = @round(ui.px(340));
+    const h = @round(ui.px(112));
+    const r: widgets.Rect = .{
+        .x = @round((width - w) / 2),
+        .y = @round((height - h) / 2),
+        .w = w,
+        .h = h,
+    };
+    ui.panel(r);
+    ui.textCentered(.{
+        .x = r.x,
+        .y = r.y + ui.px(14),
+        .w = r.w,
+        .h = ui.px(30),
+    }, 20, theme.text, "Loading terrain");
+
+    const pad = ui.px(28);
+    const track: widgets.Rect = .{
+        .x = r.x + pad,
+        .y = @round(r.y + ui.px(56)),
+        .w = r.w - 2 * pad,
+        .h = @round(ui.px(10)),
+    };
+    ui.batch.rect(track, .{ .top = theme.border, .radius = track.h / 2 });
+    const share: f32 = if (total == 0) 1 else @as(f32, @floatFromInt(ready)) / @as(f32, @floatFromInt(total));
+    if (share > 0) ui.batch.rect(.{
+        .x = track.x,
+        .y = track.y,
+        .w = @max(track.h, @round(track.w * share)),
+        .h = track.h,
+    }, .{ .top = theme.accent, .radius = track.h / 2 });
+
+    var buf: [16]u8 = undefined;
+    const percent = std.fmt.bufPrint(&buf, "{d:.0}%", .{share * 100}) catch "";
+    ui.textCentered(.{
+        .x = r.x,
+        .y = track.y + track.h + ui.px(6),
+        .w = r.w,
+        .h = ui.px(26),
+    }, theme.heading_size, theme.text_dim, percent);
+}
+
 /// A slot's background at (x, y) (its top-left, `slot` units square) and the stack in
 /// it, counts shown when `counts`; lighter when `hovered`.
 pub fn slotBox(

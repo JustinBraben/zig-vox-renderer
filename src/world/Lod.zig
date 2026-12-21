@@ -37,7 +37,8 @@ pub const Config = struct {
 };
 
 /// Workers building tiles: few, since the world's own workers matter more and a tile
-/// takes a fraction of a millisecond.
+/// takes a fraction of a millisecond. `LoadSpeed.lodWorkers` gives more to a fast
+/// machine.
 pub const default_workers = 2;
 
 pub const Stats = struct {
@@ -47,6 +48,8 @@ pub const Stats = struct {
     drawn_vertices: u64 = 0,
     /// tiles the selection wants that aren't built yet
     pending: u32 = 0,
+    /// tiles being built, at most `Config.build_budget`
+    in_flight: u32 = 0,
     built_this_frame: u32 = 0,
     arena_full: bool = false,
     update_ms: f32 = 0,
@@ -213,10 +216,18 @@ const Selection = struct {
         return d < s.config.split_dist * n or d <= r;
     }
 
-    /// Coarse tiles first, so there are no holes; then nearest first.
+    /// Roots first, since nothing is drawn where one is missing; then nearest first, so
+    /// detail sharpens around the camera before far away. A tile below the roots is
+    /// only queued once its parent is drawn, so the order leaves no holes. Of two at the
+    /// same distance, the coarser goes first: its children wait for it.
     fn buildsBefore(s: *const Selection, a: Key, b: Key) bool {
-        if (a.level != b.level) return a.level > b.level;
-        return s.distance(a) < s.distance(b);
+        const a_root = a.level == s.config.max_level;
+        const b_root = b.level == s.config.max_level;
+        if (a_root != b_root) return a_root;
+        const da = s.distance(a);
+        const db = s.distance(b);
+        if (da != db) return da < db;
+        return a.level > b.level;
     }
 };
 
@@ -307,6 +318,7 @@ pub fn update(
     self.stats.tiles = self.tiles.count();
     self.stats.leaves = @intCast(self.leaves.items.len);
     self.stats.pending = @intCast(self.queue.items.len);
+    self.stats.in_flight = self.in_flight.count();
     self.stats.built_this_frame = @intCast(built);
 }
 
@@ -702,4 +714,39 @@ test "tiles built on the workers match tiles built directly" {
         try testing.expectEqualSlices(mesher.Vertex, direct.items, job.vertices.items);
         try testing.expect(lod.in_flight.contains(job.key));
     }
+}
+
+test "roots build first, then the tiles nearest the camera, whatever their level" {
+    const s: Selection = .{
+        .world = undefined,
+        .world_config = undefined,
+        .config = .{
+            .max_level = 6,
+            .root_radius = 3,
+            .split_dist = 3,
+            .build_budget = 8,
+        },
+        .cx = 0,
+        .cz = 0,
+    };
+    var keys = [_]Key{
+        // far and coarse
+        .{ .level = 5, .x = 3, .z = 0 },
+        // around the camera, fine
+        .{ .level = 2, .x = 0, .z = 0 },
+        // a root, far away
+        .{ .level = 6, .x = -3, .z = 2 },
+        // around the camera too, coarser than the level-2 one
+        .{ .level = 3, .x = 0, .z = 0 },
+        // a little out
+        .{ .level = 2, .x = 2, .z = 0 },
+    };
+    std.mem.sort(Key, &keys, &s, Selection.buildsBefore);
+    try testing.expectEqualSlices(Key, &.{
+        .{ .level = 6, .x = -3, .z = 2 },
+        .{ .level = 3, .x = 0, .z = 0 },
+        .{ .level = 2, .x = 0, .z = 0 },
+        .{ .level = 2, .x = 2, .z = 0 },
+        .{ .level = 5, .x = 3, .z = 0 },
+    }, &keys);
 }

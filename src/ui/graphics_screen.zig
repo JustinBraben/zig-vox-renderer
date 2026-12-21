@@ -1,6 +1,6 @@
 //! The Graphics screen of the menus: the settings a player would change (render scale,
-//! VSync, field of view, render distance, distant terrain, leaves, fog, ambient
-//! occlusion, sky, ink outlines). It changes `Settings` as it goes, so the world shows each change at
+//! VSync, field of view, render distance, distant terrain, loading speed, leaves, fog,
+//! ambient occlusion, sky, ink outlines). It changes `Settings` as it goes, so the world shows each change at
 //! once; the caller saves them (graphics.zon) when the screen is left. The other
 //! rendering settings are developer tools, in the debug window.
 
@@ -93,6 +93,7 @@ pub fn draw(ui: *Ui, settings: *Settings, window: [2]u32, col: *Column) Result {
             reach,
         );
     }
+    checkbox(ui, col, id("load_auto"), &settings.load_auto, "Load terrain as fast as this machine allows");
     col.skip(gap);
     checkbox(ui, col, id("fast_leaves"), &settings.fast_leaves, "Fast leaves (solid, cheaper)");
     checkbox(ui, col, id("fog"), &settings.fog_enabled, "Fog");

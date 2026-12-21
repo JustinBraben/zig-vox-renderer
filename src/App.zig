@@ -37,6 +37,8 @@ const Assets = @import("Assets.zig");
 const Sounds = @import("Sounds.zig");
 const World = @import("world.zig").World;
 const Lod = @import("world.zig").Lod;
+const LoadSpeed = @import("world.zig").LoadSpeed;
+const Chunk = @import("world.zig").Chunk;
 const Terrain = @import("world.zig").Terrain;
 const Tile = @import("world.zig").block.Tile;
 const raycast = @import("world.zig").raycast;
@@ -78,6 +80,19 @@ const attack_reach = 3.5;
 const third_person_distance = 4.0;
 /// where the skin worn is remembered, in saves/
 const skin_file = "skin.txt";
+/// The loading screen waits for the columns this many columns around the player's...
+const loading_radius = 4;
+/// ...but no longer than this, in seconds.
+const loading_timeout_s = 10;
+/// The camera moving more columns than this in a frame is a teleport (or a respawn),
+/// which shows the loading screen if the terrain there isn't ready.
+const teleport_columns = 4;
+
+/// The loading screen, until the terrain around the player is ready.
+const Loading = struct {
+    start_ns: i128,
+    progress: World.Progress,
+};
 
 /// Seen from the player's eye, or from behind or in front of them.
 const ViewMode = enum { first, behind, front };
@@ -170,6 +185,12 @@ command_line: CommandLine,
 travel_pending: bool,
 world: World,
 lod: Lod,
+/// how much loading a frame may do, from the hardware and what loading costs
+load_speed: LoadSpeed,
+/// the loading screen, after entering a world or a teleport; the player waits
+loading: ?Loading,
+/// the camera's chunk column last frame, to notice teleports; null outside a world
+last_column: ?[2]i32,
 game: Game,
 camera: Camera,
 /// every player skin in use: the built-in one, the player's own, and the others'
@@ -478,7 +499,10 @@ pub fn init(
     );
     self.lod = try Lod.init(gpa, io);
     errdefer self.lod.deinit();
-    self.lod.startWorkers(Lod.default_workers);
+    self.load_speed = .init(self.loadTier());
+    self.loading = null;
+    self.last_column = null;
+    self.lod.startWorkers(LoadSpeed.lodWorkers(self.load_speed.tier));
 
     // stand on the terrain at the origin; the benchmark flies high above it instead
     self.game = try Game.init(gpa, spawnPoint(&self.world));
@@ -648,7 +672,7 @@ pub fn reloaded(self: *App) void {
     self.world.reloaded();
     self.world.startWorkers(World.defaultWorkerCount());
     self.lod.reloaded();
-    self.lod.startWorkers(Lod.default_workers);
+    self.lod.startWorkers(LoadSpeed.lodWorkers(self.load_speed.tier));
     if (self.session) |session| session.resumeTasks();
     log.info("game code reloaded", .{});
     // shaders that `zig build game -Dhot` recompiled along with the code
@@ -1134,7 +1158,8 @@ pub fn iterate(self: *App) !bool {
         camera.yaw = b.flyYaw(now_ns);
         camera.pitch = 0;
     };
-    const running = menu.screen == null;
+    // the player waits on the loading screen, so they don't fall into missing terrain
+    const running = menu.screen == null and self.loading == null;
     if (running) self.physics_time += @min(dt_ms / 1000, 0.25);
     if (menu.screen == .title) camera.yaw = @mod(camera.yaw + @min(dt_ms, 250) / 1000 * title_turn_speed, 360);
     if (settings.day_cycle and running) {
@@ -1253,12 +1278,17 @@ pub fn iterate(self: *App) !bool {
         }
     }
 
+    const budgets: LoadSpeed.Budgets = if (settings.load_auto) self.load_speed.budgets() else .{
+        .gen = @intCast(@max(settings.gen_budget, 1)),
+        .mesh = @intCast(@max(settings.mesh_budget, 1)),
+        .lod = @intCast(@max(settings.lod_budget, 1)),
+    };
     const world_config: World.Config = .{
         .render_distance = settings.render_distance,
         .min_y = settings.min_chunk_y,
         .max_y = settings.max_chunk_y,
-        .gen_budget = @intCast(settings.gen_budget),
-        .mesh_budget = @intCast(settings.mesh_budget),
+        .gen_budget = budgets.gen,
+        .mesh_budget = budgets.mesh,
     };
     world.setFastLeaves(settings.fast_leaves);
     // a world being joined waits for all of its edited chunks
@@ -1269,10 +1299,19 @@ pub fn iterate(self: *App) !bool {
             .max_level = @intCast(settings.lod_levels),
             .root_radius = settings.lod_root_radius,
             .split_dist = settings.lod_split_dist,
-            .build_budget = @intCast(settings.lod_budget),
+            .build_budget = budgets.lod,
         }, self.frame_counter);
     } else if (self.lod.tiles.count() > 0) {
         try self.lod.clear(&self.arena, self.frame_counter);
+    }
+    if (!loading) {
+        self.updateLoading(world_config, now_ns);
+        if (settings.load_auto) self.load_speed.update(.{
+            .cost_ms = world.stats.update_ms + if (settings.lod_enabled) self.lod.stats.update_ms else 0,
+            .gen_full = world.stats.generated_this_frame >= budgets.gen,
+            .mesh_full = world.stats.meshed_this_frame >= budgets.mesh,
+            .lod_full = settings.lod_enabled and self.lod.stats.in_flight >= budgets.lod,
+        }, self.loading != null);
     }
 
     const swap_extent = self.swapchain.extent;
@@ -1392,6 +1431,9 @@ pub fn iterate(self: *App) !bool {
         if (menu.screen == null and self.in_world) {
             self.command_line.draw(&ui, hud.messagesBottom(height), now_ns);
         }
+        if (menu.screen == null) if (self.loading) |l| {
+            hud.loadingScreen(&ui, width, height, l.progress.ready, l.progress.total);
+        };
     }
     const hud_range: sprites.Range = .{ .first = hud_first, .count = figure_first - hud_first };
     const figure_range: sprites.Range = .{
@@ -1645,6 +1687,7 @@ pub fn iterate(self: *App) !bool {
             const p = hit.adjacent();
             break :blk world.getLight(p[0], p[1], p[2]);
         } else null,
+        .load_speed = &self.load_speed,
     });
     if (self.bench == null and menu.screen == null) perf.draw(&self.perf_history, &settings.show_perf);
     if (debug_was_open and !settings.show_debug and !settings.show_perf and
@@ -1724,6 +1767,8 @@ pub fn iterate(self: *App) !bool {
         try self.lod.clear(&self.arena, self.frame_counter);
         game.spawn = spawnPoint(world);
         restorePlayer(world, camera, settings, game);
+        // a new world: the loading screen until the terrain around the player is in
+        self.last_column = null;
         self.last_save_ns = now_ns;
     }
     switch (menu_action) {
@@ -1736,6 +1781,8 @@ pub fn iterate(self: *App) !bool {
                 try world.regenerate(&self.arena, settings.seed, self.frame_counter, .disk);
                 try self.lod.clear(&self.arena, self.frame_counter);
                 game.spawn = spawnPoint(world);
+                // a new world: the loading screen until the terrain around the player is in
+                self.last_column = null;
             }
             restorePlayer(world, camera, settings, game);
             self.in_world = true;
@@ -1828,6 +1875,7 @@ pub fn iterate(self: *App) !bool {
         if (b.frame(
             &world.stats,
             &self.lod.stats,
+            world.nearProgress(camera.position, loading_radius, world_config),
             if (self.ctx.multi_draw_indirect) self.cull_stats else null,
             gpu_times,
             self.arena.used,
@@ -1913,6 +1961,8 @@ const NetContext = struct {
         app.settings.seed = w.seed;
         try app.world.regenerate(&app.arena, w.seed, app.frame_counter, .memory);
         try app.lod.clear(&app.arena, app.frame_counter);
+        // a new world: the loading screen until the terrain around the player is in
+        app.last_column = null;
         app.game.spawn = w.spawn;
         app.game.setMode(if (w.creative) .creative else .survival);
         // nothing is saved for a joined world, so this starts a new player
@@ -2315,6 +2365,53 @@ fn applyCommandResult(self: *App, text: []const u8, found: ?[3]f64, teleport: ?[
     body.* = .init(p);
     body.setFlying(flying);
     self.camera.position = body.eye(1);
+}
+
+/// Starts the loading screen when the player arrived somewhere whose terrain isn't
+/// ready (a world just entered, a teleport, a respawn), and ends it once the columns
+/// around them are, or after `loading_timeout_s`.
+fn updateLoading(self: *App, world_config: World.Config, now_ns: i128) void {
+    if (!self.in_world) {
+        self.last_column = null;
+        self.loading = null;
+        return;
+    }
+    const camera_pos = self.camera.position;
+    const pos = Chunk.Pos.fromWorld(camera_pos);
+    const column = [2]i32{ pos.x, pos.z };
+    const jumped = if (self.last_column) |last|
+        @max(@abs(column[0] - last[0]), @abs(column[1] - last[1])) > teleport_columns
+    else
+        true;
+    self.last_column = column;
+    const near = self.world.nearProgress(camera_pos, loading_radius, world_config);
+    if (jumped and !near.done()) self.loading = .{
+        .start_ns = now_ns,
+        .progress = near,
+    };
+    const l = &(self.loading orelse return);
+    l.progress = near;
+    const timed_out = now_ns - l.start_ns > loading_timeout_s * std.time.ns_per_s;
+    if (timed_out) log.warn("the terrain around the player took over {d} s to load", .{loading_timeout_s});
+    if (near.done() or timed_out) self.loading = null;
+}
+
+/// The loading tier for this machine, from its GPU and cores.
+fn loadTier(self: *const App) LoadSpeed.Tier {
+    const hardware: LoadSpeed.Hardware = .{
+        .cpus = std.Thread.getCpuCount() catch 1,
+        .discrete_gpu = self.ctx.properties.device_type == .discrete_gpu,
+        .apple = self.ctx.appleGpu(),
+        .gpu_memory_bytes = self.ctx.deviceLocalBytes(),
+    };
+    const tier = LoadSpeed.tierFor(hardware);
+    log.info("loading speed: {s} tier ({d} cores, {s} GPU, {d} MiB of GPU memory)", .{
+        tier.name(),
+        hardware.cpus,
+        if (hardware.apple) "Apple" else if (hardware.discrete_gpu) "discrete" else "integrated",
+        hardware.gpu_memory_bytes >> 20,
+    });
+    return tier;
 }
 
 fn keyInput(scancode: c.SDL_Scancode) controls.Input {

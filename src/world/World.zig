@@ -889,6 +889,37 @@ pub fn columnReady(self: *const World, x: i32, z: i32, config: Config) bool {
     return true;
 }
 
+pub const Progress = struct {
+    ready: u32,
+    total: u32,
+
+    pub fn done(self: Progress) bool {
+        return self.ready == self.total;
+    }
+};
+
+/// How many of the columns within `radius` columns of the camera's (a square, no larger
+/// than the render distance) are ready to draw (`columnReady`).
+pub fn nearProgress(
+    self: *const World,
+    camera_pos: @Vector(3, f64),
+    radius: i32,
+    config: Config,
+) Progress {
+    const center = Chunk.Pos.fromWorld(camera_pos);
+    const r = std.math.clamp(radius, 0, @max(config.render_distance, 0));
+    var progress: Progress = .{ .ready = 0, .total = 0 };
+    var z = center.z - r;
+    while (z <= center.z + r) : (z += 1) {
+        var x = center.x - r;
+        while (x <= center.x + r) : (x += 1) {
+            progress.total += 1;
+            if (self.columnReady(x, z, config)) progress.ready += 1;
+        }
+    }
+    return progress;
+}
+
 /// Queues draws for the solid mesh of every chunk in view, limited to `columns` when
 /// given (the rest is covered by distant terrain), and collects the translucent meshes
 /// for `drawTranslucent`. The draws go into the pipeline's current batch.

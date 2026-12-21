@@ -52,6 +52,9 @@ render_distance: i32 = 8,
 min_chunk_y: i32 = -2,
 max_chunk_y: i32 = 7,
 seed: u64 = 1337,
+/// pick the loading budgets below from the hardware and what loading costs
+/// (`LoadSpeed`), instead of using `gen_budget`, `mesh_budget` and `lod_budget`
+load_auto: bool = true,
 gen_budget: i32 = 16,
 mesh_budget: i32 = 8,
 frustum_culling: bool = true,
@@ -104,6 +107,7 @@ pub const Graphics = struct {
     render_distance: i32 = defaults.render_distance,
     lod_enabled: bool = defaults.lod_enabled,
     lod_levels: i32 = defaults.lod_levels,
+    load_auto: bool = defaults.load_auto,
     fast_leaves: bool = defaults.fast_leaves,
     ink_outlines: bool = defaults.ink_outlines,
     fog_enabled: bool = defaults.fog_enabled,

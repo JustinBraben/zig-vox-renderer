@@ -7,6 +7,7 @@ const Settings = @import("../Settings.zig");
 const Camera = @import("../Camera.zig");
 const World = @import("../world.zig").World;
 const Lod = @import("../world.zig").Lod;
+const LoadSpeed = @import("../world.zig").LoadSpeed;
 const CullPipeline = @import("../gfx.zig").CullPipeline;
 const Chunk = @import("../world.zig").Chunk;
 const Terrain = @import("../world.zig").Terrain;
@@ -31,6 +32,8 @@ pub const Stats = struct {
     target: ?raycast.Hit,
     /// packed light of the block in front of the targeted face
     target_light: ?u8,
+    /// the loading budgets picked for this machine, used when `Settings.load_auto`
+    load_speed: *const LoadSpeed,
 };
 
 pub const Actions = struct {
@@ -441,8 +444,26 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         defer section.deinit();
         intSlider(@src(), "Min chunk y: {d:0.0}", &settings.min_chunk_y, -4, settings.max_chunk_y);
         intSlider(@src(), "Max chunk y: {d:0.0}", &settings.max_chunk_y, settings.min_chunk_y, 8);
-        intSlider(@src(), "Gen / frame: {d:0.0}", &settings.gen_budget, 1, 128);
-        intSlider(@src(), "Mesh / frame: {d:0.0}", &settings.mesh_budget, 1, 64);
+        _ = dvui.checkbox(@src(), &settings.load_auto, "Automatic loading speed", .{});
+        if (settings.load_auto) {
+            const speed = stats.load_speed;
+            const budgets = speed.budgets();
+            dvui.label(
+                @src(),
+                "{s} tier{s}: gen {d}, mesh {d}, tiles {d} / frame",
+                .{
+                    speed.tier.name(),
+                    if (speed.burst) " (loading screen)" else "",
+                    budgets.gen,
+                    budgets.mesh,
+                    budgets.lod,
+                },
+                .{},
+            );
+        } else {
+            intSlider(@src(), "Gen / frame: {d:0.0}", &settings.gen_budget, 1, 128);
+            intSlider(@src(), "Mesh / frame: {d:0.0}", &settings.mesh_budget, 1, 64);
+        }
         _ = dvui.checkbox(@src(), &settings.frustum_culling, "Frustum culling", .{});
         if (stats.cull != null) {
             _ = dvui.checkbox(@src(), &settings.occlusion_culling, "Occlusion culling", .{});
@@ -451,7 +472,9 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         heading(@src(), "Distant terrain");
         intSlider(@src(), "Root radius: {d:0.0}", &settings.lod_root_radius, 1, 8);
         intSlider(@src(), "Split distance: {d:0.0}", &settings.lod_split_dist, 1, 6);
-        intSlider(@src(), "Tiles building at once: {d:0.0}", &settings.lod_budget, 1, 64);
+        if (!settings.load_auto) {
+            intSlider(@src(), "Tiles building at once: {d:0.0}", &settings.lod_budget, 1, 64);
+        }
         dvui.label(@src(), "view distance: {d:.0} blocks", .{settings.viewDistance()}, .{});
 
         {

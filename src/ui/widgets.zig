@@ -9,7 +9,7 @@ const ui_batch = @import("../gfx/ui_batch.zig");
 const Batch = ui_batch.Batch;
 pub const Rect = ui_batch.Rect;
 const Style = ui_batch.Style;
-const rgba = ui_batch.rgba;
+pub const rgba = ui_batch.rgba;
 const Font = @import("Font.zig");
 
 /// One frame's mouse and keyboard, in window pixels.
