@@ -224,6 +224,8 @@ Run `zig build run -- --bench[=render_distance]` to measure world loading and fr
 
 `--bench=fly[,render_distance]` also flies fast (60 blocks/s, weaving) for 10 s after that, and reports the stutters that loading new terrain on the way causes: the average, 99th percentile and worst frame times, and for the slowest frames where their time went (world update, light, meshing, distant terrain, GPU). Without a render distance it uses the game's own. Build with `-Doptimize=ReleaseFast` for numbers worth comparing.
 
+The benchmarks live in `src/benchmarks/` (`Bench.zig` is `--bench`); add new ones there, under `src/benchmarks.zig`.
+
 Distant terrain tiles are sampled and meshed on two worker threads of their own (`Lod.default_workers`); the main thread only picks the tiles and uploads finished ones, so flying fast doesn't stall a frame on them.
 
 On macOS with VSync off, the GPU times include waiting for the display to take the frame (about 12 ms on a Retina screen), whatever is drawn; they only show the GPU's real work with `--vsync`, or in a small window. On an M3 Pro the game holds 120 fps at full Retina resolution with VSync on.
@@ -275,4 +277,3 @@ Done items stay for three commits after the one that finished them, then come of
 | [x] | ~~Graphics screen in the menus, saved in `graphics.zon`~~ | |
 | [x] | ~~Distant terrain built on worker threads; `--bench=fly` for stutters~~ | 84f9591 |
 | [x] | ~~Difficulty: easy (never hungry), medium, hard (hungrier, harder shades)~~ | 0997572 |
-| [x] | ~~Commands: `/locate biome`, `/tp`, and Travel to in the debug window~~ | cdadf57 |
