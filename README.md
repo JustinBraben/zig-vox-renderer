@@ -77,6 +77,16 @@ A chest holds 27 stacks. A furnace smelts what's in its top slot, burning the fu
 
 The right tool breaks blocks faster: a pickaxe for stone and ores, an axe for wood, a shovel for dirt, sand and gravel. Stone and ores need a pickaxe, or they take much longer and drop nothing: coal needs a wooden one, iron a stone one, gold and crystal an iron one. Coal ore drops coal, crystal ore drops crystal. Tools wear out, one use per block broken. Gold tools are the fastest but wear out sooner than wooden ones, and dig like stone ones; crystal tools are almost as fast, dig everything and last four times as long as iron.
 
+## Biomes
+
+Large regions of the world have their own climate, and with it their own land:
+
+- **Plains:** rolling grassland with oak forests, spruces on higher ground, tall grass and patches of flowers. Everywhere no other biome claims.
+- **Tropical coast:** in hot, humid places by the sea. Broad white beaches backed by groves of leaning palms, shallow lagoons and tidal pools over sand with sandbars and islets, and lush grass inland. Palm logs make planks like other logs.
+- **Mountains:** ranges that rise out of any of the others, with cliffs, a treeline, scree and snow.
+
+Biomes fade into each other, so their borders never form cliffs. The Stats section of the debug window shows the biome you're in.
+
 ## Plants
 
 Tufts of tall grass and flowers (yellow buttercups, red poppies and blue bluebells) grow on grass: a flower here and there, and patches of mostly one kind. They're walked through and break at once. Grass leaves nothing behind; a flower drops itself, and can be planted again on grass or dirt. Breaking the block under a plant breaks the plant too, and a block placed against one takes its place.
@@ -168,7 +178,7 @@ Each of these shows right away, without restarting:
 - **The HUD and menus:** layout and drawing code in `src/ui/hud.zig`, `src/ui/menu.zig`, `src/ui/debug_ui.zig`. The menus' widgets and colors are in `src/ui/widgets.zig`, and their shapes and text are antialiased in `assets/shaders/ui.frag`.
 - **Shaders:** in `assets/shaders/voxel.frag`, multiply the final `out_color` by a tint, or change `ao_curve` in `voxel.vert` to make corners darker, then save (with the watcher running) or run `zig build shaders`.
 - **Textures:** change a block's colors in `tools/gen_textures.zig`, then run `zig build textures`. Regenerating the atlas isn't part of the `game` step, so the watcher doesn't do it; run `zig build textures --watch` in a third terminal to have it regenerate on save too. Hand-edited images in `assets/textures` are picked up by the `game` watcher.
-- **Terrain and caves:** `src/world/Terrain.zig` and `src/world/worms.zig`. Chunks that are already loaded keep their old terrain; walk somewhere new, or press Regenerate in the debug UI, to see the change.
+- **Terrain and caves:** `src/world/Terrain.zig`, the biomes in `src/world/biomes/` and `src/world/worms.zig`. Chunks that are already loaded keep their old terrain; walk somewhere new, or press Regenerate in the debug UI, to see the change.
 
 ### What needs a restart
 
@@ -195,6 +205,27 @@ The menus' font is baked from `assets/fonts/Vera.ttf` (Bitstream Vera, licence i
 
 The sound effects for placing blocks, picking items up, hitting, getting hurt and eating are synthesized at startup by `src/synth.zig`; only the block-breaking sound is a file.
 
+## Adding a biome
+
+Each biome is one file in `src/world/biomes/`, listed once in `src/world/biome.zig`:
+
+1. Copy the closest existing biome (`plains.zig` for a base biome, `mountains.zig` for one that rises out of others) to a new file.
+2. Give it a `name`, and fresh noise salts: take the next free block of a thousand (plains uses 0..2 and 1000..1003, tropical 2000..2006), list every salt its hooks use in `salts`, and give it a `dither_salt`. The build fails if two biomes share a salt.
+3. Choose its `climate`: ranges of temperature, humidity and continentalness (low by the sea), each in [0, 1) and mostly between 0.25 and 0.75. It fades out over `climate_blend` outside them.
+4. Fill in the hooks: `height`, `top` (surface block) and `subsurface` (the layers under it), `tree_cover`, `tree_kind` and `tree_ground`, `plant` and `lod_canopy` (what distant terrain shows over dense trees). Beaches, cliffs and caves are shared by all biomes and come for free.
+5. Add it to `base` (or `relief`) in `src/world/biome.zig`.
+
+`zig build test` then checks the new biome: that it shows up within reach of the origin, and that its chunks match the per-block function (`Terrain.block`). For a new tree kind, add it to `Terrain.Tree.Kind`, its shape to `treeBlock`, and its trunk height to `treeInCell`; no tree may reach further than `tree_reach` from its trunk.
+
+A biome that needs new blocks adds them as other blocks are added:
+
+- Append them to `BlockId` in `src/world/block.zig`, just before `_`, so saved block ids don't change, and to `ItemId` in `src/game/item.zig` at the same place.
+- Fill in their `layer`, `breakSeconds`, `toolKind`, `faceTiles` and `color` in `block.zig`.
+- Add their tiles to `Tile`, draw them in `texel` in `tools/gen_textures.zig`, and run `zig build textures`.
+- Add any drops (`dropOf`), recipes (`src/game/crafting.zig`) or smelting and fuel (`src/game/smelting.zig`).
+
+Old worlds generate the new biome only in chunks they haven't saved yet, so there may be a seam where the two meet.
+
 ## TODO
 
 Done items stay for three commits after the one that finished them, then come off the list.
@@ -207,8 +238,9 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | Multiplayer: share shades, dropped items, chests and furnaces | |
 | [ ] | Multiplayer: the host moves everyone, with prediction on the clients | |
 | [ ] | Multiplayer: a dedicated server without a window | |
-| [x] | ~~Procedural sky (sun, sunsets, stars) instead of the skybox images~~ | |
-| [x] | ~~Mountain biome: Rockies-style ranges with cliffs, a treeline, scree and snow~~ | |
-| [x] | ~~Player skins from Planet Minecraft, with a 3D outer layer~~ | |
-| [x] | ~~Save the peaceful setting with the world~~ | efc15b9 |
-| [x] | ~~Hot reloading for textures~~ | ee9ca15 |
+| [ ] | More biomes: desert, tundra, swamp, ... (see Adding a biome) | |
+| [x] | ~~Biome framework: climate maps, one file per biome~~ | |
+| [x] | ~~Tropical coast biome (Maragogi-style) with palm trees~~ | |
+| [x] | ~~Procedural sky (sun, sunsets, stars) instead of the skybox images~~ | d66d695 |
+| [x] | ~~Mountain biome: Rockies-style ranges with cliffs, a treeline, scree and snow~~ | d66d695 |
+| [x] | ~~Player skins from Planet Minecraft, with a 3D outer layer~~ | 5b76d32 |

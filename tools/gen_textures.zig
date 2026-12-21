@@ -72,6 +72,31 @@ fn texel(tile: Tile, x: i32, y: i32) Rgba {
             break :blk shade(BlockId.log.color(), f);
         },
         .log_top => logTop(x, y, seed),
+        .palm_log_side => blk: {
+            // rings of old frond scars around a smooth trunk, each one a little uneven
+            const ring_y = @mod(y + @as(i32, @intFromFloat(hash(seed, x, 0) * 2)), 4);
+            const f = 0.85 + 0.15 * fbm(seed, x, y, 4) + @as(f32, if (ring_y == 0) -0.25 else 0);
+            break :blk shade(BlockId.palm_log.color(), f);
+        },
+        .palm_log_top => blk: {
+            const dx = @as(f32, @floatFromInt(x)) - 7.5;
+            const dy = @as(f32, @floatFromInt(y)) - 7.5;
+            const d = @sqrt(dx * dx + dy * dy) + 0.6 * (fbm(seed, x, y, 4) - 0.5);
+            // fibrous bark around a pale, speckled core
+            if (d > 6.2) break :blk shade(BlockId.palm_log.color(), 0.7 + 0.2 * hash(seed, x, y));
+            break :blk shade(BlockId.palm_log.color(), 1.15 + 0.1 * hash(seed +% 3, x, y));
+        },
+        .palm_fronds => blk: {
+            // leaflets slanting off the midribs, darker in the grooves between them,
+            // with a few gaps for cutout rendering
+            const wobble: i32 = @intFromFloat(hash(seed +% 2, @divFloor(x, 3), 0) * 2);
+            const groove = @mod(x + y + wobble, 4) == 3;
+            if (hash(seed, x, y) < if (groove) @as(f32, 0.45) else 0.06) break :blk .{ 0, 0, 0, 0 };
+            const rib = x == 7 or x == 8;
+            const f = 0.85 + 0.3 * fbm(seed, x, y, 4) +
+                @as(f32, if (rib) 0.25 else if (groove) -0.25 else 0);
+            break :blk shade(BlockId.palm_fronds.color(), f);
+        },
         .leaves => blk: {
             // holes for cutout rendering
             if (hash(seed, x, y) < 0.16) break :blk .{ 0, 0, 0, 0 };

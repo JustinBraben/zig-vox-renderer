@@ -1441,6 +1441,10 @@ pub fn iterate(self: *App) !bool {
     if (menu.screen == null and settings.show_debug) actions = debug_ui.draw(settings, game, .{
         .frame_ms = self.frame_ms,
         .camera = camera,
+        .biome = world.terrain.biomeName(
+            @intFromFloat(@floor(camera.position[0])),
+            @intFromFloat(@floor(camera.position[2])),
+        ),
         .world = world.stats,
         .lod = self.lod.stats,
         .cull = if (self.ctx.multi_draw_indirect) self.cull_stats else null,

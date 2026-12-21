@@ -18,6 +18,8 @@ const Mobs = @import("../game.zig").Mobs;
 pub const Stats = struct {
     frame_ms: f32,
     camera: *const Camera,
+    /// name of the biome under the camera
+    biome: [:0]const u8,
     world: World.Stats,
     lod: Lod.Stats,
     /// null without GPU culling
@@ -60,6 +62,7 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         const cp = Chunk.Pos.fromWorld(p);
         dvui.label(@src(), "pos {d:.1} {d:.1} {d:.1}", .{ p[0], p[1], p[2] }, .{});
         dvui.label(@src(), "chunk {d} {d} {d}", .{ cp.x, cp.y, cp.z }, .{});
+        dvui.label(@src(), "biome: {s}", .{stats.biome}, .{});
         const w = stats.world;
         dvui.label(
             @src(),

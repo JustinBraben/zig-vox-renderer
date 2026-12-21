@@ -363,10 +363,10 @@ pub fn sample(terrain: *const Terrain, key: Key, cells: *Grid, blocks: *Surface)
                 // the sea surface, drawn opaque at this distance
                 h = Terrain.sea_level;
                 surface = .water;
-            } else if (surface == .grass and terrain.forestCover(bx, bz, h) > forest_cover) {
-                // dense forest reads as a raised canopy instead of the grass under it
+            } else if (terrain.canopyAt(bx, bz, h, surface, forest_cover)) |canopy| {
+                // dense forest reads as a raised canopy instead of the ground under it
                 h += canopy_blocks;
-                surface = .leaves;
+                surface = canopy;
             }
             // top of the surface block, rounded to whole cells
             cell.* = @divFloor(h + 1 + @divFloor(scale, 2), scale);

@@ -42,6 +42,8 @@ pub const ItemId = enum(u16) {
     buttercup,
     poppy,
     bluebell,
+    palm_log,
+    palm_fronds,
 
     // items; each has a `Tile` of the same name for its icon
     stick = first_item,
@@ -110,7 +112,7 @@ pub const ItemId = enum(u16) {
     /// What breaking `id` in survival gives (with a good enough tool), if anything.
     pub fn dropOf(id: BlockId) ?ItemId {
         return switch (id) {
-            .air, .water, .leaves, .glass, .bedrock, .tall_grass => null,
+            .air, .water, .leaves, .palm_fronds, .glass, .bedrock, .tall_grass => null,
             .grass => .dirt,
             .stone => .cobblestone,
             .coal_ore => .coal,

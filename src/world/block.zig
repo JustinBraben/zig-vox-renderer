@@ -31,6 +31,8 @@ pub const BlockId = enum(u8) {
     buttercup,
     poppy,
     bluebell,
+    palm_log,
+    palm_fronds,
     _,
 
     /// Every named block except air, in declaration order (the player's block palette).
@@ -57,7 +59,7 @@ pub const BlockId = enum(u8) {
     pub fn layer(self: BlockId) Layer {
         return switch (self) {
             .air => .none,
-            .leaves => .cutout,
+            .leaves, .palm_fronds => .cutout,
             .water, .glass => .translucent,
             .tall_grass, .buttercup, .poppy, .bluebell => .plant,
             else => .opaque_cube,
@@ -101,11 +103,11 @@ pub const BlockId = enum(u8) {
     pub fn breakSeconds(self: BlockId) f32 {
         return switch (self) {
             .tall_grass, .buttercup, .poppy, .bluebell => 0.05,
-            .leaves, .snow => 0.3,
+            .leaves, .palm_fronds, .snow => 0.3,
             .glass, .lamp => 0.45,
             .dirt, .sand => 0.75,
             .grass, .gravel, .clay => 0.9,
-            .log, .planks, .crafting_table => 2.0,
+            .log, .palm_log, .planks, .crafting_table => 2.0,
             .chest => 2.5,
             .stone => 2.25,
             .cobblestone, .furnace => 2.5,
@@ -123,7 +125,7 @@ pub const BlockId = enum(u8) {
     pub fn toolKind(self: BlockId) ?ToolKind {
         return switch (self) {
             .stone, .cobblestone, .deepstone, .coal_ore, .iron_ore, .gold_ore, .crystal_ore, .lamp, .glass, .furnace => .pickaxe,
-            .log, .planks, .crafting_table, .chest => .axe,
+            .log, .palm_log, .planks, .crafting_table, .chest => .axe,
             .grass, .dirt, .sand, .gravel, .clay, .snow => .shovel,
             else => null,
         };
@@ -190,6 +192,8 @@ pub const BlockId = enum(u8) {
             .buttercup => all(.buttercup),
             .poppy => all(.poppy),
             .bluebell => all(.bluebell),
+            .palm_log => sided(.palm_log_side, .palm_log_top, .palm_log_top),
+            .palm_fronds => all(.palm_fronds),
             _ => null,
         };
     }
@@ -226,6 +230,8 @@ pub const BlockId = enum(u8) {
             .buttercup => rgb(0xf4, 0xd0, 0x2c),
             .poppy => rgb(0xd8, 0x2c, 0x24),
             .bluebell => rgb(0x4c, 0x6c, 0xe0),
+            .palm_log => rgb(0x9c, 0x84, 0x62),
+            .palm_fronds => rgb(0x4e, 0x9a, 0x2e),
             _ => rgb(0xff, 0x00, 0xff),
         };
     }
@@ -315,6 +321,9 @@ pub const Tile = enum(u8) {
     buttercup,
     poppy,
     bluebell,
+    palm_log_side,
+    palm_log_top,
+    palm_fronds,
 
     pub const count = @typeInfo(Tile).@"enum".field_names.len;
     pub const crack_stages = 10;

@@ -13,7 +13,7 @@ pub fn result(input: ItemId) ?ItemId {
         .gold_ore => .gold_ingot,
         .sand => .glass,
         .cobblestone => .stone,
-        .log => .coal,
+        .log, .palm_log => .coal,
         else => null,
     };
 }
@@ -22,7 +22,7 @@ pub fn result(input: ItemId) ?ItemId {
 pub fn fuelSeconds(id: ItemId) f32 {
     return switch (id) {
         .coal => 40,
-        .log, .planks, .crafting_table, .chest => 7.5,
+        .log, .palm_log, .planks, .crafting_table, .chest => 7.5,
         .stick => 2.5,
         .wooden_pickaxe, .wooden_axe, .wooden_shovel, .wooden_sword => 5,
         else => 0,

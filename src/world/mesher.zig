@@ -129,7 +129,7 @@ fn opaqueTable(fast_leaves: bool) OpaqueTable {
     var table: OpaqueTable = undefined;
     for (&table, 0..) |*o, id| {
         const block: BlockId = @fromBackingInt(@intCast(id));
-        o.* = block.isOpaque() or (fast_leaves and block == .leaves);
+        o.* = block.isOpaque() or (fast_leaves and block.layer() == .cutout);
     }
     return table;
 }
@@ -240,7 +240,7 @@ pub fn meshChunk(
                 };
                 const block_materials = &materials[@backingInt(block)];
                 const translucent = block.layer() == .translucent;
-                const flags: u32 = if (options.fast_leaves and block == .leaves) solid_bit else 0;
+                const flags: u32 = if (options.fast_leaves and block.layer() == .cutout) solid_bit else 0;
                 const origin = paddedIndex(x - 1, y - 1, z - 1);
                 const packed_pos = Vertex.init(
                     @intCast(x - 1),

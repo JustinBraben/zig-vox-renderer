@@ -77,6 +77,11 @@ const shapeless = [_]Shapeless{
         .result = .planks,
         .count = 4,
     },
+    .{
+        .inputs = &.{.palm_log},
+        .result = .planks,
+        .count = 4,
+    },
 };
 
 /// Eight of `material` around an empty middle.

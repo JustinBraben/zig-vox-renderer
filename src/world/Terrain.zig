@@ -2,6 +2,9 @@
 //! floor at `world_bottom`, with caves carved out of it: winding tunnels
 //! (worms.zig) and caverns from 3D gradient noise.
 //!
+//! What the surface looks like where (heights, surface blocks, trees, plants) is up
+//! to the biomes (biome.zig); caves, ores and the bedrock are the same everywhere.
+//!
 //! Every block is a pure function of (seed, world position), so chunks can be
 //! generated in any order and their borders always line up.
 
@@ -11,6 +14,8 @@ const Chunk = @import("Chunk.zig");
 const BlockId = @import("block.zig").BlockId;
 const worms = @import("worms.zig");
 const Sphere = worms.Sphere;
+pub const biome = @import("biome.zig");
+const mountains = @import("biomes/mountains.zig");
 
 const Terrain = @This();
 
@@ -19,11 +24,11 @@ seed: u64,
 worm_cache: ?*worms.Cache = null,
 
 pub const sea_level = 24;
-/// Ground above this (give or take `alpine_jitter`) is under snow, except on cliffs.
-pub const snow_line = 182;
-/// Above this (give or take `alpine_jitter`) the ground is bare rock and scree.
-pub const treeline = 150;
-const alpine_jitter = 8;
+pub const snow_line = mountains.snow_line;
+pub const treeline = mountains.treeline;
+const alpine_jitter = mountains.alpine_jitter;
+/// Surface heights stay below this.
+pub const max_height = mountains.max_height;
 /// Ground that drops this many blocks to a neighbor or more is a bare rock face.
 pub const cliff_slope = 4;
 /// y of the lowest block, always bedrock; nothing is below it.
@@ -38,92 +43,27 @@ const deepstone_line = 7;
 pub fn height(self: Terrain, x: i32, z: i32) i32 {
     const fx: f32 = @floatFromInt(x);
     const fz: f32 = @floatFromInt(z);
-    // lowlands: a low-frequency "continent" shape decides where the hills are
-    const continent = self.fbm(fx / 420, fz / 420, 3, 0);
-    const detail = self.fbm(fx / 64, fz / 64, 4, 1);
-    const lowland = 8 + continent * continent * 96 + detail * 24;
-    const w = self.mountainWeight(fx, fz);
-    if (w <= 0) return @intFromFloat(@floor(lowland));
-    // rolling foothills where the lowlands rise into the range
-    const hills = self.fbm(fx / foothill_scale, fz / foothill_scale, 3, 52);
-    const foothills = 4 * w * (1 - w) * hills * foothill_height;
-    const h = std.math.lerp(lowland, self.mountainHeight(fx, fz), smooth(w)) + foothills;
-    // the highest peaks round off below `max_height` instead of being cut flat
-    const room = max_height - peak_knee;
-    const capped = if (h <= peak_knee) h else peak_knee + room * (1 - @exp((peak_knee - h) / room));
-    return @intFromFloat(@floor(capped));
+    return @intFromFloat(@floor(biome.height(self, fx, fz, biome.weights(self, fx, fz))));
 }
 
-/// Mountain ranges cover the land where the range noise is above `range_threshold`,
-/// rising to full height over `range_ramp` of the noise.
-const range_scale = 1500;
-const range_threshold = 0.55;
-const range_ramp = 0.1;
-/// Surface heights stay below this, flattening out above `peak_knee`.
-pub const max_height = 245;
-const peak_knee = 215;
-const foothill_scale = 90;
-const foothill_height = 34;
-/// Ridges run along this direction (radians from +x), about NW–SE like the Rockies,
-/// and are `ridge_stretch` times as long as they are apart.
-const ridge_angle = 0.6;
-const ridge_stretch = 2.2;
-const ridge_scale = 240;
-/// Valley floors and the height the ridges rise above them.
-const valley_floor = 46;
-const ridge_height = 230;
-/// Rock bands: the slopes of each `strata` blocks of height steepen into a cliff.
-const strata = 14;
-const strata_strength = 0.7;
+/// The base biome whose surface, trees and plants the column at (x, z) has.
+pub fn biomeAt(self: Terrain, x: i32, z: i32) biome.Id {
+    const w = biome.weights(self, @floatFromInt(x), @floatFromInt(z));
+    return biome.dominant(self, x, z, w);
+}
+
+/// Name of the biome at (x, z) for display: a relief biome where it covers at least
+/// half the ground, the base biome otherwise.
+pub fn biomeName(self: Terrain, x: i32, z: i32) [:0]const u8 {
+    const fx: f32 = @floatFromInt(x);
+    const fz: f32 = @floatFromInt(z);
+    if (biome.reliefAt(self, fx, fz)) |r| return biome.relief[r].name;
+    return biome.get(self.biomeAt(x, z)).name;
+}
 
 /// How much of a mountain range (x, z) is in: 0 in the lowlands, 1 well inside one.
 pub fn mountainWeight(self: Terrain, x: f32, z: f32) f32 {
-    const n = self.fbm(x / range_scale, z / range_scale, 3, 50);
-    return std.math.clamp((n - range_threshold) / range_ramp, 0, 1);
-}
-
-/// Height of the mountain ranges at (x, z): long parallel ridges with sharp crests and
-/// broad valleys, from ridged gradient noise in rotated, stretched coordinates, with
-/// bands of cliffs up their sides.
-fn mountainHeight(self: Terrain, x: f32, z: f32) f32 {
-    // a slow warp, so the ranges bend instead of running dead straight
-    const wx = x + (self.fbm(x / 300, z / 300, 2, 53) - 0.5) * 160;
-    const wz = z + (self.fbm(x / 300, z / 300, 2, 54) - 0.5) * 160;
-    const c = @cos(ridge_angle);
-    const s = @sin(ridge_angle);
-    const along = (wx * c + wz * s) / (ridge_scale * ridge_stretch);
-    const across = (wz * c - wx * s) / ridge_scale;
-    var sum: f32 = 0;
-    var total: f32 = 0;
-    var amplitude: f32 = 1;
-    var frequency: f32 = 1;
-    // each octave shows mostly where the ones before it are high: rough peaks, smooth valleys
-    var weight: f32 = 1;
-    for (0..6) |octave| {
-        const n = self.gradientNoise(
-            along * frequency,
-            0.37,
-            across * frequency,
-            55 + octave,
-        );
-        var r = 1 - @abs(n);
-        r *= r;
-        sum += r * weight * amplitude;
-        total += amplitude;
-        weight = std.math.clamp(r * 1.5, 0, 1);
-        amplitude *= 0.55;
-        frequency *= 2.1;
-    }
-    // sharper crests over broad valleys
-    const ridges = std.math.pow(f32, sum / total, 1.5);
-    // some ranges stand taller than others
-    const range = 0.75 + 0.35 * self.fbm(x / 900, z / 900, 2, 60);
-    const h = ridges * ridge_height * range;
-    // steepen the middle of each band of height into a cliff, leaving ledges between
-    const band = h / strata;
-    const f = band - @floor(band);
-    const terraced = (@floor(band) + smooth(smooth(f))) * strata;
-    return valley_floor + std.math.lerp(h, terraced, strata_strength);
+    return mountains.weight(self, x, z);
 }
 
 /// Surface heights of one chunk column; shared by every chunk stacked in it.
@@ -134,6 +74,8 @@ pub const Heightmap = struct {
     heights: [Chunk.size][Chunk.size]i32,
     /// top block of each column (`surfaceAt`)
     surfaces: [Chunk.size][Chunk.size]BlockId,
+    /// base biome of each column (`biomeAt`)
+    biomes: [Chunk.size][Chunk.size]biome.Id,
     min: i32,
     max: i32,
     /// every tree with a block in the column, including ones rooted in a neighbor
@@ -185,8 +127,10 @@ pub fn heightmap(self: Terrain, column_x: i32, column_z: i32, map: *Heightmap) v
                 padded[z][x + 1],
                 padded[z + 2][x + 1],
             };
+            const b = self.biomeAt(wx, wz);
             map.heights[z][x] = h;
-            map.surfaces[z][x] = self.topBlock(wx, wz, h, slopeOf(h, neighbors));
+            map.biomes[z][x] = b;
+            map.surfaces[z][x] = self.topBlock(wx, wz, h, slopeOf(h, neighbors), b);
             map.min = @min(map.min, h);
             map.max = @max(map.max, h);
             const c = ceilingOf(h, neighbors, self.entrance(wx, wz));
@@ -301,6 +245,7 @@ pub fn fill(
                     map.z + @as(i32, @intCast(z)),
                     map.heights[z][x],
                     map.surfaces[z][x],
+                    map.biomes[z][x],
                 );
             }
         }
@@ -343,7 +288,7 @@ pub fn fill(
             if (map.surfaces[z][x] != .grass) continue;
             const wx = map.x + @as(i32, @intCast(x));
             const wz = map.z + @as(i32, @intCast(z));
-            const plant = self.plantAt(wx, wz) orelse continue;
+            const plant = biome.get(map.biomes[z][x]).plant(self, wx, wz) orelse continue;
             const i = Chunk.index(x, @intCast(y), z);
             if (blocks[i] != .air) continue;
             // the ground under it may be carved out, here or in the chunk below
@@ -366,8 +311,9 @@ pub fn block(self: Terrain, x: i32, y: i32, z: i32) BlockId {
 /// caller has them, or null to collect them when needed.
 fn blockWith(self: Terrain, x: i32, y: i32, z: i32, spheres: ?[]const Sphere) BlockId {
     const surface = self.height(x, z);
-    const top = self.surfaceAt(x, z, surface);
-    var ground_block = self.ground(x, y, z, surface, top);
+    const b = self.biomeAt(x, z);
+    const top = self.surfaceWith(x, z, surface, b);
+    var ground_block = self.ground(x, y, z, surface, top, b);
     if (ground_block == .stone or ground_block == .deepstone) ground_block = self.oreAt(
         x,
         y,
@@ -376,50 +322,18 @@ fn blockWith(self: Terrain, x: i32, y: i32, z: i32, spheres: ?[]const Sphere) Bl
     if (ground_block == .water) return ground_block;
     if (ground_block != .air and !self.carved(x, y, z, spheres)) return ground_block;
     // the first tree wins, as in `fill`
-    var trees: [4]Tree = undefined;
+    var trees: [max_point_trees]Tree = undefined;
     const count = self.treesNear(x, z, x, z, spheres, &trees);
     for (trees[0..count]) |t| {
-        if (self.treeBlock(t, x, y, z)) |b| return b;
+        if (self.treeBlock(t, x, y, z)) |tree_block| return tree_block;
     }
     // a plant, as `fill` puts them
     if (y == surface + 1 and top == .grass) {
-        if (self.plantAt(x, z)) |plant| {
+        if (biome.get(b).plant(self, x, z)) |plant| {
             if (!self.carved(x, surface, z, spheres)) return plant;
         }
     }
     return .air;
-}
-
-/// Grass tufts on about one grass column in eight.
-const tall_grass_chance = 0.12;
-/// Flowers: a few here and there, many more in a patch.
-const flower_chance = 0.01;
-const patch_flower_chance = 0.09;
-/// Flower patches are where the patch noise is above this.
-const patch_threshold = 0.62;
-const patch_scale = 28;
-/// Each patch's color changes over this many blocks, so a patch is mostly one kind.
-const flower_color_scale = 48;
-const flowers = [_]BlockId{ .buttercup, .poppy, .bluebell };
-
-/// The plant that grows on top of the grass column at (x, z), if any. Whether the
-/// column is grass, and free, is up to the caller.
-fn plantAt(self: Terrain, x: i32, z: i32) ?BlockId {
-    const h = self.hash(x, z, 1000);
-    const roll = @as(f32, @floatFromInt(h >> 40)) / @as(f32, 1 << 24);
-    const fx: f32 = @floatFromInt(x);
-    const fz: f32 = @floatFromInt(z);
-    const in_patch = self.fbm(fx / patch_scale, fz / patch_scale, 2, 1001) > patch_threshold;
-    const flower: f32 = if (in_patch) patch_flower_chance else flower_chance;
-    if (roll < flower) {
-        const tint = self.valueNoise(fx / flower_color_scale, fz / flower_color_scale, 1002);
-        // a few of another kind mixed in
-        const shift: usize = if ((h >> 8) & 7 == 0) 1 else 0;
-        const kind = @min(@as(usize, @intFromFloat(tint * flowers.len)), flowers.len - 1);
-        return flowers[(kind + shift) % flowers.len];
-    }
-    if (roll < flower + tall_grass_chance) return .tall_grass;
-    return null;
 }
 
 /// A column near (x, z), stepping along +x, whose surface block isn't carved out by a
@@ -432,13 +346,18 @@ pub fn spawnColumn(self: Terrain, x: i32, z: i32) [3]i32 {
 
 /// The top block of the column at (x, z), whose surface height is `surface`.
 pub fn surfaceAt(self: Terrain, x: i32, z: i32, surface: i32) BlockId {
+    return self.surfaceWith(x, z, surface, self.biomeAt(x, z));
+}
+
+/// `surfaceAt`, for a column of biome `b`.
+fn surfaceWith(self: Terrain, x: i32, z: i32, surface: i32, b: biome.Id) BlockId {
     const neighbors = [4]i32{
         self.height(x - 1, z),
         self.height(x + 1, z),
         self.height(x, z - 1),
         self.height(x, z + 1),
     };
-    return self.topBlock(x, z, surface, slopeOf(surface, neighbors));
+    return self.topBlock(x, z, surface, slopeOf(surface, neighbors), b);
 }
 
 /// The largest drop or rise from a column with surface height `surface` to its
@@ -449,34 +368,35 @@ fn slopeOf(surface: i32, neighbors: [4]i32) i32 {
     return slope;
 }
 
-/// Scree (gravel) covers the bare ground above the treeline where its noise is above this.
-const scree_threshold = 0.58;
-const scree_scale = 20;
-
-/// The top block of the column at (x, z) with surface height `surface` and `slope`
-/// (`slopeOf`): sand on beaches and the sea floor, bare rock on cliffs, snow up high,
-/// rock and scree above the treeline, grass elsewhere.
-fn topBlock(self: Terrain, x: i32, z: i32, surface: i32, slope: i32) BlockId {
+/// The top block of the column at (x, z) of biome `b`, with surface height `surface`
+/// and `slope` (`slopeOf`): sand on beaches and the sea floor, bare rock on cliffs,
+/// then whatever a relief biome claims (snow, rock and scree up high), then the base
+/// biome's ground.
+fn topBlock(self: Terrain, x: i32, z: i32, surface: i32, slope: i32, b: biome.Id) BlockId {
     if (surface <= sea_level + 1) return .sand;
     if (slope >= cliff_slope) return .stone;
-    if (surface < treeline - alpine_jitter) return .grass;
-    const fx: f32 = @floatFromInt(x);
-    const fz: f32 = @floatFromInt(z);
-    // ragged edges: snowfields and the treeline reach up and down the slopes in tongues
-    const ragged = self.fbm(fx / 24, fz / 24, 2, 70);
-    const jitter: i32 = @intFromFloat((ragged - 0.5) * 2 * alpine_jitter);
-    if (surface >= snow_line + jitter) return .snow;
-    if (surface < treeline + jitter) return .grass;
-    const scree = self.fbm(fx / scree_scale, fz / scree_scale, 2, 71);
-    return if (scree > scree_threshold) .gravel else .stone;
+    const col: biome.Column = .{ .x = x, .z = z, .surface = surface, .slope = slope };
+    for (biome.relief) |r| {
+        if (r.top(self, col)) |top| return top;
+    }
+    return biome.get(b).top(self, col);
 }
 
 const stone_depth = 10;
 
-/// The block at (x, y, z) of a column with surface height `surface` and top block
-/// `top`, before caves and trees: `blockAt`, with deepstone and bedrock deep down.
-fn ground(self: Terrain, x: i32, y: i32, z: i32, surface: i32, top: BlockId) BlockId {
-    const b = blockAt(y, surface, top);
+/// The block at (x, y, z) of a column of biome `biome_id` with surface height `surface`
+/// and top block `top`, before caves and trees: `blockAt`, with deepstone and bedrock
+/// deep down.
+fn ground(
+    self: Terrain,
+    x: i32,
+    y: i32,
+    z: i32,
+    surface: i32,
+    top: BlockId,
+    biome_id: biome.Id,
+) BlockId {
+    const b = blockAt(y, surface, top, biome_id);
     if (b != .stone or y >= deepstone_line) return b;
     if (y < world_bottom + bedrock_layers) {
         // always at the bottom, thinning out above it
@@ -489,11 +409,13 @@ fn ground(self: Terrain, x: i32, y: i32, z: i32, surface: i32, top: BlockId) Blo
     return if (self.hash3(x, y, z, 21) % (deepstone_line + 1) < below) .deepstone else .stone;
 }
 
-/// The block at height `y` of a column with surface height `surface` and top block `top`.
-fn blockAt(y: i32, surface: i32, top: BlockId) BlockId {
+/// The block at height `y` of a column of biome `b` with surface height `surface` and
+/// top block `top`.
+fn blockAt(y: i32, surface: i32, top: BlockId, b: biome.Id) BlockId {
     if (y > surface) return if (y <= sea_level) .water else .air;
     if (y == surface) return top;
     const depth = surface - y;
+    if (biome.get(b).subsurface(top, depth)) |under| return under;
     return switch (top) {
         .sand => if (depth < 4) .sand else if (depth < stone_depth) .gravel else .stone,
         .grass => if (depth < 4) .dirt else .stone,
@@ -513,7 +435,7 @@ pub const Tree = struct {
     height: i32,
     kind: Kind,
 
-    pub const Kind = enum { oak, spruce };
+    pub const Kind = enum { oak, spruce, palm };
 
     /// y of the highest block
     pub fn top(self: Tree) i32 {
@@ -523,29 +445,47 @@ pub const Tree = struct {
 
 /// Trees sit on a jittered grid with at most one per `tree_cell`² cell.
 const tree_cell = 6;
-/// Largest horizontal canopy radius.
-const tree_reach = 3;
-/// Grass above this tends to grow spruces instead of oaks.
-const spruce_line = 54;
-/// Upper bound of trees overlapping one column: cells spanned by the column plus reach.
+/// Largest horizontal reach of a tree from its trunk column: a palm's lean plus its
+/// fronds.
+const tree_reach = 4;
+/// Upper bound of trees with a block in one column of blocks.
+const max_point_trees = blk: {
+    const span = (2 * tree_reach + tree_cell - 1) / tree_cell + 1;
+    break :blk span * span;
+};
+/// Upper bound of trees overlapping one chunk column: cells spanned by the column plus reach.
 const max_column_trees = blk: {
     const span = (Chunk.size + 2 * tree_reach + tree_cell - 2) / tree_cell + 1;
     break :blk span * span;
 };
 
 /// Chance in [0, 1) that a tree cell around (x, z), with surface height `surface`,
-/// holds a tree: dense forests where the low-frequency forest noise is high, a
-/// scattering of trees elsewhere, thinning out on the way up to the treeline.
+/// holds a tree: up to the biome there, thinning out on the way up to the treeline.
 pub fn forestCover(self: Terrain, x: i32, z: i32, surface: i32) f32 {
-    const n = self.fbm(@as(f32, @floatFromInt(x)) / 180, @as(f32, @floatFromInt(z)) / 180, 2, 2);
-    const t = std.math.clamp((n - 0.45) / 0.2, 0, 1);
-    const cover = @max(smooth(t) * 0.8, 0.04);
-    const below_treeline: f32 = @floatFromInt(treeline - surface);
-    return cover * std.math.clamp(below_treeline / treeline_thinning, 0.15, 1);
+    return treeCover(self, biome.get(self.biomeAt(x, z)), x, z, surface);
 }
 
-/// Forests thin out over this many blocks below the treeline.
-const treeline_thinning = 30;
+fn treeCover(self: Terrain, b: *const biome.Biome, x: i32, z: i32, surface: i32) f32 {
+    var cover = b.tree_cover(self, x, z, surface);
+    for (biome.relief) |r| cover *= r.tree_thinning(surface);
+    return cover;
+}
+
+/// The block distant terrain shows on a column at (x, z) with surface height `surface`
+/// and top block `top`, where its trees are dense, if they are.
+pub fn canopyAt(
+    self: Terrain,
+    x: i32,
+    z: i32,
+    surface: i32,
+    top: BlockId,
+    dense: f32,
+) ?BlockId {
+    const b = biome.get(self.biomeAt(x, z));
+    const canopy = b.lod_canopy orelse return null;
+    if (!b.growsTreesOn(top)) return null;
+    return if (self.treeCover(b, x, z, surface) > dense) canopy else null;
+}
 
 /// The tree of grid cell (cx, cz), if it has one.
 fn treeInCell(self: Terrain, cx: i32, cz: i32, spheres: ?[]const Sphere) ?Tree {
@@ -553,22 +493,35 @@ fn treeInCell(self: Terrain, cx: i32, cz: i32, spheres: ?[]const Sphere) ?Tree {
     const x = cx * tree_cell + @as(i32, @intCast(h % tree_cell));
     const z = cz * tree_cell + @as(i32, @intCast((h >> 8) % tree_cell));
     const roll = @as(f32, @floatFromInt((h >> 16) & 0xffff)) / (1 << 16);
+    const b_id = self.biomeAt(x, z);
+    const b = biome.get(b_id);
     // the most a cell can have, before looking at its height
-    if (roll >= self.forestCover(x, z, treeline - treeline_thinning)) return null;
+    if (roll >= b.tree_cover(self, x, z, null)) return null;
     const surface = self.height(x, z);
-    if (roll >= self.forestCover(x, z, surface)) return null;
-    if (self.surfaceAt(x, z, surface) != .grass) return null;
+    // not under water (sand on the sea floor may be tree ground)
+    if (surface < sea_level) return null;
+    if (roll >= self.treeCover(b, x, z, surface)) return null;
+    const neighbors = [4]i32{
+        self.height(x - 1, z),
+        self.height(x + 1, z),
+        self.height(x, z - 1),
+        self.height(x, z + 1),
+    };
+    const slope = slopeOf(surface, neighbors);
+    if (!b.growsTreesOn(self.topBlock(x, z, surface, slope, b_id))) return null;
     // not over a cave entrance
     if (self.carved(x, surface, z, spheres)) return null;
-    // a ragged band where the two kinds mix
-    const spruce = surface + @as(i32, @intCast((h >> 32) % 12)) > spruce_line;
+    const kind = b.tree_kind(self, .{ .x = x, .z = z, .surface = surface, .slope = slope }, h);
     const extra: i32 = @intCast((h >> 40) % 4);
     return .{
         .x = x,
         .z = z,
         .base = surface + 1,
-        .height = if (spruce) 6 + extra else 4 + @min(extra, 2),
-        .kind = if (spruce) .spruce else .oak,
+        .height = switch (kind) {
+            .oak => 4 + @min(extra, 2),
+            .spruce, .palm => 6 + extra,
+        },
+        .kind = kind,
     };
 }
 
@@ -602,6 +555,7 @@ fn treesNear(
 fn treeBlock(self: Terrain, t: Tree, x: i32, y: i32, z: i32) ?BlockId {
     const dx = x - t.x;
     const dz = z - t.z;
+    if (t.kind == .palm) return self.palmBlock(t, dx, y, dz);
     if (dx == 0 and dz == 0 and y >= t.base and y < t.top()) return .log;
     // layers below the top of the canopy
     const d = t.top() - y;
@@ -625,7 +579,33 @@ fn treeBlock(self: Terrain, t: Tree, x: i32, y: i32, z: i32) ?BlockId {
             if (dx * dx + dz * dz > @max(r * r + r - 1, 0)) return null;
             return .leaves;
         },
+        .palm => unreachable,
     }
+}
+
+/// The block palm `t` puts at (`dx`, y, `dz`) from its trunk column, if any: a trunk
+/// whose upper half leans one block to a side, under a crown of fronds, four straight
+/// ones three blocks long and four diagonal ones two long, drooping at their tips.
+fn palmBlock(self: Terrain, t: Tree, dx: i32, y: i32, dz: i32) ?BlockId {
+    const lean_dirs = [4][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
+    const lean = lean_dirs[self.hash(t.x, t.z, 5) % 4];
+    const bend = t.base + @divFloor(t.height, 2);
+    if (y >= t.base and y < t.top()) {
+        const trunk = if (y >= bend) lean else [2]i32{ 0, 0 };
+        if (dx == trunk[0] and dz == trunk[1]) return .palm_log;
+    }
+    // around the top of the trunk
+    const ax: i32 = @intCast(@abs(dx - lean[0]));
+    const az: i32 = @intCast(@abs(dz - lean[1]));
+    const straight = ax == 0 or az == 0;
+    const diagonal = ax == az;
+    return switch (t.top() - y) {
+        // a tuft over the trunk, and the fronds reaching out
+        0 => if ((straight and ax + az <= 2) or (diagonal and ax == 1)) .palm_fronds else null,
+        // their tips, one lower
+        1 => if ((straight and ax + az == 3) or (diagonal and ax == 2)) .palm_fronds else null,
+        else => null,
+    };
 }
 
 /// Ore that veins of `block` are made of, in the y range `lo`..`hi` (inclusive). Each
@@ -1075,7 +1055,7 @@ fn fbm3(self: Terrain, x: f32, y: f32, z: f32, octaves: u32, salt: u64) f32 {
 }
 
 /// Perlin-style gradient noise with the 12 cube edge gradients, in about [-1, 1].
-fn gradientNoise(self: Terrain, x: f32, y: f32, z: f32, salt: u64) f32 {
+pub fn gradientNoise(self: Terrain, x: f32, y: f32, z: f32, salt: u64) f32 {
     const x0 = @floor(x);
     const y0 = @floor(y);
     const z0 = @floor(z);
@@ -1137,7 +1117,7 @@ fn fade(t: f32) f32 {
 }
 
 /// Fractal Brownian motion over value noise, normalized to [0, 1).
-fn fbm(self: Terrain, x: f32, z: f32, octaves: u32, salt: u64) f32 {
+pub fn fbm(self: Terrain, x: f32, z: f32, octaves: u32, salt: u64) f32 {
     var sum: f32 = 0;
     var amplitude: f32 = 1;
     var total: f32 = 0;
@@ -1151,7 +1131,7 @@ fn fbm(self: Terrain, x: f32, z: f32, octaves: u32, salt: u64) f32 {
     return sum / total;
 }
 
-fn valueNoise(self: Terrain, x: f32, z: f32, salt: u64) f32 {
+pub fn valueNoise(self: Terrain, x: f32, z: f32, salt: u64) f32 {
     const x0 = @floor(x);
     const z0 = @floor(z);
     const ix: i64 = @intFromFloat(x0);
@@ -1165,7 +1145,7 @@ fn valueNoise(self: Terrain, x: f32, z: f32, salt: u64) f32 {
     return std.math.lerp(std.math.lerp(a, b, tx), std.math.lerp(c, d, tx), tz);
 }
 
-fn smooth(t: f32) f32 {
+pub fn smooth(t: f32) f32 {
     return t * t * (3 - 2 * t);
 }
 
@@ -1175,7 +1155,7 @@ fn lattice(self: Terrain, x: i64, z: i64, salt: u64) f32 {
 }
 
 /// A cheaper hash than `hash` for the many lattice points of 3D noise: one mixing round.
-fn hash3(self: Terrain, x: i64, y: i64, z: i64, salt: u64) u64 {
+pub fn hash3(self: Terrain, x: i64, y: i64, z: i64, salt: u64) u64 {
     var h: u64 = self.seed ^ (salt *% 0x9e3779b97f4a7c15);
     h ^= @as(u64, @bitCast(x)) *% 0xbf58476d1ce4e5b9;
     h ^= @as(u64, @bitCast(y)) *% 0xd6e8feb86659fd93;
@@ -1186,7 +1166,7 @@ fn hash3(self: Terrain, x: i64, y: i64, z: i64, salt: u64) u64 {
     return h;
 }
 
-fn hash(self: Terrain, x: i64, z: i64, salt: u64) u64 {
+pub fn hash(self: Terrain, x: i64, z: i64, salt: u64) u64 {
     var h: u64 = self.seed ^ (salt *% 0x9e3779b97f4a7c15);
     h ^= @as(u64, @bitCast(x)) *% 0xbf58476d1ce4e5b9;
     h = std.math.rotl(u64, h, 31);
@@ -1818,5 +1798,167 @@ test "mountain chunks match the per-block function" {
                 }
             }
         }
+    }
+}
+
+/// A chunk column well inside base biome `id` (where it has all the weight), as near
+/// (0, 0) as the search finds one; with `coast`, one whose middle is within a block
+/// of the sea level.
+fn testBiomeColumn(terrain: Terrain, id: biome.Id, coast: bool) ?[2]i32 {
+    const step = 4;
+    var ring: i32 = 0;
+    while (ring < 300) : (ring += 1) {
+        var cz = -ring;
+        while (cz <= ring) : (cz += 1) {
+            var cx = -ring;
+            while (cx <= ring) : (cx += if (@abs(cz) == ring) 1 else 2 * ring) {
+                const x = cx * step * Chunk.size + Chunk.size / 2;
+                const z = cz * step * Chunk.size + Chunk.size / 2;
+                const w = biome.weights(terrain, @floatFromInt(x), @floatFromInt(z));
+                const by_sea = @abs(terrain.height(x, z) - sea_level) <= 1;
+                const inside = w[@backingInt(id)] == 1;
+                if (inside and (!coast or by_sea)) return .{ cx * step, cz * step };
+                if (ring == 0) break;
+            }
+        }
+    }
+    return null;
+}
+
+test "every base biome shows up, and its chunks match the per-block function" {
+    const terrain: Terrain = .{ .seed = 7 };
+    const blocks = try std.testing.allocator.create(Chunk.Blocks);
+    defer std.testing.allocator.destroy(blocks);
+    const map = try std.testing.allocator.create(Heightmap);
+    defer std.testing.allocator.destroy(map);
+    for (std.enums.values(biome.Id)) |id| {
+        const column = testBiomeColumn(terrain, id, false) orelse return error.BiomeNotFound;
+        terrain.heightmap(column[0], column[1], map);
+        for (map.biomes) |row| {
+            for (row) |b| try std.testing.expectEqual(id, b);
+        }
+        const spheres = try TestSpheres.init(terrain, map);
+        defer spheres.deinit();
+        // trees grow on their biome's ground, above the sea
+        for (map.trees[0..map.tree_count]) |t| {
+            const ground_block = terrain.blockWith(t.x, t.base - 1, t.z, spheres.slice());
+            try std.testing.expect(biome.get(terrain.biomeAt(t.x, t.z)).growsTreesOn(ground_block));
+            try std.testing.expect(t.base > sea_level);
+        }
+        var cy = @divFloor(@min(map.min, sea_level), Chunk.size);
+        while (cy <= @divFloor(map.top, Chunk.size)) : (cy += 1) {
+            var caves: Caves = undefined;
+            switch (terrain.classify(cy, map, &caves)) {
+                .uniform => |b| @memset(blocks, b),
+                .mixed => terrain.fill(cy, map, &caves, blocks),
+            }
+            // every other layer, to keep the test quick
+            var y: usize = 0;
+            while (y < Chunk.size) : (y += 2) {
+                for (0..Chunk.size) |z| {
+                    for (0..Chunk.size) |x| {
+                        try std.testing.expectEqual(
+                            terrain.blockWith(
+                                map.x + @as(i32, @intCast(x)),
+                                cy * Chunk.size + @as(i32, @intCast(y)),
+                                map.z + @as(i32, @intCast(z)),
+                                spheres.slice(),
+                            ),
+                            blocks[Chunk.index(x, y, z)],
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "tropical coasts have broad beaches, shallow lagoons and leaning palms" {
+    const terrain: Terrain = .{ .seed = 7 };
+    const blocks = try std.testing.allocator.create(Chunk.Blocks);
+    defer std.testing.allocator.destroy(blocks);
+    const map = try std.testing.allocator.create(Heightmap);
+    defer std.testing.allocator.destroy(map);
+    const start = testBiomeColumn(
+        terrain,
+        .@"tropical coast",
+        true,
+    ) orelse return error.BiomeNotFound;
+
+    var beach: usize = 0;
+    var lagoon: usize = 0;
+    var deep: usize = 0;
+    var palms: usize = 0;
+    var logs: usize = 0;
+    var fronds: usize = 0;
+    var dz: i32 = -2;
+    while (dz <= 2) : (dz += 1) {
+        var dx: i32 = -2;
+        while (dx <= 2) : (dx += 1) {
+            terrain.heightmap(start[0] + dx, start[1] + dz, map);
+            for (map.heights, map.surfaces, map.biomes) |hs, ss, bs| {
+                for (hs, ss, bs) |h, s, b| {
+                    if (b != .@"tropical coast") continue;
+                    if (s == .sand and h > sea_level + 1) beach += 1;
+                    if (h < sea_level and h >= sea_level - 4) lagoon += 1;
+                    if (h < sea_level - 4) deep += 1;
+                }
+            }
+            // the area may reach past the coast, where other trees grow
+            for (map.trees[0..map.tree_count]) |t| {
+                const tropical = terrain.biomeAt(t.x, t.z) == .@"tropical coast";
+                try std.testing.expectEqual(tropical, t.kind == .palm);
+                if (tropical) palms += 1;
+            }
+            var cy: i32 = @divFloor(sea_level, Chunk.size);
+            while (cy <= @divFloor(map.top, Chunk.size)) : (cy += 1) {
+                var caves: Caves = undefined;
+                if (terrain.classify(cy, map, &caves) != .mixed) continue;
+                terrain.fill(cy, map, &caves, blocks);
+                for (blocks) |b| {
+                    if (b == .palm_log) logs += 1;
+                    if (b == .palm_fronds) fronds += 1;
+                }
+            }
+        }
+    }
+    try std.testing.expect(beach > 0);
+    // the shelf keeps most of the sea shallow
+    try std.testing.expect(lagoon > deep);
+    try std.testing.expect(palms > 0);
+    try std.testing.expect(fronds > logs and logs > 0);
+}
+
+test "palms lean one block, and every block stays within reach of the trunk" {
+    const terrain: Terrain = .{ .seed = 3 };
+    for (0..16) |i| {
+        const t: Tree = .{
+            .x = @intCast(i * 37),
+            .z = 5,
+            .base = 30,
+            .height = 6 + @as(i32, @intCast(i % 4)),
+            .kind = .palm,
+        };
+        var trunk_top: ?[2]i32 = null;
+        var count: usize = 0;
+        var y = t.base - 1;
+        while (y <= t.top() + 1) : (y += 1) {
+            var dz: i32 = -tree_reach - 1;
+            while (dz <= tree_reach + 1) : (dz += 1) {
+                var dx: i32 = -tree_reach - 1;
+                while (dx <= tree_reach + 1) : (dx += 1) {
+                    const b = terrain.treeBlock(t, t.x + dx, y, t.z + dz) orelse continue;
+                    count += 1;
+                    try std.testing.expect(@abs(dx) <= tree_reach and @abs(dz) <= tree_reach);
+                    try std.testing.expect(y >= t.base and y <= t.top());
+                    if (b == .palm_log and y == t.top() - 1) trunk_top = .{ dx, dz };
+                    if (b == .palm_log and y == t.base) try std.testing.expect(dx == 0 and dz == 0);
+                }
+            }
+        }
+        const lean = trunk_top orelse return error.NoTrunk;
+        try std.testing.expectEqual(@as(u32, 1), @abs(lean[0]) + @abs(lean[1]));
+        // trunk, tuft, 4 × 3 straight and 4 × 2 diagonal fronds
+        try std.testing.expectEqual(@as(usize, @intCast(t.height)) + 1 + 12 + 8, count);
     }
 }
