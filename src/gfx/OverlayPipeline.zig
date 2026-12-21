@@ -18,7 +18,7 @@ const Vertex = sprites.Vertex;
 const OverlayPipeline = @This();
 
 /// vertices per frame
-const capacity = 1 << 15;
+const capacity = 1 << 17;
 
 /// See overlay.vert.
 const PushConstants = extern struct {
@@ -33,6 +33,9 @@ pub const Pass = enum {
     decal,
     /// window pixels over everything (the HUD)
     screen,
+    /// window pixels with depth, tested and written: the figure on the inventory
+    /// screen (see `clearDepth`)
+    figure,
 };
 
 device: vk.DeviceProxy,
@@ -142,7 +145,7 @@ fn createPipelines(
             // reverse-Z: hidden behind closer geometry
             .depth_compare = .greater_or_equal,
             .depth_test = pass != .screen,
-            .depth_write = pass == .world,
+            .depth_write = pass == .world or pass == .figure,
             .blend = true,
             .vertex_input = &vertex_input,
         }));
@@ -175,6 +178,21 @@ pub fn batch(self: *const OverlayPipeline, frame: usize) sprites.Batch {
     return .{ .vertices = self.buffers[frame].slice(Vertex) };
 }
 
+/// Clears the depth in a rectangle of window pixels, for the `figure` pass to draw
+/// into over what's there.
+pub fn clearDepth(self: *const OverlayPipeline, cmd: vk.CommandBuffer, rect: vk.Rect2D) void {
+    self.device.cmdClearAttachments(cmd, &.{.{
+        .aspect_mask = .{ .depth = true },
+        .color_attachment = 0,
+        // reverse-Z: 0 is infinitely far away
+        .clear_value = .{ .depth_stencil = .{ .depth = 0, .stencil = 0 } },
+    }}, &.{.{
+        .rect = rect,
+        .base_array_layer = 0,
+        .layer_count = 1,
+    }});
+}
+
 /// Draws `range` of `frame`'s batch. Viewport and scissor are expected to be set
 /// already (`VoxelPipeline.bind` does that).
 pub fn draw(
@@ -200,7 +218,7 @@ pub fn draw(
     device.cmdBindVertexBuffers(cmd, 0, &.{self.buffers[frame].handle}, &.{0});
     const w: f32 = @floatFromInt(@max(extent.width, 1));
     const h: f32 = @floatFromInt(@max(extent.height, 1));
-    const push: PushConstants = .{ .params = .{ 2 / w, 2 / h, if (pass == .screen) 1 else 0, 0 } };
+    const push: PushConstants = .{ .params = .{ 2 / w, 2 / h, if (pass == .screen or pass == .figure) 1 else 0, 0 } };
     device.cmdPushConstants(
         cmd,
         self.layout,

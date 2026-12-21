@@ -39,6 +39,10 @@ pub const State = struct {
     name_len: usize = "player".len,
     address_buf: [64]u8 = preset(64, "127.0.0.1"),
     address_len: usize = "127.0.0.1".len,
+    /// the skins in assets/skins, by file name without `.png`; `skin` is the one worn,
+    /// 0 for the built-in one and `i + 1` for `skins[i]`
+    skins: []const []const u8 = &.{},
+    skin: usize = 0,
     /// a line for the player, such as why the last game ended; shown on the next screen
     notice_buf: [160]u8 = undefined,
     notice_len: usize = 0,
@@ -49,6 +53,11 @@ pub const State = struct {
 
     pub fn address(self: *const State) []const u8 {
         return self.address_buf[0..self.address_len];
+    }
+
+    /// The name of the skin worn, or null for the built-in one.
+    pub fn skinName(self: *const State) ?[]const u8 {
+        return if (self.skin == 0 or self.skin > self.skins.len) null else self.skins[self.skin - 1];
     }
 
     pub fn notice(self: *const State) []const u8 {
@@ -104,6 +113,8 @@ pub const Action = union(enum) {
     open_lan,
     /// join the game at `State.address` as `State.name`
     join,
+    /// another skin was picked (`State.skin`)
+    skin_changed,
     /// stop joining
     cancel_join,
     /// leave someone else's game, for the title screen
@@ -361,6 +372,8 @@ fn joinScreen(ui: *Ui, state: *State, col: *Column, net: Net, action: *Action) v
         );
     }
     col.skip(ui.px(8));
+    skinRow(ui, state, col, label_w, action);
+    col.skip(ui.px(8));
     {
         const row = col.take(ui.px(button_height));
         ui.label(.{ .x = row.x, .y = row.y, .w = label_w, .h = row.h }, theme.text_dim, "Address");
@@ -446,6 +459,8 @@ fn paused(
         peaceful_label,
     )) action.* = .toggle_peaceful;
     col.skip(gap);
+    skinRow(ui, state, col, ui.px(80), action);
+    col.skip(gap);
     if (ui.button(id("controls"), col.take(ui.px(button_height)), "Controls", .normal)) {
         openControls(ui, state, .paused);
     }
@@ -468,6 +483,49 @@ fn paused(
     }
     col.skip(gap);
     if (ui.button(id("quit_game"), col.take(ui.px(button_height)), "Quit game", .normal)) action.* = .quit;
+}
+
+/// "Skin  < name >": steps through the skins in assets/skins and the built-in one.
+fn skinRow(ui: *Ui, state: *State, col: *Column, label_w: f32, action: *Action) void {
+    const row = col.take(ui.px(button_height));
+    const arrow_w = ui.px(44);
+    ui.label(.{
+        .x = row.x,
+        .y = row.y,
+        .w = label_w,
+        .h = row.h,
+    }, theme.text_dim, "Skin");
+    const count = state.skins.len + 1;
+    const prev: Rect = .{
+        .x = row.x + label_w,
+        .y = row.y,
+        .w = arrow_w,
+        .h = row.h,
+    };
+    const next: Rect = .{
+        .x = row.x + row.w - arrow_w,
+        .y = row.y,
+        .w = arrow_w,
+        .h = row.h,
+    };
+    if (ui.button(id("skin_prev"), prev, "<", .normal)) {
+        state.skin = (state.skin + count - 1) % count;
+        action.* = .skin_changed;
+    }
+    if (ui.button(id("skin_next"), next, ">", .normal)) {
+        state.skin = (state.skin + 1) % count;
+        action.* = .skin_changed;
+    }
+    const name = state.skinName() orelse if (state.skins.len == 0)
+        "Default (none in assets/skins)"
+    else
+        "Default";
+    ui.textCentered(.{
+        .x = prev.x + arrow_w,
+        .y = row.y,
+        .w = next.x - prev.x - arrow_w,
+        .h = row.h,
+    }, 18, theme.text, name);
 }
 
 fn heading(ui: *Ui, col: *Column, text: []const u8) void {

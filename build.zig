@@ -76,7 +76,18 @@ pub fn build(b: *std.Build) !void {
     const shaders_step = b.step("shaders", "Compile the shaders and install them");
     for (shader_sources) |source| shaders_step.dependOn(addShader(b, optimize, source));
     b.getInstallStep().dependOn(shaders_step);
+    // tools/fetch_skin.zig: `zig build skin` (below), and installing the skins
+    const skin_mod = b.createModule(.{ .root_source_file = b.path("src/gfx/skin.zig") });
+    const fetch_skin_mod = b.createModule(.{
+        .root_source_file = b.path("tools/fetch_skin.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "skin", .module = skin_mod }},
+    });
+    const fetch_skin = b.addExecutable(.{ .name = "fetch_skin", .root_module = fetch_skin_mod });
+    // the player skins in assets/skins go with the textures
     const textures_install = installTextures(b);
+    textures_install.dependOn(installSkins(b, fetch_skin, null));
     b.getInstallStep().dependOn(textures_install);
 
     const exe = if (hot)
@@ -134,6 +145,20 @@ pub fn build(b: *std.Build) !void {
     textures_reinstall.dependOn(&update_atlas.step);
     textures_step.dependOn(textures_reinstall);
 
+    // `zig build skin -- <skin page URL | PNG URL | PNG file> [name]` saves a Minecraft
+    // skin to assets/skins (git-ignored) and installs the skins
+    const fetch_skin_run = b.addRunArtifact(fetch_skin);
+    fetch_skin_run.setCwd(b.path("."));
+    fetch_skin_run.addArg("assets/skins");
+    fetch_skin_run.addPassthruArgs();
+    // it downloads: always run it
+    fetch_skin_run.has_side_effects = true;
+    const skin_step = b.step(
+        "skin",
+        "Save a Minecraft skin to assets/skins: zig build skin -- <skin page URL | PNG URL | PNG file> [name]",
+    );
+    skin_step.dependOn(installSkins(b, fetch_skin, &fetch_skin_run.step));
+
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
     run_cmd.addPassthruArgs();
@@ -153,6 +178,8 @@ pub fn build(b: *std.Build) !void {
     });
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
+    const fetch_skin_tests = b.addTest(.{ .root_module = fetch_skin_mod });
+    test_step.dependOn(&b.addRunArtifact(fetch_skin_tests).step);
 }
 
 /// GLSL sources compiled to `bin/assets/shaders/<name>.spv`; src/gfx/AssetWatch.zig
@@ -299,6 +326,27 @@ fn installTextures(b: *std.Build) *std.Build.Step {
         .source_dir = b.path("assets/textures"),
         .install_dir = .bin,
         .install_subdir = "assets/textures",
+    }).step;
+}
+
+/// Copies the PNGs in `assets/skins` (git-ignored, maybe missing) to
+/// `bin/assets/skins`, through tools/fetch_skin.zig's `--collect`, after `after`
+/// (which may add one). Runs every build, since the build can't see the folder change.
+fn installSkins(
+    b: *std.Build,
+    fetch_skin: *std.Build.Step.Compile,
+    after: ?*std.Build.Step,
+) *std.Build.Step {
+    const collect = b.addRunArtifact(fetch_skin);
+    collect.setCwd(b.path("."));
+    collect.addArg("--collect");
+    const dir = collect.addOutputDirectoryArg("skins");
+    collect.has_side_effects = true;
+    if (after) |step| collect.step.dependOn(step);
+    return &b.addInstallDirectory(.{
+        .source_dir = dir,
+        .install_dir = .bin,
+        .install_subdir = "assets/skins",
     }).step;
 }
 

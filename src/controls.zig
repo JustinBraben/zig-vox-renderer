@@ -27,6 +27,7 @@ pub const Action = enum {
     toggle_fly,
     toggle_mode,
     toggle_peaceful,
+    camera_view,
     pause,
     debug_window,
 
@@ -88,6 +89,7 @@ const infos = blk: {
         .toggle_fly => .{ .name = "Toggle flying (creative)", .category = .game, .default = .{ .key = .f } },
         .toggle_mode => .{ .name = "Survival / creative", .category = .game, .default = .{ .key = .g } },
         .toggle_peaceful => .{ .name = "Toggle peaceful", .category = .game, .default = .{ .key = .p } },
+        .camera_view => .{ .name = "First / third person", .category = .game, .default = .{ .key = .f5 } },
         .pause => .{ .name = "Pause / close", .category = .game, .fixed = "Esc" },
         .debug_window => .{ .name = "Debug window", .category = .game, .default = .{ .key = .f3 } },
     };

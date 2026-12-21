@@ -3,12 +3,14 @@
 //!
 //! One player hosts: their game's `World` is the one that counts, and a `Server` beside
 //! it lets others join. Each player moves themselves and says where they are; the host
-//! orders block edits and passes them on. Inventories, health, shades, dropped items and
+//! orders block edits and passes them on. Everyone's skin (a PNG) is passed round too.
+//! Inventories, health, shades, dropped items and
 //! chests stay each player's own for now.
 
 const std = @import("std");
 const cs = @import("client_server");
 const BlockId = @import("../world.zig").block.BlockId;
+const skin = @import("../gfx/skin.zig");
 
 pub const ClientId = cs.ClientId;
 pub const DisconnectReason = cs.DisconnectReason;
@@ -19,6 +21,8 @@ pub const default_port = 7777;
 /// at most this many players besides the host: their poses must fit one packet
 pub const max_clients = 16;
 pub const max_name_len = 16;
+/// largest skin PNG passed on; a 64×64 one is a few KiB
+pub const max_skin_len = 32 * 1024;
 
 /// The host isn't a client of its own server; it goes by this id in `players`.
 pub const host_id: ClientId = .{ .index = 0xffff, .generation = 0xffff };
@@ -47,6 +51,9 @@ pub const ClientMsg = union(enum(u8)) {
     /// the player dug or placed a block; the host applies it and passes it on to
     /// everyone, the sender too, so edits to the same block end the same everywhere
     set_block: Edit = 1,
+    /// the player's skin, a PNG (empty for the built-in one); the host passes it on.
+    /// Sent once ready, and again when it changes
+    skin: []const u8 = 2,
 };
 
 pub const Welcome = struct {
@@ -68,6 +75,12 @@ pub const ChunkData = struct {
 pub const Player = struct {
     id: ClientId,
     name: []const u8,
+};
+
+pub const Skin = struct {
+    id: ClientId,
+    /// a PNG, or empty for the built-in skin
+    png: []const u8,
 };
 
 pub const PlayerPose = struct {
@@ -98,11 +111,13 @@ pub const ServerMsg = union(enum(u8)) {
     /// everyone's poses, the host's included; sequenced, all in one message so the
     /// newest always has every player
     players: Players = 6,
+    /// someone's skin, the host's too (sent to a new player for everyone there already)
+    skin: Skin = 7,
 };
 
 pub const Net = cs.Protocol(.{
     .id = "VOX1".*,
-    .version = 1,
+    .version = 2,
     .Join = Join,
     .ClientMsg = ClientMsg,
     .ServerMsg = ServerMsg,
@@ -122,6 +137,12 @@ pub fn validName(name: []const u8) bool {
         if (char != ' ') blank = false;
     }
     return !blank;
+}
+
+/// Whether `png` may be passed on as a skin: empty, or a PNG of a skin's size within
+/// `max_skin_len`. Decoding it may still fail; then the built-in skin is shown.
+pub fn validSkin(png: []const u8) bool {
+    return png.len == 0 or (png.len <= max_skin_len and skin.looksLikeSkin(png));
 }
 
 /// An address to join, as typed: an IP address or "localhost", with an optional port
@@ -188,6 +209,8 @@ test "messages survive encoding" {
     _ = try roundTrip(ServerMsg, .ready);
     _ = try roundTrip(ServerMsg, .{ .joined = .{ .id = host_id, .name = "host" } });
     _ = try roundTrip(ServerMsg, .{ .left = .{ .index = 1, .generation = 2 } });
+    _ = try roundTrip(ClientMsg, .{ .skin = "\x89PNG" });
+    _ = try roundTrip(ServerMsg, .{ .skin = .{ .id = host_id, .png = "\x89PNG" } });
     const poses = [_]PlayerPose{
         .{ .id = host_id, .pose = .{
             .pos = .{ 1, 2, 3 },
@@ -232,6 +255,13 @@ test "names" {
     try testing.expect(!validName("   "));
     try testing.expect(!validName("seventeen chars!!"));
     try testing.expect(!validName("tab\there"));
+}
+
+test "skins" {
+    try testing.expect(validSkin(""));
+    try testing.expect(!validSkin("not a png"));
+    var big: [max_skin_len + 1]u8 = @splat(0);
+    try testing.expect(!validSkin(&big));
 }
 
 test "addresses" {

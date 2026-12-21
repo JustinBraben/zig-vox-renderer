@@ -19,6 +19,17 @@ pub const Vertex = extern struct {
 
 pub const no_texture = 0xffff_ffff;
 
+/// Set in a vertex's `layer` to sample the player skins (gfx/skin.zig) instead of the
+/// block textures: the low bits are the skin's slot.
+pub const skin_layer_bit = 0x8000_0000;
+
+pub fn skinLayer(slot: u32) u32 {
+    return skin_layer_bit | slot;
+}
+
+/// A part of a texture layer: left, top, right, bottom, 0..1.
+pub const UvRect = [4]f32;
+
 pub const white = rgba(255, 255, 255, 255);
 
 /// Vertices `first..first + count` of a batch.
@@ -40,7 +51,12 @@ pub const Batch = struct {
     /// A quad from its corners in order around the edge, starting at the one where the
     /// texture's top-left goes.
     pub fn quad(self: *Batch, corners: [4][3]f32, layer: u32, color: u32) void {
-        const uvs = [4][2]f32{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
+        self.quadUv(corners, .{ 0, 0, 1, 1 }, layer, color);
+    }
+
+    /// As `quad`, with `uv` of the texture across it instead of all of it.
+    pub fn quadUv(self: *Batch, corners: [4][3]f32, uv: UvRect, layer: u32, color: u32) void {
+        const uvs = [4][2]f32{ .{ uv[0], uv[1] }, .{ uv[2], uv[1] }, .{ uv[2], uv[3] }, .{ uv[0], uv[3] } };
         if (self.len + 6 > self.vertices.len) return;
         for ([6]usize{ 0, 1, 2, 0, 2, 3 }) |i| {
             self.vertices[self.len] = .{

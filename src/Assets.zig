@@ -1,5 +1,6 @@
 //! Files installed next to the executable under `assets/` (see build.zig): compiled
-//! shaders in `shaders/`, textures in `textures/`, the menus' baked font in `fonts/`. Paths are resolved against the
+//! shaders in `shaders/`, textures in `textures/`, the menus' baked font in `fonts/`,
+//! player skins in `skins/` (fetched with `zig build skin`, never in git). Paths are resolved against the
 //! executable's directory, so it runs from any working directory.
 
 const std = @import("std");
@@ -61,6 +62,37 @@ pub fn readShader(self: *const Assets, name: []const u8) ![]align(@alignOf(u32))
         log.err("reading assets/{s} failed: {s}", .{ path, @errorName(err) });
         return err;
     };
+}
+
+/// The skins in `assets/skins/`: their file names without `.png`, sorted. None when
+/// there's no such folder. Free with `freeNames`.
+pub fn listSkins(self: *const Assets) ![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    errdefer freeNames(self.gpa, names.items);
+    defer names.deinit(self.gpa);
+    const dir = self.dir.openDir(self.io, "skins", .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => return err,
+    };
+    defer dir.close(self.io);
+    var it = dir.iterate();
+    while (try it.next(self.io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".png")) continue;
+        const name = try self.gpa.dupe(u8, entry.name[0 .. entry.name.len - ".png".len]);
+        errdefer self.gpa.free(name);
+        try names.append(self.gpa, name);
+    }
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.lessThan);
+    return names.toOwnedSlice(self.gpa);
+}
+
+pub fn freeNames(gpa: Allocator, names: []const []const u8) void {
+    for (names) |name| gpa.free(name);
+    gpa.free(names);
 }
 
 /// Last change of `assets/<path>`, for noticing that it was rewritten.

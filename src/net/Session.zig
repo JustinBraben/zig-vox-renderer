@@ -5,6 +5,10 @@
 //! world arrives (`welcome`) and is ready to play (`ready`). See protocol.zig for what
 //! is shared.
 //!
+//! Skins: `setSkin` gives the player's own PNG, which goes to everyone; the others'
+//! arrive into `players` (`Remote.skin_png`), and `updateSkins` lends each of them a
+//! slot of the skin library to be drawn with.
+//!
 //! Lives on the heap and holds no function pointers, so it survives a hot reload: stop
 //! its tasks with `suspendTasks` before one and `resumeTasks` after.
 
@@ -20,7 +24,13 @@ const Edit = protocol.Edit;
 const figures = @import("figures.zig");
 const World = @import("../world.zig").World;
 const Chunk = @import("../world.zig").Chunk;
-const sprites = @import("../gfx.zig").sprites;
+const sprites = @import("../gfx/sprites.zig");
+const skin = @import("../gfx/skin.zig");
+
+comptime {
+    // a skin slot for everyone else: every client, and the host
+    std.debug.assert(skin.slot_count >= skin.own_slot + 1 + protocol.max_clients + 1);
+}
 
 const log = std.log.scoped(.net);
 
@@ -45,6 +55,10 @@ role: union(enum) {
 /// the other players, as last heard
 players: std.ArrayList(Remote) = .empty,
 last_pose_ns: i64 = 0,
+/// the player's own skin (a PNG, empty for the built-in one), and whether the others
+/// are still to be sent it
+own_skin: std.ArrayList(u8) = .empty,
+skin_unsent: bool = true,
 
 const Host = struct {
     server: *Net.Server,
@@ -90,6 +104,15 @@ pub const Remote = struct {
     name_len: usize = 0,
     poses: [history]Stamped = undefined,
     count: usize = 0,
+    /// their skin as heard (owned; empty for the built-in one), whether it changed
+    /// since `updateSkins`, and the slot it was given there
+    skin_png: []u8 = &.{},
+    skin_changed: bool = false,
+    skin_slot: u32 = skin.default_slot,
+    /// for the swing of their arms and legs: where and when they were last drawn
+    walk: figures.Walk = .{},
+    drawn_at: ?[3]f64 = null,
+    drawn_time: i64 = 0,
 
     const history = 16;
 
@@ -100,6 +123,17 @@ pub const Remote = struct {
 
     pub fn name(self: *const Remote) []const u8 {
         return self.name_buf[0..self.name_len];
+    }
+
+    fn setSkin(self: *Remote, gpa: Allocator, png: []const u8) !void {
+        const copy = try gpa.dupe(u8, png);
+        gpa.free(self.skin_png);
+        self.skin_png = copy;
+        self.skin_changed = true;
+    }
+
+    fn deinit(self: *Remote, gpa: Allocator) void {
+        gpa.free(self.skin_png);
     }
 
     fn setName(self: *Remote, text: []const u8) void {
@@ -196,7 +230,9 @@ pub fn destroy(self: *Session) void {
         },
         .client => |*c| c.client.destroy(),
     }
+    for (self.players.items) |*r| r.deinit(self.gpa);
     self.players.deinit(self.gpa);
+    self.own_skin.deinit(self.gpa);
     self.arena.deinit();
     self.gpa.destroy(self);
 }
@@ -215,6 +251,44 @@ pub fn resumeTasks(self: *Session) void {
         .client => |c| c.client.resumeTasks(),
     };
     result catch |err| log.err("restarting the network after the reload failed: {t}", .{err});
+}
+
+/// Wears the skin `png` (empty for the built-in one): it goes to everyone, now and
+/// whoever joins later. Too big or not a skin's PNG, the built-in one goes instead.
+pub fn setSkin(self: *Session, png: []const u8) !void {
+    self.own_skin.clearRetainingCapacity();
+    if (protocol.validSkin(png)) try self.own_skin.appendSlice(self.gpa, png);
+    self.skin_unsent = true;
+}
+
+/// Lends each other player whose skin changed a slot of `library`, set to their skin
+/// as `decoder.decode(png) !skin.Skin` reads it (the built-in one if it can't), and
+/// takes back the slots of those who left.
+pub fn updateSkins(self: *Session, library: *skin.Library, decoder: anytype) void {
+    for (self.players.items) |*r| {
+        if (!r.skin_changed) continue;
+        r.skin_changed = false;
+        const slot = library.slotFor(ownerKey(r.id)) orelse {
+            r.skin_slot = skin.default_slot;
+            continue;
+        };
+        r.skin_slot = slot;
+        const decoded = if (r.skin_png.len == 0) skin.default() else decoder.decode(r.skin_png) catch |err| blk: {
+            log.warn("{s}'s skin doesn't load: {t}", .{ r.name(), err });
+            break :blk skin.default();
+        };
+        library.set(slot, decoded);
+    }
+    for (library.owners, 0..) |owner, slot| {
+        const key = owner orelse continue;
+        for (self.players.items) |*r| {
+            if (ownerKey(r.id) == key) break;
+        } else library.release(@intCast(slot));
+    }
+}
+
+fn ownerKey(id: ClientId) u32 {
+    return @as(u32, id.index) << 16 | id.generation;
 }
 
 pub fn isHost(self: *const Session) bool {
@@ -304,6 +378,15 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
                 try ctx.world.setBlockAnywhere(edit.at[0], edit.at[1], edit.at[2], edit.id);
                 try self.passOn(h, edit);
             },
+            .skin => |png| {
+                if (!protocol.validSkin(png)) continue;
+                const r = self.remote(event.client) orelse continue;
+                try r.setSkin(self.gpa, png);
+                server.broadcastExcept(event.client, .reliable, .{ .skin = .{
+                    .id = event.client,
+                    .png = png,
+                } }) catch |err| log.warn("passing on a skin failed: {t}", .{err});
+            },
         },
         .disconnected => |reason| {
             const index = self.peerIndex(h, event.client) orelse continue;
@@ -321,6 +404,13 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
     };
 
     for (ctx.edits) |edit| try self.passOn(h, edit);
+    if (self.skin_unsent) {
+        self.skin_unsent = false;
+        server.broadcast(.reliable, .{ .skin = .{
+            .id = protocol.host_id,
+            .png = self.own_skin.items,
+        } }) catch |err| log.warn("sending the skin failed: {t}", .{err});
+    }
     for (h.peers.items) |*peer| self.continueSync(h, peer, ctx.world) catch |err| {
         log.err("sending the world failed: {t}", .{err});
         server.kick(peer.id, "the host couldn't send the world");
@@ -369,6 +459,16 @@ fn welcome(self: *Session, h: *Host, id: ClientId, name: []const u8, ctx: anytyp
         try server.send(id, .reliable, .{ .joined = .{ .id = r.id, .name = r.name() } });
     }
     try server.broadcastExcept(id, .reliable, .{ .joined = .{ .id = id, .name = name } });
+    // and what they look like
+    try server.send(
+        id,
+        .reliable,
+        .{ .skin = .{ .id = protocol.host_id, .png = self.own_skin.items } },
+    );
+    for (self.players.items) |*r| {
+        if (r.skin_png.len == 0) continue;
+        try server.send(id, .reliable, .{ .skin = .{ .id = r.id, .png = r.skin_png } });
+    }
 
     try h.peers.ensureUnusedCapacity(self.gpa, 1);
     try self.players.ensureUnusedCapacity(self.gpa, 1);
@@ -449,6 +549,11 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
                 if (self.remote(id)) |r| log.info("{s} left", .{r.name()});
                 self.removeRemote(id);
             },
+            .skin => |s| {
+                if (c.you != null and s.id.eql(c.you.?)) continue;
+                if (!protocol.validSkin(s.png)) continue;
+                try (try self.remoteOrAdd(s.id)).setSkin(self.gpa, s.png);
+            },
             .players => |players| {
                 ctx.setTimeOfDay(players.time_of_day);
                 for (players.poses) |p| {
@@ -469,6 +574,12 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
         for (ctx.edits) |edit| client.send(.reliable, .{ .set_block = edit }) catch |err| {
             log.warn("sending a block edit failed: {t}", .{err});
         };
+        if (self.skin_unsent) {
+            self.skin_unsent = false;
+            client.send(.reliable, .{ .skin = self.own_skin.items }) catch |err| {
+                log.warn("sending the skin failed: {t}", .{err});
+            };
+        }
         const now = client.serverTime() orelse 0;
         if (now - self.last_pose_ns >= pose_interval or now < self.last_pose_ns) {
             self.last_pose_ns = now;
@@ -497,11 +608,13 @@ fn describe(reason: protocol.DisconnectReason) []const u8 {
     };
 }
 
-/// Draws the other players where they were a moment ago.
+/// Draws the other players where they were a moment ago, in their skins from
+/// `library` (see `updateSkins`).
 pub fn drawPlayers(
-    self: *const Session,
+    self: *Session,
     batch: *sprites.Batch,
     camera: @Vector(3, f64),
+    library: *const skin.Library,
     light: anytype,
 ) void {
     const time = switch (self.role) {
@@ -515,7 +628,20 @@ pub fn drawPlayers(
     };
     for (self.players.items) |*r| {
         const pose = r.poseAt(time) orelse continue;
-        figures.draw(batch, camera, pose, light);
+        if (r.drawn_at) |was| {
+            const dx = pose.pos[0] - was[0];
+            const dz = pose.pos[2] - was[2];
+            const dt: f32 = @floatCast(@as(f64, @floatFromInt(time - r.drawn_time)) / std.time.ns_per_s);
+            r.walk.update(@floatCast(@sqrt(dx * dx + dz * dz)), dt);
+        }
+        r.drawn_at = pose.pos;
+        r.drawn_time = time;
+        const slot = r.skin_slot;
+        figures.drawPlayer(batch, camera, pose, r.walk, .{
+            .slot = slot,
+            .model = library.skins[slot].model,
+            .shell = &library.shells[slot],
+        }, light);
     }
 }
 
@@ -538,6 +664,7 @@ fn remoteOrAdd(self: *Session, id: ClientId) !*Remote {
 
 fn removeRemote(self: *Session, id: ClientId) void {
     for (self.players.items, 0..) |*r, i| if (r.id.eql(id)) {
+        r.deinit(self.gpa);
         _ = self.players.swapRemove(i);
         return;
     };
@@ -733,3 +860,64 @@ test "a second player with the same name is turned away" {
     try testing.expectEqualStrings("that name is taken", second.endReason());
     try testing.expectEqual(null, second_side.welcomed);
 }
+
+/// The start of a 64×64 PNG: as much as `protocol.validSkin` looks at.
+fn testSkinPng(comptime tag: u8) [25]u8 {
+    var png: [25]u8 = undefined;
+    @memcpy(png[0..8], "\x89PNG\r\n\x1a\n");
+    @memcpy(png[8..12], &[4]u8{ 0, 0, 0, 13 });
+    @memcpy(png[12..16], "IHDR");
+    std.mem.writeInt(u32, png[16..20], skin.size, .big);
+    std.mem.writeInt(u32, png[20..24], skin.size, .big);
+    png[24] = tag;
+    return png;
+}
+
+test "skins go both ways and get a slot each" {
+    var host_side: TestSide = try .init(7);
+    defer host_side.deinit();
+    const host_session = try Session.host(testing.allocator, testing.io, 0);
+    defer host_session.destroy();
+    const host_png = testSkinPng('h');
+    try host_session.setSkin(&host_png);
+    const port = host_session.status().hosting.port;
+    var client_side: TestSide = try .init(1);
+    defer client_side.deinit();
+    const client_session = try Session.join(testing.allocator, testing.io, localhost(port), "alex");
+    defer client_session.destroy();
+    const client_png = testSkinPng('c');
+    try client_session.setSkin(&client_png);
+    // not a skin: the built-in one goes instead
+    try testing.expectError(error.NotASkin, testDecoder.decode("nope"));
+
+    try runUntil(host_session, &host_side, client_session, &client_side, struct {
+        host: *Session,
+        client: *Session,
+        fn check(d: @This()) bool {
+            const at_client = d.client.remote(protocol.host_id) orelse return false;
+            if (d.host.players.items.len == 0) return false;
+            const at_host = &d.host.players.items[0];
+            return at_client.skin_png.len > 0 and at_host.skin_png.len > 0;
+        }
+    }{ .host = host_session, .client = client_session });
+    try testing.expectEqual('h', client_session.remote(protocol.host_id).?.skin_png[24]);
+    try testing.expectEqual('c', host_session.players.items[0].skin_png[24]);
+
+    const library = try testing.allocator.create(skin.Library);
+    defer testing.allocator.destroy(library);
+    library.init();
+    client_session.updateSkins(library, testDecoder);
+    const slot = client_session.remote(protocol.host_id).?.skin_slot;
+    try testing.expect(slot > skin.own_slot);
+    // once they're gone, the slot is taken back
+    client_session.removeRemote(protocol.host_id);
+    client_session.updateSkins(library, testDecoder);
+    try testing.expectEqual(null, library.owners[slot]);
+}
+
+const testDecoder = struct {
+    fn decode(png: []const u8) !skin.Skin {
+        if (png.len < 24) return error.NotASkin;
+        return skin.default();
+    }
+};

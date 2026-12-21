@@ -8,6 +8,7 @@ const VulkanContext = @import("VulkanContext.zig");
 const vk = VulkanContext.vk;
 const VkMemory = @import("dvui_vulkan_renderer").VkMemory;
 const Buffer = @import("Buffer.zig");
+const skin = @import("skin.zig");
 
 const log = std.log.scoped(.vulkan);
 
@@ -109,6 +110,82 @@ pub fn initAtlas(up: Uploader, encoded: []const u8, tile: u32, count: u32) !Text
         .mag_filter = .nearest,
         .address_mode = .repeat,
     });
+}
+
+/// The player skins: a 64×64 2D array with a layer per slot of `library`, sampled
+/// nearest and clamped.
+pub fn initSkins(up: Uploader, library: *skin.Library) !Texture {
+    var staging = try skinStaging(up, library);
+    defer staging.deinit();
+    return create(up, staging.handle, &.{skinRegion()}, .{
+        .width = skin.size,
+        .height = skin.size,
+        .layers = skin.slot_count,
+        .levels = 1,
+        .cube = false,
+        .mag_filter = .nearest,
+        .address_mode = .clamp_to_edge,
+    });
+}
+
+/// Uploads `library`'s skins again into `self` (made by `initSkins`), once some
+/// changed. The GPU must be done with `self`.
+pub fn updateSkins(self: *Texture, up: Uploader, library: *skin.Library) !void {
+    var staging = try skinStaging(up, library);
+    defer staging.deinit();
+    try copyToImage(up, staging.handle, self.image, &.{skinRegion()}, .{
+        .aspect_mask = .{ .color = true },
+        .base_mip_level = 0,
+        .level_count = 1,
+        .base_array_layer = 0,
+        .layer_count = skin.slot_count,
+    });
+}
+
+/// Every skin's pixels, layer after layer; `library.dirty` is cleared.
+fn skinStaging(up: Uploader, library: *skin.Library) !Buffer {
+    const layer_size = skin.size * skin.size * 4;
+    var staging = try Buffer.init(
+        up.device,
+        up.memory,
+        layer_size * skin.slot_count,
+        .{ .transfer_src = true },
+        .host_visible,
+    );
+    const dst = staging.slice(u8);
+    for (&library.skins, 0..) |*s, i| {
+        @memcpy(dst[i * layer_size ..][0..layer_size], std.mem.sliceAsBytes(&s.pixels));
+    }
+    library.dirty = .empty;
+    return staging;
+}
+
+fn skinRegion() vk.BufferImageCopy {
+    return .{
+        .buffer_offset = 0,
+        .buffer_row_length = 0,
+        .buffer_image_height = 0,
+        .image_subresource = .{
+            .aspect_mask = .{ .color = true },
+            .mip_level = 0,
+            .base_array_layer = 0,
+            .layer_count = skin.slot_count,
+        },
+        .image_offset = .{ .x = 0, .y = 0, .z = 0 },
+        .image_extent = .{
+            .width = skin.size,
+            .height = skin.size,
+            .depth = 1,
+        },
+    };
+}
+
+/// Decodes a skin's PNG (64×64, or legacy 64×32); `model` overrides its arm width.
+pub fn decodeSkin(png: []const u8, model: ?skin.Model) !skin.Skin {
+    if (!skin.looksLikeSkin(png)) return error.NotASkin;
+    var decoded = try Decoded.init(png);
+    defer decoded.deinit();
+    return skin.Skin.fromRgba(decoded.pixels, decoded.width, decoded.height, model);
 }
 
 /// Single-channel 2D image (R8 UNORM, sampled linearly and clamped) from `pixels`,

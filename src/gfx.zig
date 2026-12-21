@@ -16,6 +16,7 @@ pub const SkyPipeline = @import("gfx/SkyPipeline.zig");
 pub const OutlinePipeline = @import("gfx/OutlinePipeline.zig");
 pub const OverlayPipeline = @import("gfx/OverlayPipeline.zig");
 pub const sprites = @import("gfx/sprites.zig");
+pub const skin = @import("gfx/skin.zig");
 pub const UiPipeline = @import("gfx/UiPipeline.zig");
 pub const AssetWatch = @import("gfx/AssetWatch.zig");
 pub const ui_batch = @import("gfx/ui_batch.zig");

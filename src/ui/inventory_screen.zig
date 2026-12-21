@@ -1,8 +1,9 @@
 //! The inventory screen (E), the crafting table's, the chest's and the furnace's, built
 //! as sprites over the HUD: the crafting grid and its result (or, in creative, a palette
 //! of every item; or the chest's slots; or the furnace's), the armor worn (in the
-//! survival inventory), the backpack, the hotbar, and the stack carried by the mouse.
-//! Sizes are in HUD units.
+//! survival inventory), the backpack, the hotbar, and the stack carried by the mouse
+//! (`buildCursor`, drawn last, over the player's figure from `figureRect`). Sizes are
+//! in HUD units.
 
 const std = @import("std");
 const sprites = @import("../gfx.zig").sprites;
@@ -53,6 +54,36 @@ pub const Layout = struct {
             .screen = screen,
             .grid_width = screen.gridWidth(),
             .palette = palette,
+        };
+    }
+
+    /// Where the player's figure stands on the inventory screen, in pixels: right of
+    /// the crafting result in survival, beside the panel in creative (if there's room).
+    pub fn figureRect(self: Layout) ?Rect {
+        if (self.screen != .inventory) return null;
+        const u = self.u;
+        const h = 3 * slot * u;
+        if (self.palette) {
+            const w = 3 * slot * u;
+            if (self.x < w + pad * u) return null;
+            return .{
+                .x = self.x - w - pad * u,
+                .y = self.y + pad * u,
+                .w = w,
+                .h = h,
+            };
+        }
+        // the crafting group is centered: grid, arrow, result
+        const gw: f32 = @floatFromInt(self.grid_width);
+        const group = (gw + 2) * slot * u;
+        const right_of = self.x + (self.w + group) / 2 + pad * u;
+        const w = self.x + self.w - pad * u - right_of;
+        if (w <= 0) return null;
+        return .{
+            .x = right_of,
+            .y = self.y + pad * u,
+            .w = w,
+            .h = h,
         };
     }
 
@@ -184,8 +215,12 @@ pub fn click(
     game.clickSlot(ref, button, shift);
 }
 
-/// Draws the open screen, with the mouse at (mx, my) pixels. Returns the stack under
-/// the mouse, for its tooltip, when there is one and nothing is carried.
+/// A rectangle in window pixels.
+pub const Rect = struct { x: f32, y: f32, w: f32, h: f32 };
+
+/// Draws the open screen, with the mouse at (mx, my) pixels, all but the carried stack
+/// (`buildCursor`). Returns the stack under the mouse, for its tooltip, when there is
+/// one and nothing is carried.
 pub fn build(
     batch: *Batch,
     width: f32,
@@ -244,8 +279,12 @@ pub fn build(
         arrow(batch, fx + slot * u, top + slot * u, u);
         arrowFill(batch, fx + slot * u, top + slot * u, u, progress);
     }
-    hud.stackIcon(batch, game.cursor, mx, my, u, true);
     return if (game.cursor.count == 0) hovered_stack else null;
+}
+
+/// The stack carried by the mouse at (mx, my), over everything else on the screen.
+pub fn buildCursor(batch: *Batch, layout: Layout, game: *const Game, mx: f32, my: f32) void {
+    hud.stackIcon(batch, game.cursor, mx, my, layout.u, true);
 }
 
 /// The part of `arrow` done so far, `fraction` 0..1 from the left, drawn over it.
@@ -320,6 +359,11 @@ test "every slot is hit where it's drawn, and a full screen fits in a frame's ba
             var batch: Batch = .{ .vertices = &storage };
             game.cursor = .of(.coal, 50);
             _ = build(&batch, 1600, 900, layout, &game, 800, 450);
+            buildCursor(&batch, layout, &game, 800, 450);
+            if (layout.figureRect()) |r| {
+                try testing.expect(r.w > 0 and r.h > 0);
+                try testing.expect(r.x + r.w <= 1600 and r.y + r.h <= 900);
+            }
             try testing.expect(batch.len > 0 and batch.len < storage.len / 2);
         }
     }

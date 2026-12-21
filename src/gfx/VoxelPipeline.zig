@@ -60,6 +60,7 @@ pub fn init(
     assets: *const Assets,
     sky: *const Texture,
     blocks: *const Texture,
+    skins: *const Texture,
     color_format: vk.Format,
     depth_format: vk.Format,
     frame_count: usize,
@@ -67,7 +68,7 @@ pub fn init(
     std.debug.assert(frame_count <= max_frames);
 
     const set_layout = try device.createDescriptorSetLayout(&.{
-        .binding_count = 3,
+        .binding_count = 4,
         .p_bindings = &.{
             .{
                 .binding = 0,
@@ -83,6 +84,12 @@ pub fn init(
             },
             .{
                 .binding = 2,
+                .descriptor_type = .combined_image_sampler,
+                .descriptor_count = 1,
+                .stage_flags = .{ .fragment = true },
+            },
+            .{
+                .binding = 3,
                 .descriptor_type = .combined_image_sampler,
                 .descriptor_count = 1,
                 .stage_flags = .{ .fragment = true },
@@ -120,7 +127,7 @@ pub fn init(
         .pool_size_count = 2,
         .p_pool_sizes = &.{
             .{ .type = .uniform_buffer, .descriptor_count = @intCast(frame_count) },
-            .{ .type = .combined_image_sampler, .descriptor_count = @intCast(frame_count * 2) },
+            .{ .type = .combined_image_sampler, .descriptor_count = @intCast(frame_count * 3) },
         },
     }, null);
     errdefer device.destroyDescriptorPool(descriptor_pool, null);
@@ -169,20 +176,27 @@ pub fn init(
             },
         }, &.{});
     }
-    self.setTextures(sky, blocks);
+    self.setTextures(sky, blocks, skins);
 
     return self;
 }
 
-/// Points every frame's descriptor set at `sky` (binding 1) and `blocks` (binding 2).
-/// No frame using the sets may be in flight.
-pub fn setTextures(self: *VoxelPipeline, sky: *const Texture, blocks: *const Texture) void {
+/// Points every frame's descriptor set at `sky` (binding 1), `blocks` (binding 2) and
+/// the player `skins` (binding 3). No frame using the sets may be in flight.
+pub fn setTextures(
+    self: *VoxelPipeline,
+    sky: *const Texture,
+    blocks: *const Texture,
+    skins: *const Texture,
+) void {
     const sky_info = imageInfo(sky);
     const blocks_info = imageInfo(blocks);
+    const skins_info = imageInfo(skins);
     for (self.descriptor_sets[0..self.frame_count]) |set| {
         self.device.updateDescriptorSets(&.{
             textureWrite(set, 1, &sky_info),
             textureWrite(set, 2, &blocks_info),
+            textureWrite(set, 3, &skins_info),
         }, &.{});
     }
 }

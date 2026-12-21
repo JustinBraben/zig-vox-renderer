@@ -16,3 +16,6 @@ zig-pkg/
 libs/
 
 imgui.ini
+
+# player skins: other people's work, fetched with `zig build skin`; never committed
+assets/skins/

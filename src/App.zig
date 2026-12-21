@@ -25,6 +25,8 @@ const UiPipeline = @import("gfx.zig").UiPipeline;
 const AssetWatch = @import("gfx.zig").AssetWatch;
 const sprites = @import("gfx.zig").sprites;
 const Texture = @import("gfx.zig").Texture;
+const skin = @import("gfx.zig").skin;
+const figures = @import("net/figures.zig");
 const GpuTimer = @import("gfx.zig").GpuTimer;
 const Assets = @import("Assets.zig");
 const Sounds = @import("Sounds.zig");
@@ -63,6 +65,13 @@ const physics_dt = 1.0 / 60.0;
 const reach = 5;
 /// how far away shades can be hit
 const attack_reach = 3.5;
+/// how far the camera is from the eye in third person
+const third_person_distance = 4.0;
+/// where the skin worn is remembered, in saves/
+const skin_file = "skin.txt";
+
+/// Seen from the player's eye, or from behind or in front of them.
+const ViewMode = enum { first, behind, front };
 
 const Frame = struct {
     cmd: vk.CommandBuffer,
@@ -87,6 +96,8 @@ depth: DepthBuffer,
 command_pool: vk.CommandPool,
 sky_texture: Texture,
 block_textures: Texture,
+/// the player skins of `skins`, one layer per slot
+skin_texture: Texture,
 voxel: VoxelPipeline,
 sky_pipeline: SkyPipeline,
 outline: OutlinePipeline,
@@ -100,6 +111,10 @@ ui_pipeline: UiPipeline,
 shader_watch: AssetWatch.ShaderWatch,
 /// with `-Dhot`, uploads the textures again when new ones are installed
 texture_watch: AssetWatch.TextureWatch,
+/// with `-Dhot` (with `texture_watch`), what assets/skins looked like, and when to
+/// look again: a skin fetched or changed is worn at once
+skin_stamp: u64,
+skin_poll_ns: i128,
 gpu_timer: GpuTimer,
 arena: MeshArena,
 frames: [frames_in_flight]Frame,
@@ -123,6 +138,13 @@ world: World,
 lod: Lod,
 game: Game,
 camera: Camera,
+/// every player skin in use: the built-in one, the player's own, and the others'
+skins: *skin.Library,
+/// first or third person (F5)
+view_mode: ViewMode,
+/// the player's walk, for their figure's swing, and where their feet were last frame
+own_walk: figures.Walk,
+own_feet: @Vector(3, f64),
 /// whether a world was picked; the title screen only shows the world, and never saves it
 in_world: bool,
 /// hosting the world for others on the LAN, or playing in someone else's (whose world
@@ -240,12 +262,19 @@ pub fn init(
     self.block_textures = try loadBlockTextures(&self.assets, uploader);
     errdefer self.block_textures.deinit();
 
+    self.skins = try gpa.create(skin.Library);
+    errdefer gpa.destroy(self.skins);
+    self.skins.init();
+    self.skin_texture = try Texture.initSkins(uploader, self.skins);
+    errdefer self.skin_texture.deinit();
+
     self.voxel = try VoxelPipeline.init(
         device,
         memory,
         &self.assets,
         &self.sky_texture,
         &self.block_textures,
+        &self.skin_texture,
         self.swapchain.surface_format.format,
         DepthBuffer.format,
         frames_in_flight,
@@ -306,6 +335,7 @@ pub fn init(
     errdefer self.ui_pipeline.deinit();
     self.shader_watch = .init(&self.assets);
     self.texture_watch = .init(&self.assets);
+    self.skin_poll_ns = 0;
 
     self.gpu_timer = try GpuTimer.init(&self.ctx, frames_in_flight);
     errdefer self.gpu_timer.deinit();
@@ -359,6 +389,15 @@ pub fn init(
     errdefer gpa.free(self.menu.worlds);
     self.menu.new_seed = menu_ui.seedFrom(self.backend.nanoTime());
     self.bindings = loadControls(io, gpa, self.saves_dir);
+    self.menu.skins = self.assets.listSkins() catch |err| blk: {
+        log.err("listing assets/skins failed: {t}", .{err});
+        break :blk &.{};
+    };
+    errdefer Assets.freeNames(gpa, self.menu.skins);
+    self.menu.skin = loadSkinChoice(io, self.saves_dir, self.menu.skins);
+    self.session = null;
+    self.applySkin();
+    self.skin_stamp = self.skinStamp();
     if (self.menu.worlds.len > 0) self.settings.seed = self.menu.worlds[0].seed;
 
     self.world = try World.init(gpa, io, self.settings.seed);
@@ -385,8 +424,10 @@ pub fn init(
         restorePlayer(&self.world, &self.camera, &self.settings, &self.game);
     }
     self.in_world = self.bench != null;
-    self.session = null;
     self.autostart = .none;
+    self.view_mode = .first;
+    self.own_walk = .{};
+    self.own_feet = self.game.bodyConst().motion.position;
     if (self.bench == null) for (args) |arg| {
         if (std.mem.eql(u8, arg, "--host")) {
             self.autostart = .host_play;
@@ -446,6 +487,7 @@ pub fn deinit(self: *App) void {
     self.lod.deinit();
     self.world.deinit();
     self.gpa.free(self.menu.worlds);
+    Assets.freeNames(self.gpa, self.menu.skins);
     if (self.saves_dir) |dir| dir.close(self.io);
 
     self.win.deinit();
@@ -462,6 +504,8 @@ pub fn deinit(self: *App) void {
     self.outline.deinit();
     self.sky_pipeline.deinit();
     self.voxel.deinit();
+    self.skin_texture.deinit();
+    self.gpa.destroy(self.skins);
     self.block_textures.deinit();
     self.sky_texture.deinit();
     device.destroyCommandPool(self.command_pool, null);
@@ -553,12 +597,160 @@ fn reloadTextures(self: *App, hash: u64) void {
     };
     if (sky) |*new| std.mem.swap(Texture, &self.sky_texture, new);
     if (blocks) |*new| std.mem.swap(Texture, &self.block_textures, new);
-    self.voxel.setTextures(&self.sky_texture, &self.block_textures);
+    self.voxel.setTextures(&self.sky_texture, &self.block_textures, &self.skin_texture);
+    // a skin fetched or changed meanwhile
+    self.refreshSkins();
     // the replaced textures, now unused
     if (sky) |*old| old.deinit();
     if (blocks) |*old| old.deinit();
     self.texture_watch.loaded(hash);
     if (!failed) log.info("textures reloaded", .{});
+}
+
+/// Reads `skin.Skin`s from PNGs for `Session.updateSkins`.
+const SkinDecoder = struct {
+    pub fn decode(png: []const u8) !skin.Skin {
+        return Texture.decodeSkin(png, null);
+    }
+};
+
+/// The skin in `slot`, to draw a figure in.
+fn figure(self: *const App, slot: u32) figures.Figure {
+    return .{
+        .slot = slot,
+        .model = self.skins.skins[slot].model,
+        .shell = &self.skins.shells[slot],
+    };
+}
+
+/// Wears the skin picked in the menus (`menu.skin`): reads its PNG from assets/skins,
+/// puts it in `skin.own_slot` and passes it to the other players. One that doesn't
+/// load is logged and the built-in skin worn instead.
+fn applySkin(self: *App) void {
+    const gpa = self.gpa;
+    var png: []u8 = &.{};
+    defer gpa.free(png);
+    var worn = skin.default();
+    if (self.menu.skinName()) |name| {
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(&path_buf, "skins/{s}.png", .{name}) catch "";
+        if (self.assets.read(path)) |bytes| {
+            png = bytes;
+            if (Texture.decodeSkin(bytes, skin.modelFromName(name))) |decoded| {
+                worn = decoded;
+                log.info("wearing skin {s} ({t} arms)", .{ name, decoded.model });
+            } else |err| {
+                log.err("assets/{s} isn't a skin that loads: {t}", .{ path, err });
+            }
+        } else |_| {}
+    }
+    self.skins.set(skin.own_slot, worn);
+    if (self.session) |session| session.setSkin(png) catch |err| {
+        log.err("passing on the skin failed: {t}", .{err});
+    };
+}
+
+/// Lists assets/skins again (after a texture reload: one may have been fetched), keeps
+/// wearing the same skin if it's still there, and reads it again.
+fn refreshSkins(self: *App) void {
+    const names = self.assets.listSkins() catch |err| {
+        log.err("listing assets/skins failed: {t}", .{err});
+        return;
+    };
+    var index: usize = 0;
+    if (self.menu.skinName()) |worn| {
+        for (names, 1..) |name, i| if (std.mem.eql(u8, name, worn)) {
+            index = i;
+        };
+    }
+    Assets.freeNames(self.gpa, self.menu.skins);
+    self.menu.skins = names;
+    self.menu.skin = index;
+    self.applySkin();
+}
+
+/// What assets/skins holds, as a hash of its skins' names, sizes and times, for the
+/// `-Dhot` watch.
+fn skinStamp(self: *const App) u64 {
+    var hasher: std.hash.Wyhash = .init(0);
+    const names = self.assets.listSkins() catch return 0;
+    defer Assets.freeNames(self.gpa, names);
+    for (names) |name| {
+        hasher.update(name);
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(&path_buf, "skins/{s}.png", .{name}) catch continue;
+        const st = self.assets.stat(path) catch continue;
+        hasher.update(std.mem.asBytes(&st.mtime));
+        hasher.update(std.mem.asBytes(&st.size));
+    }
+    return hasher.final();
+}
+
+/// Uploads the skins again once some changed. Waits for the GPU, which is rare
+/// enough: a player joins or changes skin.
+fn uploadSkins(self: *App) void {
+    self.ctx.device.deviceWaitIdle() catch |err| {
+        log.err("skin upload: waiting for the GPU failed: {t}", .{err});
+        return;
+    };
+    const memory = VkRenderer.VkMemory.init(
+        self.ctx.memory_properties,
+        self.ctx.properties.limits.non_coherent_atom_size,
+    ) orelse {
+        log.err("skin upload: no compatible memory type", .{});
+        return;
+    };
+    self.skin_texture.updateSkins(self.textureUploader(memory), self.skins) catch |err| {
+        log.err("uploading the skins failed: {t}", .{err});
+        // not again every frame
+        self.skins.dirty = .empty;
+    };
+}
+
+/// The camera drawn from: `eye` in first person, otherwise `third_person_distance`
+/// behind the player (or in front, looking back at them), closer where a block is in
+/// the way.
+fn viewCamera(self: *const App, eye: Camera, world: *World) Camera {
+    if (self.view_mode == .first) return eye;
+    var view = eye;
+    if (self.view_mode == .front) {
+        view.yaw = @mod(eye.yaw + 180, 360);
+        view.pitch = -eye.pitch;
+    }
+    const back = -view.forward();
+    var distance: f32 = third_person_distance;
+    if (raycast.cast(world, eye.position, back, third_person_distance)) |hit| {
+        distance = @max(hit.distance - 0.25, 0);
+    }
+    view.position = eye.position + @as(@Vector(3, f64), @floatCast(math.scale(back, distance)));
+    return view;
+}
+
+/// The player in their skin on the inventory screen, filling `rect` (window pixels),
+/// turned towards the mouse the way Minecraft's does.
+fn drawInventoryFigure(self: *App, batch: *sprites.Batch, rect: inventory_screen.Rect) void {
+    // the figure with its hat is a little over 1.9 blocks tall
+    const scale = rect.h / 2.1;
+    const cx = rect.x + rect.w / 2;
+    const feet_y = rect.y + rect.h - rect.h * 0.04;
+    const head_y = feet_y - Player.eye_height * scale;
+    // -1..1 with the mouse from the head, a head's height away being about halfway
+    const reach_px = scale * 0.6;
+    const tx = std.math.atan((self.mouse[0] - cx) / reach_px) / (std.math.pi / 2.0);
+    const ty = std.math.atan((head_y - self.mouse[1]) / reach_px) / (std.math.pi / 2.0);
+    const body_yaw = tx * 30;
+    figures.draw(
+        batch,
+        .screen(cx, feet_y, scale, body_yaw),
+        .{
+            // the figure's right is the screen's left
+            .head_yaw = -tx * 30,
+            .pitch = ty * 40,
+            .walk = self.own_walk,
+        },
+        self.figure(skin.own_slot),
+        1,
+    );
 }
 
 /// What `Texture` needs to upload images, on the graphics queue.
@@ -716,12 +908,23 @@ pub fn iterate(self: *App) !bool {
     const poll_ns = self.backend.nanoTime();
     if (self.shader_watch.poll(&self.assets, poll_ns)) |hash| self.reloadShaders(hash);
     if (self.texture_watch.poll(&self.assets, poll_ns)) |hash| self.reloadTextures(hash);
+    if (self.texture_watch.enabled and poll_ns >= self.skin_poll_ns) {
+        self.skin_poll_ns = poll_ns + 500 * std.time.ns_per_ms;
+        const stamp = self.skinStamp();
+        if (stamp != self.skin_stamp) {
+            self.skin_stamp = stamp;
+            self.refreshSkins();
+        }
+    }
 
     const frame_index: usize = @intCast(self.frame_counter % frames_in_flight);
     const frame = &self.frames[frame_index];
     _ = try device.waitForFences(&.{frame.in_flight}, .true, std.math.maxInt(u64));
     const gpu_times = self.gpu_timer.collect(frame_index);
     try self.arena.retire(self.frame_counter);
+    // skins that changed: the other players', heard last frame, or the one worn
+    if (self.session) |session| session.updateSkins(self.skins, SkinDecoder);
+    if (self.skins.dirty.count() > 0) self.uploadSkins();
 
     const acquired = device.acquireNextImageKHR(
         self.swapchain.handle,
@@ -771,6 +974,14 @@ pub fn iterate(self: *App) !bool {
     if (picked) self.sounds.play(.pickup);
     if (died or game.health().points < health_before) self.sounds.play(.hurt);
     camera.position = game.body().eye(self.physics_time / physics_dt);
+    {
+        const feet = game.bodyConst().motion.interpolated(self.physics_time / physics_dt);
+        const d = feet - self.own_feet;
+        const moved: f32 = @floatCast(@sqrt(d[0] * d[0] + d[2] * d[2]));
+        // a jump in place (respawn, teleport) isn't walking
+        if (moved < 2) self.own_walk.update(moved, if (running) @min(dt_ms, 250) / 1000 else 0);
+        self.own_feet = feet;
+    }
     if (!self.captured) self.break_held = false;
 
     // block interaction
@@ -886,21 +1097,35 @@ pub fn iterate(self: *App) !bool {
 
     const swap_extent = self.swapchain.extent;
     const aspect = @as(f32, @floatFromInt(swap_extent.width)) / @as(f32, @floatFromInt(swap_extent.height));
-    const view_proj = Camera.projection(settings.fov_deg, aspect).mul(camera.view());
-    const eye_block = [3]i32{ @intFromFloat(@floor(camera.position[0])), @intFromFloat(@floor(camera.position[1])), @intFromFloat(@floor(camera.position[2])) };
+    // seen from the eye, or from behind or in front of the player in third person
+    const view = if (self.in_world and menu.screen != .title) self.viewCamera(
+        camera.*,
+        world,
+    ) else camera.*;
+    const view_proj = Camera.projection(settings.fov_deg, aspect).mul(view.view());
+    const eye_block = [3]i32{ @intFromFloat(@floor(view.position[0])), @intFromFloat(@floor(view.position[1])), @intFromFloat(@floor(view.position[2])) };
     const underwater = world.isWater(eye_block[0], eye_block[1], eye_block[2]);
     self.voxel.setScene(frame_index, sceneUniforms(settings, view_proj, underwater));
 
     // overlays: dropped items and shades, the crack on the block being broken, the HUD
     var batch = self.overlay.batch(frame_index);
     const item_light: ItemLight = .{ .world = world, .daylight = settings.daylight() };
-    game.drawEntities(&batch, camera.position, self.physics_time / physics_dt, item_light);
-    if (self.session) |session| session.drawPlayers(&batch, camera.position, item_light);
+    game.drawEntities(&batch, view.position, self.physics_time / physics_dt, item_light);
+    if (self.session) |session| session.drawPlayers(&batch, view.position, self.skins, item_light);
+    if (self.view_mode != .first and self.in_world and menu.screen != .title) {
+        figures.draw(
+            &batch,
+            .world(@floatCast(self.own_feet - view.position), camera.yaw),
+            .{ .pitch = camera.pitch, .walk = self.own_walk },
+            self.figure(skin.own_slot),
+            item_light.at(self.own_feet + @Vector(3, f64){ 0, 1, 0 }),
+        );
+    }
     const items_range = batch.since(0);
     const crack_first = batch.len;
     if (game.crack()) |crack| {
         const center: @Vector(3, f64) = .{ @as(f64, @floatFromInt(crack.block[0])) + 0.5, @as(f64, @floatFromInt(crack.block[1])) + 0.5, @as(f64, @floatFromInt(crack.block[2])) + 0.5 };
-        const rel: math.Vec3 = @floatCast(center - camera.position);
+        const rel: math.Vec3 = @floatCast(center - view.position);
         // a little larger than the block, so it doesn't z-fight with its faces
         batch.cube(
             rel,
@@ -922,6 +1147,11 @@ pub fn iterate(self: *App) !bool {
         .armor = game.inventory.armorPoints(),
         .hurt = game.health().hurt_timer / Game.hurt_seconds,
     });
+    // the player's figure on the inventory screen, with depth, and the stack carried
+    // by the mouse over it
+    var figure_first: u32 = batch.len;
+    var figure_rect: ?inventory_screen.Rect = null;
+    var cursor_first: u32 = batch.len;
     // names: the block looked at, or the stack under the mouse in a screen
     var ui_vertices = self.ui_pipeline.batch(frame_index);
     if (self.bench == null) {
@@ -952,6 +1182,13 @@ pub fn iterate(self: *App) !bool {
                 self.mouse[0],
                 self.mouse[1],
             );
+            figure_first = batch.len;
+            if (layout.figureRect()) |rect| {
+                self.drawInventoryFigure(&batch, rect);
+                figure_rect = rect;
+            }
+            cursor_first = batch.len;
+            inventory_screen.buildCursor(&batch, layout, game, self.mouse[0], self.mouse[1]);
             if (names) if (hovered) |stack| {
                 var buf: [32]u8 = undefined;
                 const wear: ?[]const u8 = if (stack.item.maxDurability()) |full|
@@ -968,7 +1205,12 @@ pub fn iterate(self: *App) !bool {
             _ = hud.targetBanner(&batch, &ui, width, height, hit.id);
         };
     }
-    const hud_range = batch.since(hud_first);
+    const hud_range: sprites.Range = .{ .first = hud_first, .count = figure_first - hud_first };
+    const figure_range: sprites.Range = .{
+        .first = figure_first,
+        .count = cursor_first - figure_first,
+    };
+    const cursor_range = batch.since(cursor_first);
 
     // the title and pause menus, over everything
     var menu_action: menu_ui.Action = .none;
@@ -1072,19 +1314,19 @@ pub fn iterate(self: *App) !bool {
     world.draw(
         cmd,
         &self.voxel,
-        camera.position,
+        view.position,
         frustum,
         world_config,
         if (settings.lod_enabled) &self.lod.columns else null,
     );
-    if (settings.lod_enabled) self.lod.draw(cmd, &self.voxel, camera.position, frustum);
+    if (settings.lod_enabled) self.lod.draw(cmd, &self.voxel, view.position, frustum);
     self.gpu_timer.mark(cmd, frame_index, .world);
     self.overlay.draw(cmd, &self.voxel, frame_index, swap_extent, .world, items_range);
     if (settings.skybox) self.sky_pipeline.draw(
         cmd,
         &self.voxel,
         frame_index,
-        camera,
+        &view,
         settings.fov_deg,
         aspect,
     );
@@ -1096,11 +1338,40 @@ pub fn iterate(self: *App) !bool {
     if (self.target != null and menu.screen == null) {
         const hit = self.target.?;
         const corner: @Vector(3, f64) = .{ @floatFromInt(hit.block[0]), @floatFromInt(hit.block[1]), @floatFromInt(hit.block[2]) };
-        const rel: math.Vec3 = @floatCast(corner - camera.position);
+        const rel: math.Vec3 = @floatCast(corner - view.position);
         self.outline.drawBlock(cmd, rel);
     }
-    if (self.captured) self.outline.drawCrosshair(cmd, swap_extent);
+    if (self.captured and self.view_mode == .first) self.outline.drawCrosshair(cmd, swap_extent);
     self.overlay.draw(cmd, &self.voxel, frame_index, swap_extent, .screen, hud_range);
+    if (figure_rect) |r| if (figure_range.count > 0) {
+        // within the window, as clearing must be
+        const x0: u32 = @intFromFloat(std.math.clamp(
+            r.x,
+            0,
+            @as(f32, @floatFromInt(swap_extent.width)),
+        ));
+        const y0: u32 = @intFromFloat(std.math.clamp(
+            r.y,
+            0,
+            @as(f32, @floatFromInt(swap_extent.height)),
+        ));
+        const x1: u32 = @intFromFloat(std.math.clamp(
+            r.x + r.w,
+            0,
+            @as(f32, @floatFromInt(swap_extent.width)),
+        ));
+        const y1: u32 = @intFromFloat(std.math.clamp(
+            r.y + r.h,
+            0,
+            @as(f32, @floatFromInt(swap_extent.height)),
+        ));
+        if (x1 > x0 and y1 > y0) self.overlay.clearDepth(cmd, .{
+            .offset = .{ .x = @intCast(x0), .y = @intCast(y0) },
+            .extent = .{ .width = x1 - x0, .height = y1 - y0 },
+        });
+        self.overlay.draw(cmd, &self.voxel, frame_index, swap_extent, .figure, figure_range);
+    };
+    self.overlay.draw(cmd, &self.voxel, frame_index, swap_extent, .screen, cursor_range);
     self.ui_pipeline.draw(cmd, frame_index, swap_extent, ui_vertices.len);
 
     self.gpu_timer.mark(cmd, frame_index, .scene);
@@ -1225,6 +1496,10 @@ pub fn iterate(self: *App) !bool {
             menu.screen = null;
         },
         .toggle_peaceful => game.setPeaceful(!game.peaceful),
+        .skin_changed => {
+            saveSkinChoice(self.io, self.saves_dir, menu.skinName());
+            self.applySkin();
+        },
         .controls_changed => saveControls(self.io, gpa, self.saves_dir, &self.bindings),
         .to_title => {
             saveGame(world, camera, settings, game);
@@ -1241,6 +1516,7 @@ pub fn iterate(self: *App) !bool {
         .open_lan => if (self.session == null) {
             if (net.Session.host(gpa, self.io, net.protocol.default_port)) |session| {
                 self.session = session;
+                self.applySkin();
                 menu.notice_len = 0;
             } else |err| {
                 log.err("opening to LAN failed: {t}", .{err});
@@ -1254,6 +1530,7 @@ pub fn iterate(self: *App) !bool {
             } else if (net.protocol.parseAddress(menu.address())) |address| {
                 if (net.Session.join(gpa, self.io, address, menu.name())) |session| {
                     self.session = session;
+                    self.applySkin();
                 } else |err| {
                     log.err("joining failed: {t}", .{err});
                     menu.setNotice("Couldn't join: {t}", .{err});
@@ -1717,6 +1994,11 @@ fn actionPressed(self: *App, action: controls.Action) void {
         .toggle_fly => if (game.mode == .creative) game.body().setFlying(!game.body().flying),
         .toggle_mode => game.setMode(if (game.mode == .creative) .survival else .creative),
         .toggle_peaceful => game.setPeaceful(!game.peaceful),
+        .camera_view => self.view_mode = switch (self.view_mode) {
+            .first => .behind,
+            .behind => .front,
+            .front => .first,
+        },
         .debug_window => self.settings.show_debug = !self.settings.show_debug,
         .move_forward,
         .move_back,
@@ -1758,6 +2040,25 @@ const controls_file = "controls.zon";
 
 /// The bindings in saves/controls.zon, or the defaults when there's none (or it can't
 /// be read, which is logged).
+/// The skin worn last time (saves/skin.txt holds its name) among `names`: its index
+/// as `menu_ui.State.skin` has it, 0 (the built-in one) if it's gone.
+fn loadSkinChoice(io: std.Io, saves: ?std.Io.Dir, names: []const []const u8) usize {
+    const dir = saves orelse return 0;
+    var buf: [256]u8 = undefined;
+    const text = dir.readFile(io, skin_file, &buf) catch return 0;
+    const name = std.mem.trim(u8, text, " \r\n");
+    for (names, 1..) |n, i| if (std.mem.eql(u8, n, name)) return i;
+    return 0;
+}
+
+/// Remembers the skin worn (null: the built-in one) in saves/skin.txt.
+fn saveSkinChoice(io: std.Io, saves: ?std.Io.Dir, name: ?[]const u8) void {
+    const dir = saves orelse return;
+    dir.writeFile(io, .{ .sub_path = skin_file, .data = name orelse "" }) catch |err| {
+        log.err("writing saves/{s} failed: {t}", .{ skin_file, err });
+    };
+}
+
 fn loadControls(io: std.Io, gpa: std.mem.Allocator, saves: ?std.Io.Dir) controls.Bindings {
     const dir = saves orelse return .defaults;
     const text = dir.readFileAllocOptions(

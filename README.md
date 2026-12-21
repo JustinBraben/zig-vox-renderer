@@ -35,6 +35,7 @@ The game starts on a title screen over the world you played last. Pick one of yo
 | G | Switch between survival and creative |
 | F | Toggle flying (creative) |
 | P | Toggle peaceful (no shades) |
+| F5 | First person, third person from behind, from in front |
 | Esc | Open the pause menu |
 
 In the inventory and other screens:
@@ -99,6 +100,18 @@ One player hosts and others join, over UDP with [client_server](https://github.c
 Everyone builds in the same world and sees each other; the host's world is the one that counts and is saved. Each player moves themselves and sends where they are 20 times a second; others are drawn smoothly a moment in the past. The time of day follows the host's. Inventories, health, hunger, shades, dropped items and chests are still each player's own.
 
 Windows asks whether to let the game through the firewall the first time a world is opened to LAN; allow it on private networks so others can join.
+
+## Skins
+
+Players wear Minecraft-format skins: 64×64 PNGs (or old 64×32 ones), like those on [Planet Minecraft](https://www.planetminecraft.com/skins/). The outer layer (hat, jacket, sleeves, trousers) gets depth: every opaque pixel of it is a small cube standing off the body, closed round the edges, like the "3D Skin Layers" mod.
+
+- **Get one:** `zig build skin -- https://www.planetminecraft.com/skin/neku-sakuraba-3926760/` follows the page's Download link and saves `assets/skins/neku-sakuraba.png`. Planet Minecraft often turns scripts away (403); then press Download on the page and run `zig build skin -- ~/Downloads/<file>.png neku-sakuraba`. A direct PNG URL works too.
+- **Wear it:** pick it in the **Skin** row of the pause menu (or the Join screen). The choice is remembered in `saves/skin.txt`.
+- **See it:** press F5 for third person, or open the inventory (E): your figure stands beside the crafting grid (beside the panel in creative) and looks at the mouse.
+- **In multiplayer:** your skin's PNG is sent to everyone in the game, so they see it without having the file.
+- **Arms:** slim (3-pixel "Alex") arms are told from the pixels; end the file name in `-slim` or `-classic` to choose.
+
+`assets/skins/` is in `.gitignore`: skins are other people's work, so they stay on your machine. `zig build` copies them to `zig-out/bin/assets/skins`; with `zig build game -Dhot` running, a skin saved there is picked up live.
 
 ## Entities (ECS)
 
@@ -194,5 +207,6 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | Multiplayer: share shades, dropped items, chests and furnaces | |
 | [ ] | Multiplayer: the host moves everyone, with prediction on the clients | |
 | [ ] | Multiplayer: a dedicated server without a window | |
+| [x] | ~~Player skins from Planet Minecraft, with a 3D outer layer~~ | |
 | [x] | ~~Save the peaceful setting with the world~~ | efc15b9 |
 | [x] | ~~Hot reloading for textures~~ | ee9ca15 |
