@@ -55,6 +55,8 @@ pub const Stats = struct {
     // main thread time spent this frame
     update_ms: f32 = 0,
     gen_ms: f32 = 0,
+    /// of `gen_ms`: exchanging light with the neighbors of the chunks added
+    light_ms: f32 = 0,
     mesh_ms: f32 = 0,
     draw_ms: f32 = 0,
     // totals since the last regenerate, for per-chunk averages; including the time
@@ -120,6 +122,8 @@ settled: bool = false,
 pending_edits: std.AutoHashMapUnmanaged([3]i32, BlockId) = .empty,
 scratch_edits: std.ArrayList(struct { [3]i32, BlockId }) = .empty,
 stats: Stats = .{},
+/// this frame's `Stats.light_ms`, summed in `addColumn`
+light_ns: u64 = 0,
 
 const TranslucentDraw = struct {
     distance: f32,
@@ -538,8 +542,10 @@ pub fn update(
     const start = self.now();
     var gen_ns: u64 = 0;
     var mesh_ns: u64 = 0;
+    self.light_ns = 0;
     defer {
         self.stats.gen_ms = toMs(gen_ns);
+        self.stats.light_ms = toMs(self.light_ns);
         self.stats.mesh_ms = toMs(mesh_ns);
         self.stats.update_ms = toMs(self.since(start));
     }
@@ -856,6 +862,8 @@ fn addColumn(self: *World, job: *GenJob, center: Chunk.Pos, r: i32, config: Conf
             return err;
         };
         added += 1;
+        const t = self.now();
+        defer self.light_ns += self.since(t);
         if (relight) {
             if (c.light) |l| self.allocator.destroy(l);
             c.light = null;

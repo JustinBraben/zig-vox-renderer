@@ -236,16 +236,16 @@ pub fn init(
         if (std.mem.startsWith(u8, arg, "--bench")) {
             self.bench = .{};
             self.settings.vsync = false;
-            self.settings.render_distance = 12;
-            if (std.mem.startsWith(
-                u8,
-                arg,
-                "--bench=",
-            )) self.settings.render_distance = try std.fmt.parseInt(
-                i32,
-                arg["--bench=".len..],
-                10,
-            );
+            const prefix = "--bench=";
+            var rest: []const u8 = if (std.mem.startsWith(u8, arg, prefix)) arg[prefix.len..] else "";
+            // fly: the game's own render distance, unless given
+            if (std.mem.startsWith(u8, rest, "fly")) {
+                self.bench.?.fly = true;
+                rest = std.mem.trimStart(u8, rest["fly".len..], ",");
+            } else {
+                self.settings.render_distance = 12;
+            }
+            if (rest.len > 0) self.settings.render_distance = try std.fmt.parseInt(i32, rest, 10);
         }
     }
 
@@ -440,8 +440,9 @@ pub fn init(
         "opening the saved world failed: {t}; edits won't be saved",
         .{err},
     );
-    self.lod = Lod.init(gpa, io);
+    self.lod = try Lod.init(gpa, io);
     errdefer self.lod.deinit();
+    self.lod.startWorkers(Lod.default_workers);
 
     // stand on the terrain at the origin; the benchmark flies high above it instead
     self.game = try Game.init(gpa, spawnPoint(&self.world));
@@ -561,6 +562,7 @@ pub fn deinit(self: *App) void {
 /// The world's workers run this build's code, so they stop until `reloaded`.
 pub fn beforeReload(self: *App) void {
     self.world.stopWorkers();
+    self.lod.stopWorkers();
     // the network's receive task too: the host joins every thread before the swap
     if (self.session) |session| session.suspendTasks();
 }
@@ -575,6 +577,8 @@ pub fn reloaded(self: *App) void {
     self.win.backend = self.backend.backend();
     self.world.reloaded();
     self.world.startWorkers(World.defaultWorkerCount());
+    self.lod.reloaded();
+    self.lod.startWorkers(Lod.default_workers);
     if (self.session) |session| session.resumeTasks();
     log.info("game code reloaded", .{});
     // shaders that `zig build game -Dhot` recompiled along with the code
@@ -995,6 +999,11 @@ pub fn iterate(self: *App) !bool {
     // Nothing moves while a menu is open; the title screen slowly looks around.
     var input: Player.Input = if (self.captured) playerInput(settings, &self.bindings) else .{ .fly_speed = settings.move_speed };
     input.sprint = input.sprint and game.canSprint();
+    if (self.bench) |*b| if (b.flying()) {
+        input = .{ .forward = 1, .fly_speed = Bench.fly_speed };
+        camera.yaw = b.flyYaw(now_ns);
+        camera.pitch = 0;
+    };
     const running = menu.screen == null;
     if (running) self.physics_time += @min(dt_ms / 1000, 0.25);
     if (menu.screen == .title) camera.yaw = @mod(camera.yaw + @min(dt_ms, 250) / 1000 * title_turn_speed, 360);
@@ -1645,15 +1654,25 @@ pub fn iterate(self: *App) !bool {
     if (actions.volume_changed) {
         self.sounds.setGain(settings.master_volume);
     }
-    if (self.bench) |*b| if (b.frame(
-        &world.stats,
-        &self.lod.stats,
-        if (self.ctx.multi_draw_indirect) self.cull_stats else null,
-        gpu_times,
-        self.arena.used,
-        dt_ms,
-        now_ns,
-    )) return false;
+    if (self.bench) |*b| {
+        const was_flying = b.flying();
+        if (b.frame(
+            &world.stats,
+            &self.lod.stats,
+            if (self.ctx.multi_draw_indirect) self.cull_stats else null,
+            gpu_times,
+            self.arena.used,
+            dt_ms,
+            now_ns,
+        )) return false;
+        // high enough to clear the mountains
+        if (b.flying() and !was_flying) {
+            const body = game.body();
+            const p = body.motion.position;
+            body.* = .init(.{ p[0], @max(p[1], 170), p[2] });
+            body.setFlying(true);
+        }
+    }
     self.phases.lap(.present, self.backend.nanoTime());
     self.perf_history.push(.{
         .frame_ms = dt_ms,
@@ -1982,9 +2001,38 @@ fn loadVulkanLibrary(environ: *std.process.Environ.Map) bool {
 
 /// `--bench[=render_distance]`: loads the world around a fixed camera with vsync off,
 /// then measures steady-state frames, prints the results and exits (printed rather
-/// than logged so it also shows in release builds).
+/// than logged so it also shows in release builds). `--bench=fly[,render_distance]`
+/// then also flies fast for `fly_seconds`, weaving, and reports the frame-time spikes
+/// that loading new terrain on the way causes.
 const Bench = struct {
     const steady_frames = 600;
+    const fly_seconds = 10;
+    /// blocks per second
+    const fly_speed = 60;
+    /// frames over this are counted as stutters
+    const spike_ms = 20;
+    const max_samples = 8192;
+    /// the slowest frames printed with their breakdown
+    const worst_shown = 6;
+
+    const Sample = struct {
+        frame_ms: f32,
+        world_ms: f32,
+        gen_ms: f32,
+        light_ms: f32,
+        mesh_ms: f32,
+        lod_ms: f32,
+        draw_ms: f32,
+        /// the GPU's frame, from `frames_in_flight` frames before
+        gpu_ms: f32,
+        gpu_world_ms: f32,
+    };
+
+    fly: bool = false,
+    /// when the flight started, once the steady frames are done
+    fly_start_ns: ?i128 = null,
+    samples: [max_samples]Sample = undefined,
+    sample_count: usize = 0,
 
     load_start_ns: ?i128 = null,
     load_ms: f64 = 0,
@@ -1995,6 +2043,94 @@ const Bench = struct {
     /// summed GPU section times, over the `gpu_frames` frames that had them
     gpu_ms: [GpuTimer.section_count]f64 = @splat(0),
     gpu_frames: u32 = 0,
+
+    fn flying(self: *const Bench) bool {
+        return self.fly_start_ns != null;
+    }
+
+    /// Weaves left and right of the start direction, 60° either way every 5 s.
+    fn flyYaw(self: *const Bench, now_ns: i128) f32 {
+        const start = self.fly_start_ns orelse return 0;
+        const t: f32 = @floatCast(@as(f64, @floatFromInt(now_ns - start)) / std.time.ns_per_s);
+        return 60 * @sin(t * 2 * std.math.pi / 5);
+    }
+
+    /// Records a frame of the flight; returns true once it's over.
+    fn flyFrame(
+        self: *Bench,
+        stats: *const World.Stats,
+        lod: *const Lod.Stats,
+        gpu: ?GpuTimer.Times,
+        dt_ms: f32,
+        now_ns: i128,
+    ) bool {
+        const start = self.fly_start_ns.?;
+        if (self.sample_count < max_samples) {
+            var gpu_ms: f32 = 0;
+            if (gpu) |times| for (times) |t| {
+                gpu_ms += t;
+            };
+            self.samples[self.sample_count] = .{
+                .frame_ms = dt_ms,
+                .world_ms = stats.update_ms,
+                .gen_ms = stats.gen_ms,
+                .light_ms = stats.light_ms,
+                .mesh_ms = stats.mesh_ms,
+                .lod_ms = lod.update_ms,
+                .draw_ms = stats.draw_ms + lod.draw_ms,
+                .gpu_ms = gpu_ms,
+                .gpu_world_ms = if (gpu) |times| times[@backingInt(GpuTimer.Section.world)] else 0,
+            };
+            self.sample_count += 1;
+        }
+        if (now_ns - start < fly_seconds * std.time.ns_per_s) return false;
+        self.printFlight();
+        return true;
+    }
+
+    fn printFlight(self: *Bench) void {
+        const samples = self.samples[0..self.sample_count];
+        if (samples.len == 0) return;
+        var total: f64 = 0;
+        var spikes: u32 = 0;
+        for (samples) |sample| {
+            total += sample.frame_ms;
+            if (sample.frame_ms > spike_ms) spikes += 1;
+        }
+        std.mem.sort(Sample, samples, {}, struct {
+            fn slower(_: void, a: Sample, b: Sample) bool {
+                return a.frame_ms > b.frame_ms;
+            }
+        }.slower);
+        const n: f64 = @floatFromInt(samples.len);
+        std.debug.print(
+            "bench: fly {d} s at {d} blocks/s: {d} frames, average {d:.2} ms, 99th percentile {d:.2} ms, worst {d:.2} ms, {d} over {d} ms\n",
+            .{
+                fly_seconds,
+                fly_speed,
+                samples.len,
+                total / n,
+                samples[samples.len / 100].frame_ms,
+                samples[0].frame_ms,
+                spikes,
+                spike_ms,
+            },
+        );
+        for (samples[0..@min(worst_shown, samples.len)]) |sample| std.debug.print(
+            "bench:   {d:.2} ms: world {d:.2} (gen {d:.2}, of it light {d:.2}, mesh {d:.2}), lod {d:.2}, draw record {d:.2}, gpu {d:.2} (world {d:.2})\n",
+            .{
+                sample.frame_ms,
+                sample.world_ms,
+                sample.gen_ms,
+                sample.light_ms,
+                sample.mesh_ms,
+                sample.lod_ms,
+                sample.draw_ms,
+                sample.gpu_ms,
+                sample.gpu_world_ms,
+            },
+        );
+    }
 
     /// Returns true once the benchmark is done.
     fn frame(
@@ -2007,6 +2143,7 @@ const Bench = struct {
         dt_ms: f32,
         now_ns: i128,
     ) bool {
+        if (self.flying()) return self.flyFrame(stats, lod, gpu, dt_ms, now_ns);
         const start = self.load_start_ns orelse {
             self.load_start_ns = now_ns;
             return false;
@@ -2075,6 +2212,10 @@ const Bench = struct {
                     self.gpu_ms[5] / g,
                 },
             );
+        }
+        if (self.fly) {
+            self.fly_start_ns = now_ns;
+            return false;
         }
         return true;
     }

@@ -5,6 +5,9 @@
 //! Level 0 is the voxel chunks of `World`. A tile splits into its four children
 //! when it is close enough and every child can be drawn, so leaves never overlap
 //! and coarse terrain shows until the detail is ready.
+//!
+//! Tiles are sampled and meshed on worker threads of their own (`LodJob`); the main
+//! thread only selects them and uploads the finished meshes.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -14,6 +17,7 @@ const BlockId = @import("block.zig").BlockId;
 const mesher = @import("mesher.zig");
 const Terrain = @import("Terrain.zig");
 const World = @import("World.zig");
+const Pool = @import("Pool.zig");
 const math = @import("../math.zig");
 const MeshArena = @import("../gfx.zig").MeshArena;
 const VoxelPipeline = @import("../gfx.zig").VoxelPipeline;
@@ -28,8 +32,13 @@ pub const Config = struct {
     root_radius: i32,
     /// a tile above level 1 splits when it is closer than this many of its own widths
     split_dist: i32,
+    /// most tiles being built at once
     build_budget: u32,
 };
+
+/// Workers building tiles: few, since the world's own workers matter more and a tile
+/// takes a fraction of a millisecond.
+pub const default_workers = 2;
 
 pub const Stats = struct {
     tiles: u32 = 0,
@@ -59,6 +68,37 @@ const Tile = struct {
     used: u64,
 };
 
+/// Samples and meshes one tile on a worker.
+const LodJob = struct {
+    job: Pool.Job = .{ .run = run },
+    terrain: Terrain = undefined,
+    key: Key = undefined,
+    /// `Lod.epoch` when submitted; tiles of an older one are dropped
+    epoch: u32 = 0,
+    vertices: std.ArrayList(mesher.Vertex) = .empty,
+    extent: Extent = undefined,
+    err: ?anyerror = null,
+
+    fn run(job: *Pool.Job, ctx: *Pool.Context) void {
+        const self: *LodJob = @fieldParentPtr("job", job);
+        self.vertices.clearRetainingCapacity();
+        self.err = null;
+        var cells: Grid = undefined;
+        var blocks: Surface = undefined;
+        sample(&self.terrain, self.key, &cells, &blocks);
+        self.extent = meshTile(
+            ctx.allocator,
+            &cells,
+            &blocks,
+            width(self.key),
+            &self.vertices,
+        ) catch |err| blk: {
+            self.err = err;
+            break :blk undefined;
+        };
+    }
+};
+
 allocator: Allocator,
 io: std.Io,
 tiles: std.AutoHashMapUnmanaged(Key, Tile) = .empty,
@@ -68,30 +108,79 @@ columns: World.ColumnSet = .empty,
 /// tiles to build, filled by the selection
 queue: std.ArrayList(Key) = .empty,
 scratch_keys: std.ArrayList(Key) = .empty,
-vertices: std.ArrayList(mesher.Vertex) = .empty,
 pass: u64 = 0,
 stats: Stats = .{},
+/// the workers building tiles; heap-allocated, since it must not move
+pool: *Pool,
+/// for running jobs on the main thread, without workers
+main_context: Pool.Context,
+/// every job ever allocated, and the ones not in use
+jobs: std.ArrayList(*LodJob) = .empty,
+free_jobs: std.ArrayList(*LodJob) = .empty,
+/// built tiles not taken in yet: polled, or left over when the upload had no room
+finished: std.ArrayList(*Pool.Job) = .empty,
+/// tiles being built
+in_flight: std.AutoHashMapUnmanaged(Key, void) = .empty,
+/// bumped by `clear`, so tiles of the terrain before it are dropped
+epoch: u32 = 0,
 
-pub fn init(allocator: Allocator, io: std.Io) Lod {
-    return .{ .allocator = allocator, .io = io };
+/// No workers until `startWorkers`: tiles are built on the main thread meanwhile.
+pub fn init(allocator: Allocator, io: std.Io) !Lod {
+    const pool = try allocator.create(Pool);
+    errdefer allocator.destroy(pool);
+    pool.* = .{ .io = io, .allocator = allocator };
+    return .{
+        .allocator = allocator,
+        .io = io,
+        .pool = pool,
+        .main_context = try .create(allocator, io),
+    };
 }
 
 pub fn deinit(self: *Lod) void {
+    // the workers stop before their jobs go
+    self.pool.deinit();
+    self.allocator.destroy(self.pool);
+    self.main_context.destroy();
+    for (self.jobs.items) |job| {
+        job.vertices.deinit(self.allocator);
+        self.allocator.destroy(job);
+    }
+    self.jobs.deinit(self.allocator);
+    self.free_jobs.deinit(self.allocator);
+    self.finished.deinit(self.allocator);
+    self.in_flight.deinit(self.allocator);
     self.tiles.deinit(self.allocator);
     self.leaves.deinit(self.allocator);
     self.columns.deinit(self.allocator);
     self.queue.deinit(self.allocator);
     self.scratch_keys.deinit(self.allocator);
-    self.vertices.deinit(self.allocator);
 }
 
-/// Drops every tile; their mesh ranges are freed as of `frame`.
+pub fn startWorkers(self: *Lod, count: usize) void {
+    self.pool.start(count);
+}
+
+/// Stops the workers after their current jobs; the queued ones wait for `startWorkers`.
+pub fn stopWorkers(self: *Lod) void {
+    self.pool.stop();
+}
+
+/// Hot reload: points every job at this build's `run`, with the workers stopped.
+pub fn reloaded(self: *Lod) void {
+    for (self.jobs.items) |job| job.job.run = &LodJob.run;
+}
+
+/// Drops every tile; their mesh ranges are freed as of `frame`. Tiles still being
+/// built are dropped when they finish.
 pub fn clear(self: *Lod, arena: *MeshArena, frame: u64) !void {
     var it = self.tiles.valueIterator();
     while (it.next()) |tile| if (tile.mesh) |range| try arena.free(range, frame);
     self.tiles.clearRetainingCapacity();
     self.leaves.clearRetainingCapacity();
     self.columns.clearRetainingCapacity();
+    self.in_flight.clearRetainingCapacity();
+    self.epoch +%= 1;
     self.stats = .{};
 }
 
@@ -169,6 +258,8 @@ pub fn update(
         .cz = center.z,
     };
     self.pass += 1;
+    // tiles built since the last frame, before the selection so it can use them
+    var built = try self.collect(arena, frame);
     self.leaves.clearRetainingCapacity();
     self.columns.clearRetainingCapacity();
     self.queue.clearRetainingCapacity();
@@ -188,10 +279,15 @@ pub fn update(
     }
 
     std.mem.sort(Key, self.queue.items, &s, Selection.buildsBefore);
-    var built: usize = 0;
-    for (self.queue.items[0..@min(self.queue.items.len, config.build_budget)]) |key| {
-        if (!try self.build(arena, &world.terrain, key)) break;
-        built += 1;
+    for (self.queue.items) |key| {
+        if (self.in_flight.count() >= config.build_budget) break;
+        if (self.in_flight.contains(key)) continue;
+        try self.submit(world.terrain, key);
+    }
+    // without workers, the jobs run here and their tiles show next frame
+    if (self.pool.workers == 0) {
+        self.pool.runQueued(&self.main_context, std.math.maxInt(usize));
+        built += try self.collect(arena, frame);
     }
 
     // free tiles the selection no longer reaches
@@ -210,7 +306,7 @@ pub fn update(
 
     self.stats.tiles = self.tiles.count();
     self.stats.leaves = @intCast(self.leaves.items.len);
-    self.stats.pending = @intCast(self.queue.items.len - built);
+    self.stats.pending = @intCast(self.queue.items.len);
     self.stats.built_this_frame = @intCast(built);
 }
 
@@ -252,26 +348,70 @@ fn childrenReady(self: *Lod, s: *const Selection, key: Key) !bool {
     return ready;
 }
 
-/// Returns false, building nothing, when this frame has no room left to upload the tile.
-fn build(self: *Lod, arena: *MeshArena, terrain: *const Terrain, key: Key) !bool {
-    var cells: Grid = undefined;
-    var blocks: Surface = undefined;
-    sample(terrain, key, &cells, &blocks);
-    self.vertices.clearRetainingCapacity();
-    const extent = try meshTile(self.allocator, &cells, &blocks, width(key), &self.vertices);
-    if (!arena.canStage(self.vertices.items.len)) return false;
-
-    var tile: Tile = .{
-        .mesh = null,
-        .extent = extent,
-        .used = self.pass,
+/// Starts building the tile `key` of `terrain` on the workers.
+fn submit(self: *Lod, terrain: Terrain, key: Key) !void {
+    try self.in_flight.ensureUnusedCapacity(self.allocator, 1);
+    const job = self.free_jobs.pop() orelse blk: {
+        try self.jobs.ensureUnusedCapacity(self.allocator, 1);
+        try self.free_jobs.ensureTotalCapacity(self.allocator, self.jobs.items.len + 1);
+        try self.finished.ensureTotalCapacity(self.allocator, self.jobs.items.len + 1);
+        const job = try self.allocator.create(LodJob);
+        job.* = .{};
+        self.jobs.appendAssumeCapacity(job);
+        break :blk job;
     };
-    if (self.vertices.items.len > 0) {
-        tile.mesh = try arena.upload(self.vertices.items);
-        if (tile.mesh == null) self.stats.arena_full = true;
+    job.terrain = terrain;
+    job.key = key;
+    job.epoch = self.epoch;
+    self.pool.submit(&job.job) catch |err| {
+        self.free_jobs.appendAssumeCapacity(job);
+        return err;
+    };
+    self.in_flight.putAssumeCapacity(key, {});
+}
+
+/// Uploads the tiles the workers finished, as far as this frame's staging has room,
+/// and returns how many. They count as used this pass, and go with the next one unless
+/// the selection reaches them.
+fn collect(self: *Lod, arena: *MeshArena, frame: u64) !u32 {
+    // appended to the tiles the last frame had no room to upload
+    try self.pool.poll(&self.finished);
+    const finished = self.finished.items;
+    var waiting: usize = 0;
+    var built: u32 = 0;
+    defer self.finished.shrinkRetainingCapacity(waiting);
+    for (finished) |pool_job| {
+        const job: *LodJob = @fieldParentPtr("job", pool_job);
+        if (job.epoch == self.epoch and !arena.canStage(job.vertices.items.len)) {
+            finished[waiting] = pool_job;
+            waiting += 1;
+            continue;
+        }
+        // the list has room for every job
+        defer self.free_jobs.appendAssumeCapacity(job);
+        // from before a `clear`
+        if (job.epoch != self.epoch) continue;
+        _ = self.in_flight.remove(job.key);
+        if (job.err) |err| return err;
+        var tile: Tile = .{
+            .mesh = null,
+            .extent = job.extent,
+            .used = self.pass,
+        };
+        if (job.vertices.items.len > 0) {
+            tile.mesh = try arena.upload(job.vertices.items);
+            if (tile.mesh == null) self.stats.arena_full = true;
+        }
+        const entry = try self.tiles.getOrPut(self.allocator, job.key);
+        // built twice: keep the first
+        if (entry.found_existing) {
+            if (tile.mesh) |range| try arena.free(range, frame);
+            continue;
+        }
+        entry.value_ptr.* = tile;
+        built += 1;
     }
-    try self.tiles.put(self.allocator, key, tile);
-    return true;
+    return built;
 }
 
 /// Queues draws for every leaf in view (in `frustum`, when given) into the pipeline's
@@ -526,5 +666,40 @@ test "tiles of real terrain fit the vertex format at every level" {
             try testing.expect(extent.height <= 63);
             try testing.expect(out.items.len <= Chunk.volume / 2 * 6 * 4);
         }
+    }
+}
+
+test "tiles built on the workers match tiles built directly" {
+    var lod = try Lod.init(testing.allocator, testing.io);
+    defer lod.deinit();
+    lod.startWorkers(default_workers);
+    const terrain: Terrain = .{ .seed = 1337 };
+    var keys: [12]Key = undefined;
+    for (&keys, 0..) |*key, i| {
+        const n: i32 = @intCast(i);
+        key.* = .{
+            .level = @intCast(1 + i % 6),
+            .x = n * 3 - 17,
+            .z = 11 - n * 2,
+        };
+        try lod.submit(terrain, key.*);
+    }
+    lod.pool.help(&lod.main_context, true);
+    try lod.pool.poll(&lod.finished);
+    try testing.expectEqual(keys.len, lod.finished.items.len);
+
+    var cells: Grid = undefined;
+    var blocks: Surface = undefined;
+    var direct: std.ArrayList(mesher.Vertex) = .empty;
+    defer direct.deinit(testing.allocator);
+    for (lod.finished.items) |pool_job| {
+        const job: *LodJob = @fieldParentPtr("job", pool_job);
+        try testing.expectEqual(null, job.err);
+        sample(&terrain, job.key, &cells, &blocks);
+        direct.clearRetainingCapacity();
+        const extent = try meshTile(testing.allocator, &cells, &blocks, width(job.key), &direct);
+        try testing.expectEqual(extent, job.extent);
+        try testing.expectEqualSlices(mesher.Vertex, direct.items, job.vertices.items);
+        try testing.expect(lod.in_flight.contains(job.key));
     }
 }

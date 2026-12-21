@@ -119,8 +119,8 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         );
         dvui.label(
             @src(),
-            "main thread: update {d:.2} ms (gen {d:.2}, mesh {d:.2}), draw {d:.2} ms",
-            .{ w.update_ms, w.gen_ms, w.mesh_ms, w.draw_ms },
+            "main thread: update {d:.2} ms (gen {d:.2}, of it light {d:.2}, mesh {d:.2}), draw {d:.2} ms",
+            .{ w.update_ms, w.gen_ms, w.light_ms, w.mesh_ms, w.draw_ms },
             .{},
         );
         dvui.label(
@@ -465,7 +465,7 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         intSlider(@src(), "Levels: {d:0.0}", &settings.lod_levels, 1, 8);
         intSlider(@src(), "Root radius: {d:0.0}", &settings.lod_root_radius, 1, 8);
         intSlider(@src(), "Split distance: {d:0.0}", &settings.lod_split_dist, 1, 6);
-        intSlider(@src(), "Tiles / frame: {d:0.0}", &settings.lod_budget, 1, 64);
+        intSlider(@src(), "Tiles building at once: {d:0.0}", &settings.lod_budget, 1, 64);
         dvui.label(@src(), "view distance: {d:.0} blocks", .{settings.viewDistance()}, .{});
 
         {

@@ -210,11 +210,17 @@ Close the game, then `zig build run -Dhot` again, for:
 
 ### How it works
 
-`src/App.zig` holds the whole game in one struct with `init`, `iterate` (one frame) and `deinit`. `src/main.zig` runs it directly. With `-Dhot`, the files in `src/hot_reload/` take over from `main.zig`: `guest.zig` exports the game from the library and `host.zig` keeps its memory, so only the code changes on a reload. Around a reload the world's worker threads stop and restart on the new code (`App.beforeReload` / `App.reloaded`), and the game's `Io` is restarted by the new build. `src/hot_reload/layout.zig` fingerprints the layout of the game's data, so a build that can't take over the running game's data is refused.
+`src/App.zig` holds the whole game in one struct with `init`, `iterate` (one frame) and `deinit`. `src/main.zig` runs it directly. With `-Dhot`, the files in `src/hot_reload/` take over from `main.zig`: `guest.zig` exports the game from the library and `host.zig` keeps its memory, so only the code changes on a reload. Around a reload the world's and the distant terrain's worker threads stop and restart on the new code (`App.beforeReload` / `App.reloaded`), and the game's `Io` is restarted by the new build. `src/hot_reload/layout.zig` fingerprints the layout of the game's data, so a build that can't take over the running game's data is refused.
 
 ## Benchmark
 
 Run `zig build run -- --bench[=render_distance]` to measure world loading and frame times. The benchmark neither loads nor saves the world.
+
+`--bench=fly[,render_distance]` also flies fast (60 blocks/s, weaving) for 10 s after that, and reports the stutters that loading new terrain on the way causes: the average, 99th percentile and worst frame times, and for the slowest frames where their time went (world update, light, meshing, distant terrain, GPU). Without a render distance it uses the game's own. Build with `-Doptimize=ReleaseFast` for numbers worth comparing.
+
+Distant terrain tiles are sampled and meshed on two worker threads of their own (`Lod.default_workers`); the main thread only picks the tiles and uploads finished ones, so flying fast doesn't stall a frame on them.
+
+On a Retina Mac the GPU time follows the number of pixels drawn far more than the render distance, the distant terrain, fog or the sky: a smaller window is the quickest way to more frames there.
 
 Shaders and textures are loaded at startup from an `assets/` folder next to the executable. `zig build` installs it to `zig-out/bin/assets` (shaders in `shaders/`, compiled from the GLSL sources in `assets/shaders`, a copy of `assets/textures` in `textures/`, the menus' baked font in `fonts/`), so keep that folder with the executable when moving it.
 
@@ -259,9 +265,9 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | Multiplayer: a dedicated server without a window | |
 | [ ] | More biomes: desert, tundra, swamp, ... (see Adding a biome) | |
 | [ ] | Chat between players on the command line | |
-| [x] | ~~Difficulty: easy (never hungry), medium, hard (hungrier, harder shades)~~ | |
+| [ ] | Render scale: draw the world at less than full Retina resolution, the UI kept sharp | |
+| [x] | ~~Distant terrain built on worker threads; `--bench=fly` for stutters~~ | |
+| [x] | ~~Difficulty: easy (never hungry), medium, hard (hungrier, harder shades)~~ | 0997572 |
 | [x] | ~~Commands: `/locate biome`, `/tp`, and Travel to in the debug window~~ | cdadf57 |
 | [x] | ~~Biome framework: climate maps, one file per biome~~ | 55dfae7 |
 | [x] | ~~Tropical coast biome (Maragogi-style) with palm trees~~ | 55dfae7 |
-| [x] | ~~Procedural sky (sun, sunsets, stars) instead of the skybox images~~ | d66d695 |
-| [x] | ~~Mountain biome: Rockies-style ranges with cliffs, a treeline, scree and snow~~ | d66d695 |
