@@ -27,6 +27,12 @@ pub const Style = struct {
     ink_width: f32 = 1.5,
     /// how far, as a share of the nearer distance, the depth must jump to ink an edge
     ink_depth: f32 = 0.06,
+    /// blocks one repeat of a spanning tile covers, along each axis: 1, 2, 4 or 8, so it
+    /// divides a chunk and the pattern runs on across chunk meshes
+    span: u32 = 1,
+    /// which tiles span (`span` blocks per repeat) instead of repeating every block, as
+    /// bits by layer: bit `t % 32` of word `t / 32` for tile `t`
+    spanning: [8]u32 = @splat(0),
 
     /// pack.zon's text; unknown fields are skipped, so packs from other versions load.
     pub fn parse(
@@ -47,7 +53,14 @@ pub const Style = struct {
         style.light_bands = @min(style.light_bands, 16);
         style.ink_width = std.math.clamp(style.ink_width, 0.5, 6);
         style.ink_depth = std.math.clamp(style.ink_depth, 0.001, 1);
+        style.span = if (style.span <= 1) 1 else std.math.floorPowerOfTwo(u32, @min(style.span, 8));
         return style;
+    }
+
+    /// Whether the tile in `layer` spans `span` blocks.
+    pub fn spans(self: Style, layer: u32) bool {
+        if (self.span <= 1 or layer >= 256) return false;
+        return self.spanning[layer / 32] >> @intCast(layer % 32) & 1 != 0;
     }
 
     pub fn write(self: Style, out: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -86,6 +99,28 @@ test "pack.zon: defaults, partial files, unknown fields and out-of-range values"
     try testing.expectEqual(6, style.ink_width);
     try testing.expectEqual((Style{}).ink_depth, style.ink_depth);
     try testing.expectError(error.ParseZon, Style.parse(testing.allocator, "not zon"));
+    try testing.expectEqual(1, style.span);
+    try testing.expect(!style.spans(0));
+
+    var buf: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try style.write(&out);
+    buf[out.end] = 0;
+    try testing.expectEqual(style, try Style.parse(testing.allocator, buf[0..out.end :0]));
+}
+
+test "pack.zon: spanning tiles" {
+    const style = try Style.parse(
+        testing.allocator,
+        ".{ .span = 5, .spanning = .{ 0b101, 0, 0, 0, 0, 0, 0, 0x80000000 } }",
+    );
+    try testing.expectEqual(4, style.span);
+    try testing.expect(style.spans(0));
+    try testing.expect(!style.spans(1));
+    try testing.expect(style.spans(2));
+    try testing.expect(style.spans(255));
+    try testing.expectEqual(8, (try Style.parse(testing.allocator, ".{ .span = 100 }")).span);
+    try testing.expectEqual(1, (try Style.parse(testing.allocator, ".{ .span = 0 }")).span);
 
     var buf: [512]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buf);

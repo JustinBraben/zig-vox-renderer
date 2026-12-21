@@ -1289,7 +1289,7 @@ pub fn iterate(self: *App) !bool {
         settings,
         view_proj,
         underwater,
-        self.pack_style.light_bands,
+        &self.pack_style,
     ));
 
     // overlays: dropped items and shades, the crack on the block being broken, the HUD
@@ -2567,7 +2567,7 @@ fn sceneUniforms(
     settings: *const Settings,
     view_proj: math.Mat4,
     underwater: bool,
-    light_bands: u32,
+    pack: *const texture_pack.Style,
 ) VoxelPipeline.Scene {
     const sun_dir = math.fromDirection(settings.sunAzimuth(), settings.sunElevation());
     const fog = settings.fogRange() orelse .{ 0, 0 };
@@ -2578,7 +2578,7 @@ fn sceneUniforms(
         settings.daylight(),
     );
     if (underwater) {
-        var scene = sceneUniforms(settings, view_proj, false, light_bands);
+        var scene = sceneUniforms(settings, view_proj, false, pack);
         scene.fog_color = .{ underwater_fog_color[0] * sky, underwater_fog_color[1] * sky, underwater_fog_color[2] * sky, 1 };
         scene.params[0] = 0;
         scene.params[1] = underwater_fog_end;
@@ -2599,7 +2599,8 @@ fn sceneUniforms(
             light[3] = sky;
             break :blk light;
         },
-        .toon = .{ @floatFromInt(light_bands), 0, 0, 0 },
+        .toon = .{ @floatFromInt(pack.light_bands), @floatFromInt(pack.span), 0, 0 },
+        .spanning = pack.spanning,
     };
 }
 

@@ -4,13 +4,15 @@
 //! Tiles are laid out left to right in `Tile` order (src/world/block.zig), 16 per row.
 //! Every block tile wraps seamlessly. The "classic" pack is the original 16×16 art
 //! (gen_textures/classic.zig); the ink packs are 32×32 cel-shaded styles
-//! (gen_textures/ink.zig). Each pack gets a `pack.zon` (src/gfx/texture_pack.zig).
+//! (gen_textures/ink.zig), but for the flowing one, whose 128×128 tiles mostly span
+//! 4×4 blocks (gen_textures/flow.zig). Each pack gets a `pack.zon` (src/gfx/texture_pack.zig).
 
 const std = @import("std");
 const block = @import("block");
 const texture_pack = @import("texture_pack");
 const classic = @import("gen_textures/classic.zig");
 const ink = @import("gen_textures/ink.zig");
+const flow = @import("gen_textures/flow.zig");
 const pack_names = @import("gen_textures/packs.zig").names;
 
 const Tile = block.Tile;
@@ -43,6 +45,18 @@ pub fn main(init: std.process.Init) !void {
         }
     }.draw, {});
     for (&ink.styles) |*style| {
+        if (style.flow) {
+            var pack = style.pack;
+            pack.span = flow.span;
+            pack.spanning = flow.spanningMask();
+            const Context = struct { style: *const ink.Style, scratch: []flow.Shape };
+            try writePack(init.io, gpa, out, style.name, flow.tile_size, pack, struct {
+                fn draw(ctx: Context, tile: Tile, pixels: []Rgba) void {
+                    flow.paintTile(ctx.scratch, ctx.style, tile, pixels[0 .. flow.tile_size * flow.tile_size]);
+                }
+            }.draw, Context{ .style = style, .scratch = try gpa.alloc(flow.Shape, flow.scratch_len) });
+            continue;
+        }
         try writePack(init.io, gpa, out, style.name, ink.tile_size, style.pack, struct {
             fn draw(s: *const ink.Style, tile: Tile, pixels: []Rgba) void {
                 ink.paintTile(s, tile, pixels[0 .. ink.tile_size * ink.tile_size]);
@@ -85,4 +99,9 @@ fn writePack(
     var zon: std.Io.Writer.Allocating = .init(gpa);
     try style.write(&zon.writer);
     try dir.writeFile(io, .{ .sub_path = texture_pack.style_file, .data = zon.written() });
+}
+
+test {
+    _ = ink;
+    _ = flow;
 }

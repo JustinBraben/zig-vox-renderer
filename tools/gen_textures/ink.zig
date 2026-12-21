@@ -89,6 +89,8 @@ pub const Style = struct {
     palette: Palette,
     /// written to the pack's pack.zon
     pack: texture_pack.Style,
+    /// drawn by flow.zig instead: curves and brush lines, tiles spanning several blocks
+    flow: bool = false,
 };
 
 /// The example styles, written to `assets/textures/packs/<name>/`.
@@ -161,6 +163,7 @@ pub const styles = [_]Style{
     .{
         // ukiyo-e woodblock print: Prussian blue, vermilion, ochre, on grainy paper
         .name = "ukiyo_e",
+        .flow = true,
         .line = 1,
         .border = false,
         .detail = 1,
@@ -903,7 +906,7 @@ fn worley(seed: u32, x: i32, y: i32, grid: i32) Cell {
     return best;
 }
 
-fn channel(c: u24, i: u5) f32 {
+pub fn channel(c: u24, i: u5) f32 {
     return @floatFromInt((c >> (16 - i * 8)) & 0xff);
 }
 
@@ -914,7 +917,7 @@ fn pack(r: f32, g: f32, b: f32) u24 {
     return cr << 16 | cg << 8 | cb;
 }
 
-fn mix(a: u24, b: u24, t: f32) u24 {
+pub fn mix(a: u24, b: u24, t: f32) u24 {
     return pack(
         std.math.lerp(channel(a, 0), channel(b, 0), t),
         std.math.lerp(channel(a, 1), channel(b, 1), t),
@@ -922,7 +925,7 @@ fn mix(a: u24, b: u24, t: f32) u24 {
     );
 }
 
-fn scale(c: u24, f: f32) u24 {
+pub fn scale(c: u24, f: f32) u24 {
     return pack(channel(c, 0) * f, channel(c, 1) * f, channel(c, 2) * f);
 }
 
@@ -940,7 +943,7 @@ fn vivid(c: u24, amount: f32) u24 {
     );
 }
 
-fn rgba(c: u24, a: u8) Rgba {
+pub fn rgba(c: u24, a: u8) Rgba {
     return .{ @truncate(c >> 16), @truncate(c >> 8), @truncate(c), a };
 }
 

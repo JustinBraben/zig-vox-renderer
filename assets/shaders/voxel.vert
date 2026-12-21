@@ -18,7 +18,14 @@ layout(set = 0, binding = 0) uniform Scene {
     vec4 fog_color;
     vec4 params; // x: fog start, y: fog end, z: ao strength, w: 1 = fog towards the sky gradient
     vec4 light;  // rgb: block light color, w: sky brightness (daylight)
+    vec4 toon;   // y: blocks a spanning tile covers
+    uvec4 spanning[2]; // bit per texture layer: whether that tile spans toon.y blocks
 } scene;
+
+bool spans(uint layer) {
+    return layer < 256u && scene.toon.y > 1.0 &&
+        ((scene.spanning[layer >> 7u][(layer >> 5u) & 3u] >> (layer & 31u)) & 1u) != 0u;
+}
 
 
 layout(location = 0) out vec3 v_rel_pos;
@@ -68,9 +75,12 @@ void main() {
     v_normal = normals[face];
     v_color = unpackUnorm4x8(in_color).rgb;
     v_ao = ao_curve[ao];
-    // block coordinates on the face; the sampler repeats, so each block shows one whole tile
+    // block coordinates on the face; the sampler repeats, so each block shows one whole
+    // tile, or a spanning tile's share of it. Meshes start on chunk boundaries, which the
+    // span divides, so a spanning tile runs on from one mesh into the next.
     v_uv = vec2(dot(local, face_u[face]), dot(local, face_v[face]));
     v_layer = in_color >> 24;
+    if (spans(v_layer)) v_uv /= scene.toon.y;
     v_light = vec2((in_data >> 23) & 15u, (in_data >> 27) & 15u) / 15.0;
     v_solid = in_data >> 31;
 }

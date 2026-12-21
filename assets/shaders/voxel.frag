@@ -11,6 +11,7 @@ layout(set = 0, binding = 0) uniform Scene {
     vec4 params; // x: fog start, y: fog end, z: ao strength, w: 1 = fog towards the sky gradient
     vec4 light;  // rgb: block light color, w: sky brightness (daylight)
     vec4 toon;   // x: steps the light is drawn in, for cel-shaded packs (0 = smooth)
+    uvec4 spanning[2]; // see voxel.vert
 } scene;
 
 // block textures, one layer per tile (sRGB, so samples are linear)

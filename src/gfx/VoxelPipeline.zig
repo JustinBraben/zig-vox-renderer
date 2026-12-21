@@ -41,8 +41,11 @@ pub const Scene = extern struct {
     params: [4]f32,
     /// rgb: block light color * intensity, w: brightness of the sky (daylight)
     light: [4]f32,
-    /// x: steps the light is drawn in for cel shading (0 = smooth); see voxel.frag
+    /// x: steps the light is drawn in for cel shading (0 = smooth); see voxel.frag.
+    /// y: blocks a spanning tile covers (texture_pack.Style.span); see voxel.vert
     toon: [4]f32,
+    /// texture_pack.Style.spanning: which layers span `toon.y` blocks
+    spanning: [8]u32,
 };
 
 /// One per queued chunk draw: `in_origin` of voxel.vert, and `Draw` in cull.comp

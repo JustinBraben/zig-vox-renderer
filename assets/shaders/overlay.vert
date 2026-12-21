@@ -9,9 +9,24 @@ layout(location = 1) in vec2 in_uv;
 layout(location = 2) in uint in_layer;
 layout(location = 3) in vec4 in_color;
 
+// the voxel pipeline's scene (voxel.vert)
 layout(set = 0, binding = 0) uniform Scene {
     mat4 view_proj;
+    vec4 sun_dir;
+    vec4 sun_color;
+    vec4 sky_color;
+    vec4 ground_color;
+    vec4 fog_color;
+    vec4 params;
+    vec4 light;
+    vec4 toon;   // y: blocks a spanning tile covers
+    uvec4 spanning[2]; // bit per texture layer: whether that tile spans toon.y blocks
 } scene;
+
+bool spans(uint layer) {
+    return layer < 256u && scene.toon.y > 1.0 &&
+        ((scene.spanning[layer >> 7u][(layer >> 5u) & 3u] >> (layer & 31u)) & 1u) != 0u;
+}
 
 layout(push_constant) uniform Push {
     vec4 params; // xy: 2 / window size in pixels, z: 1 = positions are pixels
@@ -27,7 +42,8 @@ void main() {
     } else {
         gl_Position = scene.view_proj * vec4(in_pos, 1.0);
     }
-    v_uv = in_uv;
+    // a block's face shows one block's share of a spanning tile, as in the world
+    v_uv = spans(in_layer) ? in_uv / scene.toon.y : in_uv;
     v_layer = in_layer;
     v_color = in_color;
 }

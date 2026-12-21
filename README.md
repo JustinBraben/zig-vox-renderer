@@ -153,7 +153,8 @@ Players wear Minecraft-format skins: 64×64 PNGs (or old 64×32 ones), like thos
 The block art comes in packs, each a folder in `assets/textures/packs/`: `blocks.png`, the atlas (tiles in `Tile` order, 16 per row, any power-of-two tile size), and an optional `pack.zon` saying how the world is shaded with it. Pick one in the **Textures** row of the pause menu. It switches at once and is remembered in `saves/texture_pack.txt`; a pack that doesn't load falls back to `classic`.
 
 - **classic:** the original 16×16 pixel art, smooth light.
-- **irezumi, ukiyo_e, neo_trad, flat_toon:** 32×32 cel-shaded styles in the manner of a Japanese tattoo: flat fills, black ink lines, colours that pop (seigaiha waves, boulders, bark plates, paper lanterns, cut gems).
+- **ukiyo_e:** woodblock print and tattoo motifs drawn as curves with tapering brush lines (seigaiha waves, rounded boulders, wind-swept grass, kumo clouds, wood grain flowing around knots). Most block tiles are 128×128 and span 4×4 blocks, so the patterns run on across block edges.
+- **irezumi, neo_trad, flat_toon:** 32×32 cel-shaded styles in the manner of a Japanese tattoo: flat fills, black ink lines, colours that pop (seigaiha waves, boulders, bark plates, paper lanterns, cut gems).
 
 `pack.zon` fields, all optional:
 
@@ -164,8 +165,10 @@ The block art comes in packs, each a folder in `assets/textures/packs/`: `blocks
 | `ink_color` | `.{ 0, 0, 0 }` | Line colour, sRGB |
 | `ink_width` | `1.5` | Line width in pixels |
 | `ink_depth` | `0.06` | How big a depth jump, as a share of the distance, gets a line |
+| `span` | `1` | Blocks one repeat of a spanning tile covers, each way: 1, 2, 4 or 8 |
+| `spanning` | all `0` | Which tiles span: eight 32-bit words, bit `t % 32` of word `t / 32` for the tile in layer `t` |
 
-The ink lines can be turned off with **Ink outlines** on the Graphics screen. The packs in git are drawn by `tools/gen_textures.zig` (`gen_textures/classic.zig` and `gen_textures/ink.zig`); `zig build textures` regenerates them all. A hand-made pack is just a new folder: `zig build` installs it.
+The ink lines can be turned off with **Ink outlines** on the Graphics screen. The packs in git are drawn by `tools/gen_textures.zig` (`gen_textures/classic.zig`, `gen_textures/ink.zig` and, for ukiyo_e, `gen_textures/flow.zig`); `zig build textures` regenerates them all. A hand-made pack is just a new folder: `zig build` installs it.
 
 ## Entities (ECS)
 
@@ -293,7 +296,7 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | More biomes: desert, tundra, swamp, ... (see Adding a biome) | |
 | [ ] | Chat between players on the command line | |
 | [ ] | Texture packs: pick a cel-shaded default, and tune the ink lines in game | |
+| [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [x] | ~~Render scale: draw the world at less than full resolution, the UI kept sharp~~ | |
 | [x] | ~~Graphics screen in the menus, saved in `graphics.zon`~~ | |
 | [x] | ~~Distant terrain built on worker threads; `--bench=fly` for stutters~~ | 84f9591 |
-| [x] | ~~Difficulty: easy (never hungry), medium, hard (hungrier, harder shades)~~ | 0997572 |
