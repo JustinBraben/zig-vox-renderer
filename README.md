@@ -51,7 +51,7 @@ The pause menu has: back to the game, Peaceful, the difficulty (each click moves
 
 ### Graphics
 
-**Graphics**, on the title screen and in the pause menu, holds the settings a player would change: render scale, VSync, field of view, render distance, distant terrain and its reach, fast leaves, fog, ambient occlusion and the sky gradient. Changes show at once and are saved in `saves/graphics.zon` when the screen is left (and on exit). The rest of the rendering settings (lighting colours, the sun, budgets, culling) are developer tools, in the debug window.
+**Graphics**, on the title screen and in the pause menu, holds the settings a player would change: render scale, VSync, field of view, render distance, distant terrain and its reach, fast leaves, fog, ambient occlusion, the sky gradient and ink outlines. Changes show at once and are saved in `saves/graphics.zon` when the screen is left (and on exit). The rest of the rendering settings (lighting colours, the sun, budgets, culling) are developer tools, in the debug window.
 
 **Render scale** draws the world at a fraction of the window's resolution (50–100%) and upscales it, while the HUD, the menus and the debug windows stay sharp. It lowers the GPU's work roughly with the pixel count, for GPUs that struggle at full size. At 100% nothing extra is drawn or copied.
 
@@ -148,6 +148,25 @@ Players wear Minecraft-format skins: 64×64 PNGs (or old 64×32 ones), like thos
 
 `assets/skins/` is in `.gitignore`: skins are other people's work, so they stay on your machine. `zig build` copies them to `zig-out/bin/assets/skins`; with `zig build game -Dhot` running, a skin saved there is picked up live.
 
+## Texture packs
+
+The block art comes in packs, each a folder in `assets/textures/packs/`: `blocks.png`, the atlas (tiles in `Tile` order, 16 per row, any power-of-two tile size), and an optional `pack.zon` saying how the world is shaded with it. Pick one in the **Textures** row of the pause menu. It switches at once and is remembered in `saves/texture_pack.txt`; a pack that doesn't load falls back to `classic`.
+
+- **classic:** the original 16×16 pixel art, smooth light.
+- **irezumi, ukiyo_e, neo_trad, flat_toon:** 32×32 cel-shaded styles in the manner of a Japanese tattoo: flat fills, black ink lines, colours that pop (seigaiha waves, boulders, bark plates, paper lanterns, cut gems).
+
+`pack.zon` fields, all optional:
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `light_bands` | `0` | Sun and lamp light in that many flat steps (cel shading); 0 is smooth |
+| `ink_edges` | `false` | Ink lines over the world where the depth jumps (silhouettes) or bends (where faces meet) |
+| `ink_color` | `.{ 0, 0, 0 }` | Line colour, sRGB |
+| `ink_width` | `1.5` | Line width in pixels |
+| `ink_depth` | `0.06` | How big a depth jump, as a share of the distance, gets a line |
+
+The ink lines can be turned off with **Ink outlines** on the Graphics screen. The packs in git are drawn by `tools/gen_textures.zig` (`gen_textures/classic.zig` and `gen_textures/ink.zig`); `zig build textures` regenerates them all. A hand-made pack is just a new folder: `zig build` installs it.
+
 ## Entities (ECS)
 
 Shades and dropped items live in a small entity component system, `src/ecs.zig`, modeled on EnTT. An entity is a 32-bit handle (20-bit index, 12-bit version), so a handle to a destroyed entity stays invalid after its index is reused. Each component type is kept in its own sparse set, packed for fast iteration. Unlike EnTT, the component types are fixed when the registry type is made, so storages are found at compile time, and asking for a type that isn't registered is a compile error:
@@ -187,7 +206,7 @@ Leave both running. Each time you save a source file, shader or texture that the
 
 Watch the `game` step, not a plain `zig build -Dhot --watch`: see the note about `AccessDenied` below.
 
-The running game picks up the new build within a moment and logs `game code reloaded`. The `game` step also recompiles any shader that changed, and the game rebuilds its pipelines from the new shaders and logs `shaders reloaded`. Shaders that didn't change aren't compiled again, and the pipelines are left alone. After editing only shaders, `zig build shaders` is enough: the running game notices the new files within a moment. A shader that doesn't compile fails the build, and the game keeps running its old shaders. Textures work the same way: the `game` step also installs any texture that changed, and `zig build textures` regenerates the block atlas and installs the textures. The game uploads the new ones and logs `textures reloaded`. An image that doesn't load keeps its old texture. Use the `game` step, not a plain `zig build -Dhot`: on Windows the running exe can't be overwritten, so a full build fails with `AccessDenied` as soon as anything in the host changed.
+The running game picks up the new build within a moment and logs `game code reloaded`. The `game` step also recompiles any shader that changed, and the game rebuilds its pipelines from the new shaders and logs `shaders reloaded`. Shaders that didn't change aren't compiled again, and the pipelines are left alone. After editing only shaders, `zig build shaders` is enough: the running game notices the new files within a moment. A shader that doesn't compile fails the build, and the game keeps running its old shaders. Textures work the same way: the `game` step also installs any texture that changed, and `zig build textures` regenerates the texture packs and installs them. The game uploads the pack it wears again and logs `textures reloaded`. An image that doesn't load keeps its old texture. Use the `game` step, not a plain `zig build -Dhot`: on Windows the running exe can't be overwritten, so a full build fails with `AccessDenied` as soon as anything in the host changed.
 
 `-Dhot` builds a small host exe (`zig_vox_renderer_hot`) that loads the game as a library (`vox_game.dll`) next to it, with SDL3 as a DLL too. Plain `zig build` and `zig build run` are unchanged and build the usual single exe. Hot reloading uses the [rl](https://github.com/JustinBraben/rl) library, which is only fetched for `-Dhot` builds. It has only been tried on Windows so far.
 
@@ -202,7 +221,7 @@ Each of these shows right away, without restarting:
 - **Underwater fog:** `underwater_fog_color` and `underwater_fog_end` in `src/App.zig`.
 - **The HUD and menus:** layout and drawing code in `src/ui/hud.zig`, `src/ui/menu.zig`, `src/ui/debug_ui.zig`. The menus' widgets and colors are in `src/ui/widgets.zig`, and their shapes and text are antialiased in `assets/shaders/ui.frag`.
 - **Shaders:** in `assets/shaders/voxel.frag`, multiply the final `out_color` by a tint, or change `ao_curve` in `voxel.vert` to make corners darker, then save (with the watcher running) or run `zig build shaders`.
-- **Textures:** change a block's colors in `tools/gen_textures.zig`, then run `zig build textures`. Regenerating the atlas isn't part of the `game` step, so the watcher doesn't do it; run `zig build textures --watch` in a third terminal to have it regenerate on save too. Hand-edited images in `assets/textures` are picked up by the `game` watcher.
+- **Textures:** change a block's colors in `tools/gen_textures/classic.zig`, or a palette or line weight in `tools/gen_textures/ink.zig`, then run `zig build textures`. Regenerating the packs isn't part of the `game` step, so the watcher doesn't do it; run `zig build textures --watch` in a third terminal to have it regenerate on save too. Hand-edited images in `assets/textures/packs` are picked up by the `game` watcher.
 - **Terrain and caves:** `src/world/Terrain.zig`, the biomes in `src/world/biomes/` and `src/world/worms.zig`. Chunks that are already loaded keep their old terrain; walk somewhere new, or press Regenerate in the debug UI, to see the change.
 
 ### What needs a restart
@@ -230,9 +249,9 @@ Distant terrain tiles are sampled and meshed on two worker threads of their own 
 
 On macOS with VSync off, the GPU times include waiting for the display to take the frame (about 12 ms on a Retina screen), whatever is drawn; they only show the GPU's real work with `--vsync`, or in a small window. On an M3 Pro the game holds 120 fps at full Retina resolution with VSync on.
 
-Shaders and textures are loaded at startup from an `assets/` folder next to the executable. `zig build` installs it to `zig-out/bin/assets` (shaders in `shaders/`, compiled from the GLSL sources in `assets/shaders`, a copy of `assets/textures` in `textures/`, the menus' baked font in `fonts/`), so keep that folder with the executable when moving it.
+Shaders and textures are loaded at startup from an `assets/` folder next to the executable. `zig build` installs it to `zig-out/bin/assets` (shaders in `shaders/`, compiled from the GLSL sources in `assets/shaders`, a copy of `assets/textures` in `textures/` with the texture packs, the menus' baked font in `fonts/`), so keep that folder with the executable when moving it.
 
-The block atlas `assets/textures/blocks.png` is generated procedurally by `tools/gen_textures.zig`; run `zig build textures` to regenerate it after changing the generator (this also installs the textures).
+The texture packs in `assets/textures/packs` are generated procedurally by `tools/gen_textures.zig`; run `zig build textures` to regenerate them after changing the generator (this also installs the textures).
 
 The menus' font is baked from `assets/fonts/Vera.ttf` (Bitstream Vera, licence in `assets/fonts/Vera-COPYRIGHT.TXT`) by `tools/gen_font.zig` on every `zig build`, into a signed-distance atlas (`fonts/ui.font`). To use another font, replace the TTF and point `addUiFont` in `build.zig` at it.
 
@@ -254,7 +273,7 @@ A biome that needs new blocks adds them as other blocks are added:
 
 - Append them to `BlockId` in `src/world/block.zig`, just before `_`, so saved block ids don't change, and to `ItemId` in `src/game/item.zig` at the same place.
 - Fill in their `layer`, `breakSeconds`, `toolKind`, `faceTiles` and `color` in `block.zig`.
-- Add their tiles to `Tile`, draw them in `texel` in `tools/gen_textures.zig`, and run `zig build textures`.
+- Add their tiles to `Tile`, draw them in `texel` in `tools/gen_textures/classic.zig` and in `paint` in `tools/gen_textures/ink.zig` (a tile it doesn't draw shows magenta), and run `zig build textures`.
 - Add any drops (`dropOf`), recipes (`src/game/crafting.zig`) or smelting and fuel (`src/game/smelting.zig`).
 
 Old worlds generate the new biome only in chunks they haven't saved yet, so there may be a seam where the two meet.
@@ -273,6 +292,7 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | Multiplayer: a dedicated server without a window | |
 | [ ] | More biomes: desert, tundra, swamp, ... (see Adding a biome) | |
 | [ ] | Chat between players on the command line | |
+| [ ] | Texture packs: pick a cel-shaded default, and tune the ink lines in game | |
 | [x] | ~~Render scale: draw the world at less than full resolution, the UI kept sharp~~ | |
 | [x] | ~~Graphics screen in the menus, saved in `graphics.zon`~~ | |
 | [x] | ~~Distant terrain built on worker threads; `--bench=fly` for stutters~~ | 84f9591 |

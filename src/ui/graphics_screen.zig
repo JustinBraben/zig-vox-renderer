@@ -1,6 +1,6 @@
 //! The Graphics screen of the menus: the settings a player would change (render scale,
 //! VSync, field of view, render distance, distant terrain, leaves, fog, ambient
-//! occlusion, sky). It changes `Settings` as it goes, so the world shows each change at
+//! occlusion, sky, ink outlines). It changes `Settings` as it goes, so the world shows each change at
 //! once; the caller saves them (graphics.zon) when the screen is left. The other
 //! rendering settings are developer tools, in the debug window.
 
@@ -98,6 +98,7 @@ pub fn draw(ui: *Ui, settings: *Settings, window: [2]u32, col: *Column) Result {
     checkbox(ui, col, id("fog"), &settings.fog_enabled, "Fog");
     checkbox(ui, col, id("ao"), &settings.ao_enabled, "Ambient occlusion");
     checkbox(ui, col, id("sky"), &settings.skybox, "Sky gradient (sun, sunsets, stars)");
+    checkbox(ui, col, id("ink"), &settings.ink_outlines, "Ink outlines (cel-shaded texture packs)");
 
     col.skip(ui.px(16));
     const back = col.take(ui.px(button_height));

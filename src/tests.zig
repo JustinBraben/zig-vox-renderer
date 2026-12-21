@@ -16,6 +16,7 @@ test {
     _ = @import("net/Session.zig");
     _ = @import("gfx.zig").sprites;
     _ = @import("gfx/skin.zig");
+    _ = @import("gfx/texture_pack.zig");
     _ = @import("net/figures.zig");
     _ = @import("ui.zig").hud;
     _ = @import("ui.zig").inventory_screen;

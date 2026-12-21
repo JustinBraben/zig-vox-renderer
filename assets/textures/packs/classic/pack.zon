@@ -1,0 +1,11 @@
+.{
+    .light_bands = 0,
+    .ink_edges = false,
+    .ink_color = .{
+        0,
+        0,
+        0,
+    },
+    .ink_width = 1.5,
+    .ink_depth = 0.06,
+}

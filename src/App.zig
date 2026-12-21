@@ -23,12 +23,14 @@ const CullPipeline = @import("gfx.zig").CullPipeline;
 const DepthPyramid = @import("gfx.zig").DepthPyramid;
 const SkyPipeline = @import("gfx.zig").SkyPipeline;
 const OutlinePipeline = @import("gfx.zig").OutlinePipeline;
+const InkPipeline = @import("gfx.zig").InkPipeline;
 const OverlayPipeline = @import("gfx.zig").OverlayPipeline;
 const UiPipeline = @import("gfx.zig").UiPipeline;
 const AssetWatch = @import("gfx.zig").AssetWatch;
 const sprites = @import("gfx.zig").sprites;
 const Texture = @import("gfx.zig").Texture;
 const skin = @import("gfx.zig").skin;
+const texture_pack = @import("gfx.zig").texture_pack;
 const figures = @import("net/figures.zig");
 const GpuTimer = @import("gfx.zig").GpuTimer;
 const Assets = @import("Assets.zig");
@@ -110,7 +112,10 @@ ui_depth: ?DepthBuffer,
 /// the render scale `depth`, `scene` and `pyramid` were made for
 scene_scale: f32,
 command_pool: vk.CommandPool,
+/// the atlas of the texture pack worn (`menu.packName()`), one layer per tile
 block_textures: Texture,
+/// how the world is shaded with that pack (its pack.zon)
+pack_style: texture_pack.Style,
 /// the player skins of `skins`, one layer per slot
 skin_texture: Texture,
 voxel: VoxelPipeline,
@@ -124,6 +129,8 @@ cull_history: ?CullPipeline.History,
 cull_stats: CullPipeline.Stats,
 sky_pipeline: SkyPipeline,
 outline: OutlinePipeline,
+/// lines over the world for the texture packs that ask for them (`pack_style`)
+ink: InkPipeline,
 overlay: OverlayPipeline,
 /// the menus' font: the baked file, read in place, and its atlas on the GPU
 font_file: []u8,
@@ -132,7 +139,7 @@ font_texture: Texture,
 ui_pipeline: UiPipeline,
 /// with `-Dhot`, rebuilds the pipelines when new shaders are installed
 shader_watch: AssetWatch.ShaderWatch,
-/// with `-Dhot`, uploads the textures again when new ones are installed
+/// with `-Dhot`, uploads the pack worn again when new files for it are installed
 texture_watch: AssetWatch.TextureWatch,
 /// with `-Dhot` (with `texture_watch`), what assets/skins looked like, and when to
 /// look again: a skin fetched or changed is worn at once
@@ -254,6 +261,9 @@ pub fn init(
     for (args) |arg| {
         if (std.mem.eql(u8, arg, "--vsync")) self.settings.vsync = true;
     }
+    // the benchmark always starts from fresh terrain, and doesn't save
+    self.saves_dir = if (self.bench == null) openSavesDir(io, gpa) else null;
+    errdefer if (self.saves_dir) |dir| dir.close(io);
 
     // Vulkan setup
     self.ctx = try VulkanContext.init(gpa, self.window);
@@ -282,7 +292,14 @@ pub fn init(
     errdefer device.destroyCommandPool(self.command_pool, null);
 
     const uploader = self.textureUploader(memory);
-    self.block_textures = try loadBlockTextures(&self.assets, uploader);
+    self.menu = .{};
+    self.menu.packs = self.assets.listPacks() catch |err| blk: {
+        log.err("listing assets/{s} failed: {t}", .{ texture_pack.dir, err });
+        break :blk &.{};
+    };
+    errdefer Assets.freeNames(gpa, self.menu.packs);
+    self.menu.pack = loadPackChoice(io, self.saves_dir, self.menu.packs);
+    self.block_textures, self.pack_style = try self.loadPack(uploader);
     errdefer self.block_textures.deinit();
 
     self.skins = try gpa.create(skin.Library);
@@ -342,6 +359,14 @@ pub fn init(
     );
     errdefer self.outline.deinit();
 
+    self.ink = try InkPipeline.init(
+        device,
+        &self.assets,
+        &self.depth,
+        self.swapchain.surface_format.format,
+    );
+    errdefer self.ink.deinit();
+
     self.overlay = try OverlayPipeline.init(
         device,
         memory,
@@ -376,8 +401,9 @@ pub fn init(
         frames_in_flight,
     );
     errdefer self.ui_pipeline.deinit();
-    self.shader_watch = .init(&self.assets);
-    self.texture_watch = .init(&self.assets);
+    self.shader_watch = .init(&self.assets, "shaders");
+    self.texture_watch = .{};
+    self.watchPack();
     self.skin_poll_ns = 0;
 
     self.gpu_timer = try GpuTimer.init(&self.ctx, frames_in_flight);
@@ -423,11 +449,8 @@ pub fn init(
     self.win = try dvui.Window.init(@src(), gpa, self.backend.backend(), .{});
     errdefer self.win.deinit();
 
-    // the benchmark always starts from fresh terrain, and doesn't save
-    self.saves_dir = if (self.bench == null) openSavesDir(io, gpa) else null;
-    errdefer if (self.saves_dir) |dir| dir.close(io);
     // the title screen first (not for the benchmark), over the world played last
-    self.menu = .{ .screen = if (self.bench == null) .title else null };
+    self.menu.screen = if (self.bench == null) .title else null;
     self.menu.worlds = listWorlds(io, gpa, self.saves_dir);
     errdefer gpa.free(self.menu.worlds);
     self.menu.new_seed = menu_ui.seedFrom(self.backend.nanoTime());
@@ -529,6 +552,7 @@ fn resizeTargets(self: *App, scale: f32) !void {
     self.scene = null;
     self.ui_depth = null;
     try self.depth.recreate(extent);
+    self.ink.setDepth(&self.depth);
     try self.pyramid.recreate(&self.depth, extent);
     self.cull.setPyramid(&self.pyramid);
     if (scaled) {
@@ -564,6 +588,7 @@ pub fn deinit(self: *App) void {
     self.world.deinit();
     self.gpa.free(self.menu.worlds);
     Assets.freeNames(self.gpa, self.menu.skins);
+    Assets.freeNames(self.gpa, self.menu.packs);
     // the game may close with the Graphics screen open
     saveGraphics(self.io, self.gpa, self.saves_dir, &self.settings);
     if (self.saves_dir) |dir| dir.close(self.io);
@@ -579,6 +604,7 @@ pub fn deinit(self: *App) void {
     self.font_texture.deinit();
     self.gpa.free(self.font_file);
     self.overlay.deinit();
+    self.ink.deinit();
     self.outline.deinit();
     self.sky_pipeline.deinit();
     self.cull.deinit();
@@ -648,6 +674,7 @@ fn reloadShaders(self: *App, hash: u64) void {
         "pyramid",
         "sky_pipeline",
         "outline",
+        "ink",
         "overlay",
         "ui_pipeline",
     }) |field| {
@@ -660,35 +687,92 @@ fn reloadShaders(self: *App, hash: u64) void {
     if (!failed) log.info("shaders reloaded", .{});
 }
 
-/// Hot reload: uploads the block textures again from the files now installed, whose
-/// hash is `hash`. If the new files don't load, the old image stays.
+/// Hot reload: uploads the pack worn again from the files now installed, whose hash is
+/// `hash`. If the new files don't load, the old pack stays.
 fn reloadTextures(self: *App, hash: u64) void {
-    self.ctx.device.deviceWaitIdle() catch |err| {
-        log.err("texture reload: waiting for the GPU failed: {t}", .{err});
+    // a pack added meanwhile
+    self.refreshPacks();
+    if (self.swapPack()) log.info("textures reloaded", .{});
+    // a skin fetched or changed meanwhile
+    self.refreshSkins();
+    self.texture_watch.loaded(hash);
+}
+
+/// Wears the texture pack picked in the menus (`menu.pack`) from now on, and saves the
+/// choice. A pack that doesn't load falls back to the classic one.
+fn applyTexturePack(self: *App) void {
+    savePackChoice(self.io, self.saves_dir, self.menu.packName());
+    if (self.swapPack()) {
+        log.info("wearing texture pack {s}", .{self.menu.packName() orelse "(none)"});
+    }
+    self.watchPack();
+}
+
+/// Lists assets/textures/packs again (for a `-Dhot` build that added one), keeping the
+/// pack worn picked.
+fn refreshPacks(self: *App) void {
+    const names = self.assets.listPacks() catch |err| {
+        log.err("listing assets/{s} failed: {t}", .{ texture_pack.dir, err });
         return;
+    };
+    var index: usize = 0;
+    if (self.menu.packName()) |worn| {
+        for (names, 0..) |name, i| if (std.mem.eql(u8, name, worn)) {
+            index = i;
+        };
+    }
+    Assets.freeNames(self.gpa, self.menu.packs);
+    self.menu.packs = names;
+    self.menu.pack = index;
+}
+
+/// Points `texture_watch` at the pack worn.
+fn watchPack(self: *App) void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const name = self.menu.packName() orelse texture_pack.default_name;
+    const dir = std.fmt.bufPrint(&buf, texture_pack.dir ++ "/{s}", .{name}) catch return;
+    self.texture_watch.watch(&self.assets, dir);
+}
+
+/// Uploads the pack worn and puts it in place of the running one; returns whether it
+/// did. Waits for the GPU, which is rare enough: a pack picked or reinstalled.
+fn swapPack(self: *App) bool {
+    self.ctx.device.deviceWaitIdle() catch |err| {
+        log.err("texture upload: waiting for the GPU failed: {t}", .{err});
+        return false;
     };
     const memory = VkRenderer.VkMemory.init(
         self.ctx.memory_properties,
         self.ctx.properties.limits.non_coherent_atom_size,
     ) orelse {
-        log.err("texture reload: no compatible memory type", .{});
-        return;
+        log.err("texture upload: no compatible memory type", .{});
+        return false;
     };
-    const uploader = self.textureUploader(memory);
-    var failed = false;
-    var blocks: ?Texture = loadBlockTextures(&self.assets, uploader) catch |err| blk: {
-        log.err("texture reload failed for the blocks: {t}; keeping the old ones", .{err});
-        failed = true;
-        break :blk null;
+    var new, const style = self.loadPack(self.textureUploader(memory)) catch |err| {
+        log.err("loading the texture pack failed: {t}; keeping the old one", .{err});
+        return false;
     };
-    if (blocks) |*new| std.mem.swap(Texture, &self.block_textures, new);
+    std.mem.swap(Texture, &self.block_textures, &new);
+    self.pack_style = style;
     self.voxel.setTextures(&self.block_textures, &self.skin_texture);
-    // a skin fetched or changed meanwhile
-    self.refreshSkins();
     // the replaced textures, now unused
-    if (blocks) |*old| old.deinit();
-    self.texture_watch.loaded(hash);
-    if (!failed) log.info("textures reloaded", .{});
+    new.deinit();
+    return true;
+}
+
+/// The atlas and style of the pack worn (`menu.pack`); the classic pack when it
+/// doesn't load.
+fn loadPack(self: *const App, uploader: Texture.Uploader) !struct { Texture, texture_pack.Style } {
+    const name = self.menu.packName() orelse texture_pack.default_name;
+    if (loadBlockTextures(&self.assets, uploader, name)) |pack| return pack else |err| {
+        if (std.mem.eql(u8, name, texture_pack.default_name)) return err;
+        log.err("texture pack {s} doesn't load: {t}; wearing {s}", .{
+            name,
+            err,
+            texture_pack.default_name,
+        });
+        return loadBlockTextures(&self.assets, uploader, texture_pack.default_name);
+    }
 }
 
 /// Reads `skin.Skin`s from PNGs for `Session.updateSkins`.
@@ -1201,7 +1285,12 @@ pub fn iterate(self: *App) !bool {
     const view_proj = Camera.projection(settings.fov_deg, aspect).mul(view.view());
     const eye_block = [3]i32{ @intFromFloat(@floor(view.position[0])), @intFromFloat(@floor(view.position[1])), @intFromFloat(@floor(view.position[2])) };
     const underwater = world.isWater(eye_block[0], eye_block[1], eye_block[2]);
-    self.voxel.setScene(frame_index, sceneUniforms(settings, view_proj, underwater));
+    self.voxel.setScene(frame_index, sceneUniforms(
+        settings,
+        view_proj,
+        underwater,
+        self.pack_style.light_bands,
+    ));
 
     // overlays: dropped items and shades, the crack on the block being broken, the HUD
     var batch = self.overlay.batch(frame_index);
@@ -1426,6 +1515,8 @@ pub fn iterate(self: *App) !bool {
     }
     self.depth.transition(cmd);
 
+    // lines over the world, for a cel-shaded texture pack
+    const ink_on = settings.ink_outlines and self.pack_style.ink_edges;
     // the clear color is written as is (sRGB): scale it roughly like the linear sky
     const sky_scale = std.math.pow(f32, skyBrightness(settings), 1.0 / 2.2);
     const sky = [3]f32{ settings.sky_color[0] * sky_scale, settings.sky_color[1] * sky_scale, settings.sky_color[2] * sky_scale };
@@ -1436,8 +1527,8 @@ pub fn iterate(self: *App) !bool {
         if (scene_target) |t| t.view else self.swapchain.image_views[image_index],
         .{ .clear = sky },
         self.depth.view,
-        // kept for the depth pyramid
-        build_pyramid,
+        // kept for the depth pyramid, and for the world's rendering after the ink
+        build_pyramid or ink_on,
     );
 
     self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .solid);
@@ -1456,6 +1547,19 @@ pub fn iterate(self: *App) !bool {
     self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .translucent);
     self.voxel.drawBatch(cmd, translucent_draws);
     self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .decal, crack_range);
+    if (ink_on) self.drawInk(
+        cmd,
+        if (scene_target) |t| t.view else self.swapchain.image_views[image_index],
+        scene_extent,
+        build_pyramid,
+        .{
+            .render_scale = if (scene_target != null) settings.renderScale() else 1,
+            .near = Camera.near_plane,
+            .fade = settings.viewDistance(),
+            .pixel_angle = 2 * @tan(std.math.degreesToRadians(settings.fov_deg) / 2) /
+                @as(f32, @floatFromInt(scene_extent.height)),
+        },
+    );
     self.outline.bind(cmd, &self.voxel, frame_index);
     if (self.target != null and menu.screen == null) {
         const hit = self.target.?;
@@ -1655,6 +1759,7 @@ pub fn iterate(self: *App) !bool {
             saveSkinChoice(self.io, self.saves_dir, menu.skinName());
             self.applySkin();
         },
+        .texture_pack_changed => self.applyTexturePack(),
         .controls_changed => saveControls(self.io, gpa, self.saves_dir, &self.bindings),
         .graphics_closed => saveGraphics(self.io, gpa, self.saves_dir, settings),
         .to_title => {
@@ -2063,10 +2168,33 @@ fn loadVulkanLibrary(environ: *std.process.Environ.Map) bool {
     return false;
 }
 
-fn loadBlockTextures(assets: *const Assets, uploader: Texture.Uploader) !Texture {
-    const atlas = try assets.read(AssetWatch.block_atlas_path);
+/// The atlas of the pack `name` in assets/textures/packs, and how to shade with it.
+fn loadBlockTextures(
+    assets: *const Assets,
+    uploader: Texture.Uploader,
+    name: []const u8,
+) !struct { Texture, texture_pack.Style } {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const atlas = try assets.read(try texture_pack.path(&buf, name, texture_pack.atlas_file));
     defer assets.gpa.free(atlas);
-    return Texture.initAtlas(uploader, atlas, 16, Tile.count);
+    const tile = try texture_pack.tileSize(atlas);
+    var style: texture_pack.Style = .{};
+    if (try assets.readOptional(try texture_pack.path(&buf, name, texture_pack.style_file))) |text| {
+        defer assets.gpa.free(text);
+        const z = try assets.gpa.allocSentinel(u8, text.len, 0);
+        defer assets.gpa.free(z);
+        @memcpy(z, text);
+        style = texture_pack.Style.parse(assets.gpa, z) catch |err| blk: {
+            log.err("{s}/{s}/{s} doesn't parse ({t}); shading it plainly", .{
+                texture_pack.dir,
+                name,
+                texture_pack.style_file,
+                err,
+            });
+            break :blk .{};
+        };
+    }
+    return .{ try Texture.initAtlas(uploader, atlas, tile, Tile.count), style };
 }
 
 fn playerInput(settings: *const Settings, bindings: *const controls.Bindings) Player.Input {
@@ -2217,6 +2345,30 @@ const controls_file = "controls.zon";
 /// be read, which is logged).
 /// The skin worn last time (saves/skin.txt holds its name) among `names`: its index
 /// as `menu_ui.State.skin` has it, 0 (the built-in one) if it's gone.
+/// where the texture pack worn is remembered, in saves/
+const pack_file = "texture_pack.txt";
+
+/// The index in `names` of the pack in saves/texture_pack.txt, else of the classic
+/// pack, else 0.
+fn loadPackChoice(io: std.Io, saves: ?std.Io.Dir, names: []const []const u8) usize {
+    var buf: [256]u8 = undefined;
+    const saved: []const u8 = if (saves) |dir|
+        std.mem.trim(u8, dir.readFile(io, pack_file, &buf) catch "", " \r\n")
+    else
+        "";
+    for ([_][]const u8{ saved, texture_pack.default_name }) |want| {
+        for (names, 0..) |n, i| if (std.mem.eql(u8, n, want)) return i;
+    }
+    return 0;
+}
+
+fn savePackChoice(io: std.Io, saves: ?std.Io.Dir, name: ?[]const u8) void {
+    const dir = saves orelse return;
+    dir.writeFile(io, .{ .sub_path = pack_file, .data = name orelse "" }) catch |err| {
+        log.err("writing saves/{s} failed: {t}", .{ pack_file, err });
+    };
+}
+
 fn loadSkinChoice(io: std.Io, saves: ?std.Io.Dir, names: []const []const u8) usize {
     const dir = saves orelse return 0;
     var buf: [256]u8 = undefined;
@@ -2415,6 +2567,7 @@ fn sceneUniforms(
     settings: *const Settings,
     view_proj: math.Mat4,
     underwater: bool,
+    light_bands: u32,
 ) VoxelPipeline.Scene {
     const sun_dir = math.fromDirection(settings.sunAzimuth(), settings.sunElevation());
     const fog = settings.fogRange() orelse .{ 0, 0 };
@@ -2425,7 +2578,7 @@ fn sceneUniforms(
         settings.daylight(),
     );
     if (underwater) {
-        var scene = sceneUniforms(settings, view_proj, false);
+        var scene = sceneUniforms(settings, view_proj, false, light_bands);
         scene.fog_color = .{ underwater_fog_color[0] * sky, underwater_fog_color[1] * sky, underwater_fog_color[2] * sky, 1 };
         scene.params[0] = 0;
         scene.params[1] = underwater_fog_end;
@@ -2446,6 +2599,7 @@ fn sceneUniforms(
             light[3] = sky;
             break :blk light;
         },
+        .toon = .{ @floatFromInt(light_bands), 0, 0, 0 },
     };
 }
 
@@ -2506,6 +2660,60 @@ fn beginRendering(
             .clear_value = .{ .depth_stencil = .{ .depth = 0, .stencil = 0 } },
         },
     });
+}
+
+/// Draws the ink lines of the pack worn over the world drawn so far into `color`, in a
+/// rendering scope of its own (the depth buffer is read), then resumes the world's
+/// rendering scope: `color` and the depth buffer, both kept, depth stored only when
+/// `store_depth`.
+fn drawInk(
+    self: *App,
+    cmd: vk.CommandBuffer,
+    color: vk.ImageView,
+    extent: vk.Extent2D,
+    store_depth: bool,
+    view: InkPipeline.View,
+) void {
+    const device = self.ctx.device;
+    device.cmdEndRendering(cmd);
+    InkPipeline.transitionDepth(device, cmd, &self.depth, true);
+    const color_attachment: vk.RenderingAttachmentInfo = .{
+        .image_view = color,
+        .image_layout = .color_attachment_optimal,
+        .resolve_mode = .{},
+        .resolve_image_layout = .undefined,
+        .load_op = .load,
+        .store_op = .store,
+        .clear_value = .{ .color = .{ .float_32 = .{ 0, 0, 0, 0 } } },
+    };
+    device.cmdBeginRendering(cmd, &.{
+        .render_area = .{ .offset = .{ .x = 0, .y = 0 }, .extent = extent },
+        .layer_count = 1,
+        .view_mask = 0,
+        .color_attachment_count = 1,
+        .p_color_attachments = &.{color_attachment},
+    });
+    setViewport(device, cmd, extent);
+    self.ink.draw(cmd, self.pack_style, view);
+    device.cmdEndRendering(cmd);
+    InkPipeline.transitionDepth(device, cmd, &self.depth, false);
+    device.cmdBeginRendering(cmd, &.{
+        .render_area = .{ .offset = .{ .x = 0, .y = 0 }, .extent = extent },
+        .layer_count = 1,
+        .view_mask = 0,
+        .color_attachment_count = 1,
+        .p_color_attachments = &.{color_attachment},
+        .p_depth_attachment = &.{
+            .image_view = self.depth.view,
+            .image_layout = .depth_attachment_optimal,
+            .resolve_mode = .{},
+            .resolve_image_layout = .undefined,
+            .load_op = .load,
+            .store_op = if (store_depth) .store else .dont_care,
+            .clear_value = .{ .depth_stencil = .{ .depth = 0, .stencil = 0 } },
+        },
+    });
+    setViewport(device, cmd, extent);
 }
 
 /// Draws to all of `extent`, as `VoxelPipeline.bind` sets it for the world.

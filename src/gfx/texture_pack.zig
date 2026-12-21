@@ -1,0 +1,110 @@
+//! Texture packs: each is a folder `assets/textures/packs/<name>/` holding `blocks.png`,
+//! the block atlas (tiles in `Tile` order, 16 per row, any power-of-two tile size), and
+//! optionally `pack.zon`, how the world is shaded with it (`Style`). The packs in git
+//! are drawn by tools/gen_textures.zig; the menus pick one, `default_name` if none.
+
+const std = @import("std");
+
+/// Where the packs are, under `assets/`.
+pub const dir = "textures/packs";
+/// The pack worn when none was picked or the picked one doesn't load.
+pub const default_name = "classic";
+pub const atlas_file = "blocks.png";
+pub const style_file = "pack.zon";
+/// Tiles across the atlas; the tile size is the atlas width divided by this.
+pub const tiles_per_row = 16;
+
+/// How the world is shaded with a pack, from its `pack.zon`. Missing fields keep these
+/// defaults, which draw it like the classic pack: smooth light, no ink.
+pub const Style = struct {
+    /// steps the sun and lamp light are drawn in, for cel shading; 0 is smooth light
+    light_bands: u32 = 0,
+    /// lines drawn over the world where the depth jumps or two faces meet at an angle
+    ink_edges: bool = false,
+    /// sRGB
+    ink_color: [3]f32 = .{ 0, 0, 0 },
+    /// line width in pixels at full resolution
+    ink_width: f32 = 1.5,
+    /// how far, as a share of the nearer distance, the depth must jump to ink an edge
+    ink_depth: f32 = 0.06,
+
+    /// pack.zon's text; unknown fields are skipped, so packs from other versions load.
+    pub fn parse(
+        gpa: std.mem.Allocator,
+        text: [:0]const u8,
+    ) error{ OutOfMemory, ParseZon }!Style {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var diagnostics: std.zon.parse.Diagnostics = undefined;
+        var style: Style = .{};
+        try std.zon.parse.updateFromSlice(Style, &style, .{
+            .gpa = gpa,
+            .arena = arena.allocator(),
+            .source = text,
+            .diagnostics = &diagnostics,
+            .ignore_unknown_fields = true,
+        });
+        style.light_bands = @min(style.light_bands, 16);
+        style.ink_width = std.math.clamp(style.ink_width, 0.5, 6);
+        style.ink_depth = std.math.clamp(style.ink_depth, 0.001, 1);
+        return style;
+    }
+
+    pub fn write(self: Style, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        try std.zon.stringify.serialize(self, .{}, out);
+        try out.writeByte('\n');
+    }
+};
+
+/// `<dir>/<name>/<file>`, in `buf`.
+pub fn path(buf: []u8, name: []const u8, file: []const u8) error{NoSpaceLeft}![]const u8 {
+    return std.fmt.bufPrint(buf, dir ++ "/{s}/{s}", .{ name, file });
+}
+
+/// The tile size of an atlas from its PNG's width: a power of two, 16 tiles across.
+pub fn tileSize(png: []const u8) error{ NotAPng, BadAtlasWidth }!u32 {
+    if (png.len < 24 or !std.mem.eql(u8, png[0..8], "\x89PNG\r\n\x1a\n") or
+        !std.mem.eql(u8, png[12..16], "IHDR")) return error.NotAPng;
+    const width = std.mem.readInt(u32, png[16..20], .big);
+    const tile = width / tiles_per_row;
+    if (tile == 0 or tile * tiles_per_row != width or !std.math.isPowerOfTwo(tile)) {
+        return error.BadAtlasWidth;
+    }
+    return tile;
+}
+
+const testing = std.testing;
+
+test "pack.zon: defaults, partial files, unknown fields and out-of-range values" {
+    try testing.expectEqual(Style{}, try Style.parse(testing.allocator, ".{}"));
+    const style = try Style.parse(
+        testing.allocator,
+        ".{ .light_bands = 3, .ink_edges = true, .something_new = 1, .ink_width = 100 }",
+    );
+    try testing.expectEqual(3, style.light_bands);
+    try testing.expect(style.ink_edges);
+    try testing.expectEqual(6, style.ink_width);
+    try testing.expectEqual((Style{}).ink_depth, style.ink_depth);
+    try testing.expectError(error.ParseZon, Style.parse(testing.allocator, "not zon"));
+
+    var buf: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try style.write(&out);
+    buf[out.end] = 0;
+    try testing.expectEqual(style, try Style.parse(testing.allocator, buf[0..out.end :0]));
+}
+
+test "tile size from the atlas width" {
+    var png: [24]u8 = @splat(0);
+    png[0..8].* = "\x89PNG\r\n\x1a\n".*;
+    png[12..16].* = "IHDR".*;
+    std.mem.writeInt(u32, png[16..20], 512, .big);
+    try testing.expectEqual(32, try tileSize(&png));
+    std.mem.writeInt(u32, png[16..20], 256, .big);
+    try testing.expectEqual(16, try tileSize(&png));
+    std.mem.writeInt(u32, png[16..20], 384, .big);
+    try testing.expectError(error.BadAtlasWidth, tileSize(&png));
+    std.mem.writeInt(u32, png[16..20], 250, .big);
+    try testing.expectError(error.BadAtlasWidth, tileSize(&png));
+    try testing.expectError(error.NotAPng, tileSize("GIF89a"));
+}

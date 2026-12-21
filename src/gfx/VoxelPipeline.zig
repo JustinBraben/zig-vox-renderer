@@ -41,6 +41,8 @@ pub const Scene = extern struct {
     params: [4]f32,
     /// rgb: block light color * intensity, w: brightness of the sky (daylight)
     light: [4]f32,
+    /// x: steps the light is drawn in for cel shading (0 = smooth); see voxel.frag
+    toon: [4]f32,
 };
 
 /// One per queued chunk draw: `in_origin` of voxel.vert, and `Draw` in cull.comp

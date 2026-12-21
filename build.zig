@@ -1,4 +1,6 @@
 const std = @import("std");
+/// the texture packs tools/gen_textures.zig draws
+const pack_names = @import("tools/gen_textures/packs.zig").names;
 
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
@@ -70,7 +72,7 @@ pub fn build(b: *std.Build) !void {
     };
     // assets are loaded at startup from `assets/` next to the executable (see src/Assets.zig).
     // `zig build shaders` only compiles and installs the shaders, and `zig build textures`
-    // regenerates the block atlas and installs the textures: a running `-Dhot` game picks
+    // regenerates the texture packs and installs the textures: a running `-Dhot` game picks
     // up the changed ones (src/gfx/AssetWatch.zig). glslc is cached, so an unchanged
     // shader isn't compiled again, and unchanged textures aren't copied again.
     const shaders_step = b.step("shaders", "Compile the shaders and install them");
@@ -116,7 +118,7 @@ pub fn build(b: *std.Build) !void {
 
     addUiFont(b, dvui_dep);
 
-    // `zig build textures` regenerates the block atlas from tools/gen_textures.zig, then
+    // `zig build textures` regenerates the texture packs from tools/gen_textures.zig, then
     // installs the textures
     const gen_textures = b.addExecutable(.{
         .name = "gen_textures",
@@ -129,20 +131,34 @@ pub fn build(b: *std.Build) !void {
                     .name = "block",
                     .module = b.createModule(.{ .root_source_file = b.path("src/world/block.zig") }),
                 },
+                .{
+                    .name = "texture_pack",
+                    .module = b.createModule(.{
+                        .root_source_file = b.path("src/gfx/texture_pack.zig"),
+                    }),
+                },
             },
         }),
     });
     const gen_textures_run = b.addRunArtifact(gen_textures);
-    const atlas = gen_textures_run.addOutputFileArg("blocks.png");
-    const update_atlas = b.addUpdateSourceFiles();
-    update_atlas.addCopyFileToSource(atlas, "assets/textures/blocks.png");
+    const packs = gen_textures_run.addOutputDirectoryArg("packs");
+    const update_packs = b.addUpdateSourceFiles();
+    for (pack_names) |name| {
+        for ([_][]const u8{ "blocks.png", "pack.zon" }) |file| {
+            const sub_path = b.fmt("{s}/{s}", .{ name, file });
+            update_packs.addCopyFileToSource(
+                packs.path(b, sub_path),
+                b.fmt("assets/textures/packs/{s}", .{sub_path}),
+            );
+        }
+    }
     const textures_step = b.step(
         "textures",
-        "Regenerate assets/textures/blocks.png and install the textures",
+        "Regenerate the texture packs in assets/textures/packs and install the textures",
     );
     // a separate install from the default one, so a plain `zig build` doesn't regenerate
     const textures_reinstall = installTextures(b);
-    textures_reinstall.dependOn(&update_atlas.step);
+    textures_reinstall.dependOn(&update_packs.step);
     textures_step.dependOn(textures_reinstall);
 
     // `zig build skin -- <skin page URL | PNG URL | PNG file> [name]` saves a Minecraft
@@ -180,6 +196,8 @@ pub fn build(b: *std.Build) !void {
     test_step.dependOn(&b.addRunArtifact(tests).step);
     const fetch_skin_tests = b.addTest(.{ .root_module = fetch_skin_mod });
     test_step.dependOn(&b.addRunArtifact(fetch_skin_tests).step);
+    const gen_textures_tests = b.addTest(.{ .root_module = gen_textures.root_module });
+    test_step.dependOn(&b.addRunArtifact(gen_textures_tests).step);
 }
 
 /// GLSL sources compiled to `bin/assets/shaders/<name>.spv`; src/gfx/AssetWatch.zig
@@ -195,6 +213,8 @@ const shader_sources = [_][]const u8{
     "assets/shaders/outline.frag",
     "assets/shaders/overlay.vert",
     "assets/shaders/overlay.frag",
+    "assets/shaders/ink.vert",
+    "assets/shaders/ink.frag",
     "assets/shaders/ui.vert",
     "assets/shaders/ui.frag",
 };

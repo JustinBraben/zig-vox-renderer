@@ -10,6 +10,7 @@ layout(set = 0, binding = 0) uniform Scene {
     vec4 fog_color;
     vec4 params; // x: fog start, y: fog end, z: ao strength, w: 1 = fog towards the sky gradient
     vec4 light;  // rgb: block light color, w: sky brightness (daylight)
+    vec4 toon;   // x: steps the light is drawn in, for cel-shaded packs (0 = smooth)
 } scene;
 
 // block textures, one layer per tile (sRGB, so samples are linear)
@@ -40,6 +41,16 @@ float brightness(float level) {
     return level / (4.0 - 3.0 * level);
 }
 
+// `v` (0..1) in `steps` flat bands for cel shading, rounded up from a third of a step; the edge
+// between two bands is blurred over about a pixel so it doesn't shimmer
+float band(float v, float steps) {
+    if (steps < 1.0) return v;
+    float x = v * steps;
+    float w = max(fwidth(x), 1e-4);
+    float f = fract(x);
+    return (floor(x) + smoothstep(0.35 - w, 0.35 + w, f)) / steps;
+}
+
 // the swapchain is UNORM (dvui expects that), so encode to sRGB ourselves
 vec3 linearToSrgb(vec3 c) {
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
@@ -64,10 +75,13 @@ void main() {
 
     float sun = max(dot(n, scene.sun_dir.xyz), 0.0);
     vec3 ambient = mix(scene.ground_color.rgb, scene.sky_color.rgb, n.y * 0.5 + 0.5);
-    float ao = mix(1.0, v_ao, scene.params.z);
+    // cel shading: light falls off in flat steps instead of smoothly; ambient
+    // occlusion keeps one more step so corners stay soft
+    float steps = scene.toon.x;
+    float ao = mix(1.0, band(v_ao, steps > 0.0 ? steps + 1.0 : 0.0), scene.params.z);
     // sun and sky reach a block as far as its sky light says; lamps add their own
-    vec3 outdoor = (scene.sun_color.rgb * sun + ambient) * brightness(v_light.x);
-    vec3 indoor = scene.light.rgb * brightness(v_light.y);
+    vec3 outdoor = (scene.sun_color.rgb * sun + ambient) * band(brightness(v_light.x), steps);
+    vec3 indoor = scene.light.rgb * band(brightness(v_light.y), steps);
     // a little light everywhere, so caves aren't pitch black
     vec3 color = albedo * (outdoor + indoor + vec3(0.02)) * ao;
 

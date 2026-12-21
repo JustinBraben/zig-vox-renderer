@@ -59,6 +59,8 @@ frustum_culling: bool = true,
 occlusion_culling: bool = true,
 /// leaves drawn solid, without the faces between them (cheaper)
 fast_leaves: bool = false,
+/// draw the ink lines of a cel-shaded texture pack (`texture_pack.Style.ink_edges`)
+ink_outlines: bool = true,
 
 // distant terrain
 lod_enabled: bool = true,
@@ -103,6 +105,7 @@ pub const Graphics = struct {
     lod_enabled: bool = defaults.lod_enabled,
     lod_levels: i32 = defaults.lod_levels,
     fast_leaves: bool = defaults.fast_leaves,
+    ink_outlines: bool = defaults.ink_outlines,
     fog_enabled: bool = defaults.fog_enabled,
     ao_enabled: bool = defaults.ao_enabled,
     skybox: bool = defaults.skybox,

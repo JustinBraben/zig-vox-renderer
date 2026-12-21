@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const Assets = @import("../Assets.zig");
+const texture_pack = @import("texture_pack.zig");
 
 const log = std.log.scoped(.assets);
 
@@ -24,23 +25,24 @@ pub const shader_names = [_][]const u8{
     "outline.frag",
     "overlay.vert",
     "overlay.frag",
+    "ink.vert",
+    "ink.frag",
     "ui.vert",
     "ui.frag",
 };
 
-/// The block atlas, under `assets/`.
-pub const block_atlas_path = "textures/blocks.png";
+pub const ShaderWatch = AssetWatch(&shader_files, isSpirv);
+/// Watches the texture pack worn: its folder is given to `init` and `watch`.
+pub const TextureWatch = AssetWatch(&texture_files, isPackFile);
 
-pub const ShaderWatch = AssetWatch(&shader_paths, isSpirv);
-pub const TextureWatch = AssetWatch(&texture_paths, isImage);
-
-const shader_paths = blk: {
-    var paths: [shader_names.len][]const u8 = undefined;
-    for (shader_names, &paths) |name, *path| path.* = "shaders/" ++ name ++ ".spv";
-    break :blk paths;
+const shader_files = blk: {
+    var files: [shader_names.len][]const u8 = undefined;
+    for (shader_names, &files) |name, *file| file.* = name ++ ".spv";
+    break :blk files;
 };
 
-const texture_paths = [_][]const u8{block_atlas_path};
+/// A pack's files; pack.zon may be missing.
+const texture_files = [_][]const u8{ texture_pack.atlas_file, texture_pack.style_file };
 
 /// How often the files are looked at.
 const poll_interval_ns = 250 * std.time.ns_per_ms;
@@ -51,11 +53,12 @@ const Stamp = struct {
     size: u64 = 0,
 };
 
-/// Watches the files `paths` (relative to `assets/`). `isValid` tells whether a file's
-/// bytes are complete enough to load: until every file passes, the running assets stay.
+/// Watches the files `paths` in a folder under `assets/`. The first file must be there;
+/// the others may be missing. `isValid` tells whether a file's bytes are complete
+/// enough to load: until every file passes, the running assets stay.
 pub fn AssetWatch(
     comptime paths: []const []const u8,
-    comptime isValid: fn ([]const u8) bool,
+    comptime isValid: fn (path: []const u8, bytes: []const u8) bool,
 ) type {
     return struct {
         const Self = @This();
@@ -69,13 +72,30 @@ pub fn AssetWatch(
         /// they are read once a poll finds them unchanged
         settling: bool = false,
         next_poll_ns: i128 = 0,
+        /// the folder under `assets/` the files are in
+        dir_buf: [std.fs.max_name_bytes + 32]u8 = undefined,
+        dir_len: usize = 0,
 
-        /// Takes the files the running assets were just made from as the loaded ones.
-        pub fn init(assets: *const Assets) Self {
+        /// Takes the files in `dir` the running assets were just made from as the loaded
+        /// ones.
+        pub fn init(assets: *const Assets, dir: []const u8) Self {
             var self: Self = .{};
-            _ = self.restamp(assets);
-            self.loaded_hash = hashFiles(assets) orelse 0;
+            self.watch(assets, dir);
             return self;
+        }
+
+        /// Watches the files in `dir` from now on, taking them as loaded.
+        pub fn watch(self: *Self, assets: *const Assets, dir: []const u8) void {
+            self.dir_len = @min(dir.len, self.dir_buf.len);
+            @memcpy(self.dir_buf[0..self.dir_len], dir[0..self.dir_len]);
+            _ = self.restamp(assets);
+            self.settling = false;
+            self.loaded_hash = self.hashFiles(assets) orelse 0;
+        }
+
+        /// `<dir>/<file>`, in `buf`.
+        fn filePath(self: *const Self, buf: []u8, file: []const u8) []const u8 {
+            return std.fmt.bufPrint(buf, "{s}/{s}", .{ self.dir_buf[0..self.dir_len], file }) catch "";
         }
 
         /// Looks at the files at most every `poll_interval_ns`; returns the hash of new
@@ -110,16 +130,17 @@ pub fn AssetWatch(
         }
 
         fn changed(self: *const Self, assets: *const Assets) ?u64 {
-            const hash = hashFiles(assets) orelse return null;
+            const hash = self.hashFiles(assets) orelse return null;
             return if (hash == self.loaded_hash) null else hash;
         }
 
         /// Updates the stamps; returns whether any changed.
         fn restamp(self: *Self, assets: *const Assets) bool {
             var any = false;
-            for (paths, &self.stamps) |path, *stamp| {
+            for (paths, &self.stamps) |file, *stamp| {
+                var buf: [std.fs.max_path_bytes]u8 = undefined;
                 // a missing file (mid-install) reads as a zero stamp
-                const new: Stamp = if (assets.stat(path)) |now|
+                const new: Stamp = if (assets.stat(self.filePath(&buf, file))) |now|
                     .{ .mtime = now.mtime, .size = now.size }
                 else |_|
                     .{};
@@ -129,17 +150,27 @@ pub fn AssetWatch(
             return any;
         }
 
-        /// Hash of every file's bytes, or null when one is missing or not valid (yet).
-        fn hashFiles(assets: *const Assets) ?u64 {
+        /// Hash of every file's bytes, or null when the first is missing or one is not
+        /// valid (yet).
+        fn hashFiles(self: *const Self, assets: *const Assets) ?u64 {
             var hasher: std.hash.Wyhash = .init(0);
-            for (paths) |path| {
-                const bytes = assets.read(path) catch return null;
-                defer assets.gpa.free(bytes);
-                if (!isValid(bytes)) {
+            for (paths, 0..) |file, i| {
+                var buf: [std.fs.max_path_bytes]u8 = undefined;
+                const path = self.filePath(&buf, file);
+                const bytes: ?[]u8 = if (i == 0)
+                    assets.read(path) catch return null
+                else
+                    assets.readOptional(path) catch return null;
+                const found = bytes orelse {
+                    hasher.update("missing");
+                    continue;
+                };
+                defer assets.gpa.free(found);
+                if (!isValid(path, found)) {
                     log.warn("assets/{s} isn't a complete file; keeping the running one", .{path});
                     return null;
                 }
-                hasher.update(bytes);
+                hasher.update(found);
             }
             return hasher.final();
         }
@@ -148,13 +179,19 @@ pub fn AssetWatch(
 
 const spirv_magic: u32 = 0x07230203;
 
-fn isSpirv(spv: []const u8) bool {
+fn isSpirv(_: []const u8, spv: []const u8) bool {
     return spv.len >= 20 and spv.len % 4 == 0 and
         std.mem.readInt(u32, spv[0..4], .little) == spirv_magic;
 }
 
 const png_signature = "\x89PNG\r\n\x1a\n";
 const png_end = "IEND\xae\x42\x60\x82";
+
+/// A pack's atlas when complete (see `isImage`), or any pack.zon: a half-written one
+/// fails to parse, and the reload keeps the running pack.
+fn isPackFile(path: []const u8, bytes: []const u8) bool {
+    return std.mem.endsWith(u8, path, ".zon") or isImage(bytes);
+}
 
 /// A PNG that ends with its IEND chunk, or a JPEG that ends with its EOI marker: a
 /// file that is still being written doesn't.
@@ -169,10 +206,10 @@ fn isImage(bytes: []const u8) bool {
 test isSpirv {
     var spv: [20]u8 = @splat(0);
     std.mem.writeInt(u32, spv[0..4], spirv_magic, .little);
-    try std.testing.expect(isSpirv(&spv));
-    try std.testing.expect(!isSpirv(spv[0..18]));
+    try std.testing.expect(isSpirv("", &spv));
+    try std.testing.expect(!isSpirv("", spv[0..18]));
     spv[0] = 0;
-    try std.testing.expect(!isSpirv(&spv));
+    try std.testing.expect(!isSpirv("", &spv));
 }
 
 test isImage {
@@ -183,7 +220,9 @@ test isImage {
     try std.testing.expect(!isImage("not an image"));
 }
 
-test "texture paths" {
-    try std.testing.expectEqualStrings("textures/blocks.png", texture_paths[0]);
-    try std.testing.expectEqualStrings("shaders/ui.frag.spv", shader_paths[shader_names.len - 1]);
+test "watched files" {
+    try std.testing.expectEqualStrings("blocks.png", texture_files[0]);
+    try std.testing.expectEqualStrings("ui.frag.spv", shader_files[shader_names.len - 1]);
+    try std.testing.expect(isPackFile("textures/packs/x/pack.zon", ".{"));
+    try std.testing.expect(!isPackFile("textures/packs/x/blocks.png", png_signature));
 }
