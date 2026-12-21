@@ -336,6 +336,90 @@ fn blockWith(self: Terrain, x: i32, y: i32, z: i32, spheres: ?[]const Sphere) Bl
     return .air;
 }
 
+/// A biome to look for: a base one, or a relief one by its index in `biome.relief`.
+pub const BiomeTarget = union(enum) {
+    base: biome.Id,
+    relief: usize,
+};
+
+/// Every biome's name: the base biomes, then the relief ones (`biomeTarget` gives the
+/// target for an index).
+pub const biome_names = blk: {
+    var names: [biome.base.len + biome.relief.len][:0]const u8 = undefined;
+    for (biome.base, 0..) |b, i| names[i] = b.name;
+    for (biome.relief, biome.base.len..) |r, i| names[i] = r.name;
+    break :blk names;
+};
+
+/// The biome `biome_names[index]` names.
+pub fn biomeTarget(index: usize) BiomeTarget {
+    if (index < biome.base.len) return .{ .base = @fromBackingInt(@intCast(index)) };
+    return .{ .relief = index - biome.base.len };
+}
+
+/// The biome `name` names, as typed: case doesn't matter, underscores stand for spaces,
+/// and any start of a name that fits only one biome will do ("tropical").
+pub fn biomeByName(name: []const u8) ?BiomeTarget {
+    if (name.len == 0) return null;
+    var found: ?usize = null;
+    for (biome_names, 0..) |full, i| {
+        if (name.len > full.len) continue;
+        const fits = for (name, full[0..name.len]) |a, b| {
+            const typed = if (a == '_') ' ' else std.ascii.toLower(a);
+            if (typed != b) break false;
+        } else true;
+        if (!fits) continue;
+        // a whole name wins over names it starts
+        if (name.len == full.len) return biomeTarget(i);
+        if (found != null) return null;
+        found = i;
+    }
+    return biomeTarget(found orelse return null);
+}
+
+/// Spacing of the points `findBiome` looks at, in blocks.
+const find_step = 32;
+
+/// A dry-land column well inside `target` (all of a base biome's weight, or 0.9 of a
+/// relief one's), looking outward from (x, z) in square rings `find_step` apart up to
+/// `max_radius` blocks; the nearest one of the first ring that has any.
+pub fn findBiome(self: Terrain, x: i32, z: i32, target: BiomeTarget, max_radius: i32) ?[2]i32 {
+    const rings = @divFloor(max_radius, find_step);
+    var ring: i32 = 0;
+    while (ring <= rings) : (ring += 1) {
+        var best: ?[2]i32 = null;
+        var best_d: i64 = std.math.maxInt(i64);
+        var rz = -ring;
+        while (rz <= ring) : (rz += 1) {
+            // the whole row on the ring's top and bottom, just its ends in between
+            const edge = @abs(rz) == ring;
+            var rx = -ring;
+            while (rx <= ring) : (rx += if (edge or ring == 0) 1 else 2 * ring) {
+                const px = x + rx * find_step;
+                const pz = z + rz * find_step;
+                const d = @as(i64, rx) * rx + @as(i64, rz) * rz;
+                if (d >= best_d or !self.isInside(px, pz, target)) continue;
+                best = .{ px, pz };
+                best_d = d;
+            }
+        }
+        if (best) |b| return b;
+    }
+    return null;
+}
+
+/// Whether (x, z) is dry land well inside `target`.
+fn isInside(self: Terrain, x: i32, z: i32, target: BiomeTarget) bool {
+    const fx: f32 = @floatFromInt(x);
+    const fz: f32 = @floatFromInt(z);
+    switch (target) {
+        // the climate first: it's cheaper than the height
+        .base => |id| if (biome.weights(self, fx, fz)[@backingInt(id)] < 1) return false,
+        .relief => |i| if (biome.relief[i].weight(self, fx, fz) < 0.9) return false,
+    }
+    return self.height(x, z) > sea_level;
+}
+
 /// A column near (x, z), stepping along +x, whose surface block isn't carved out by a
 /// cave: its x, surface height and z.
 pub fn spawnColumn(self: Terrain, x: i32, z: i32) [3]i32 {
@@ -1960,5 +2044,38 @@ test "palms lean one block, and every block stays within reach of the trunk" {
         try std.testing.expectEqual(@as(u32, 1), @abs(lean[0]) + @abs(lean[1]));
         // trunk, tuft, 4 × 3 straight and 4 × 2 diagonal fronds
         try std.testing.expectEqual(@as(usize, @intCast(t.height)) + 1 + 12 + 8, count);
+    }
+}
+
+test "biomes are found by name" {
+    try std.testing.expectEqual(BiomeTarget{ .base = .plains }, biomeByName("plains").?);
+    const tropical: BiomeTarget = .{ .base = .@"tropical coast" };
+    try std.testing.expectEqual(tropical, biomeByName("Tropical_Coast").?);
+    try std.testing.expectEqual(tropical, biomeByName("trop").?);
+    try std.testing.expectEqual(BiomeTarget{ .relief = 0 }, biomeByName("mountains").?);
+    try std.testing.expectEqual(@as(?BiomeTarget, null), biomeByName("desert"));
+    try std.testing.expectEqual(@as(?BiomeTarget, null), biomeByName(""));
+    for (biome_names, 0..) |name, i| {
+        try std.testing.expectEqual(biomeTarget(i), biomeByName(name).?);
+    }
+}
+
+test "every biome is found on dry land inside it" {
+    const terrain: Terrain = .{ .seed = 7 };
+    for (0..biome_names.len) |i| {
+        const target = biomeTarget(i);
+        const at = terrain.findBiome(100, -50, target, 10_000) orelse return error.BiomeNotFound;
+        try std.testing.expect(terrain.height(at[0], at[1]) > sea_level);
+        const fx: f32 = @floatFromInt(at[0]);
+        const fz: f32 = @floatFromInt(at[1]);
+        switch (target) {
+            .base => |id| try std.testing.expectEqual(id, terrain.biomeAt(at[0], at[1])),
+            .relief => |r| try std.testing.expect(biome.relief[r].weight(terrain, fx, fz) >= 0.9),
+        }
+    }
+    // where you stand counts
+    const here = terrain.findBiome(100, -50, .{ .base = .plains }, 10_000).?;
+    if (terrain.biomeAt(100, -50) == .plains and terrain.height(100, -50) > sea_level) {
+        try std.testing.expectEqual([2]i32{ 100, -50 }, here);
     }
 }

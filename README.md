@@ -36,6 +36,7 @@ The game starts on a title screen over the world you played last. Pick one of yo
 | F | Toggle flying (creative) |
 | P | Toggle peaceful (no shades) |
 | F5 | First person, third person from behind, from in front |
+| / | Open the command line (see Commands) |
 | Esc | Open the pause menu |
 
 In the inventory and other screens:
@@ -85,7 +86,17 @@ Large regions of the world have their own climate, and with it their own land:
 - **Tropical coast:** in hot, humid places by the sea. Broad white beaches backed by groves of leaning palms, shallow lagoons and tidal pools over sand with sandbars and islets, and lush grass inland. Palm logs make planks like other logs.
 - **Mountains:** ranges that rise out of any of the others, with cliffs, a treeline, scree and snow.
 
-Biomes fade into each other, so their borders never form cliffs. The Stats section of the debug window shows the biome you're in.
+Biomes fade into each other, so their borders never form cliffs. The Stats section of the debug window shows the biome you're in. To find one, use `/locate biome` (see Commands), or pick it under Travel to in the debug window's Stats and press Go to be taken there.
+
+## Commands
+
+Press `/` to open the command line, type a command, and press Enter (Esc closes it; Up and Down bring back earlier commands). The answer shows above the hotbar for a few seconds. Commands work in creative mode only, except `/help`.
+
+- `/locate biome <name>`: where the nearest dry land well inside a biome is, and how far, up to 10,000 blocks away. Names are typed with underscores (`tropical_coast`), and any start of one will do (`/locate biome trop`).
+- `/tp <x> <z>`: teleport to the surface there. `/tp <x> <y> <z>`: teleport to exactly that spot. `~` means where you are, and `~10` ten blocks on from it.
+- `/help`: the commands and the biome names.
+
+In a multiplayer game, commands are run by the host, the way a server runs them, and the answer comes back to whoever typed them.
 
 ## Plants
 
@@ -239,8 +250,10 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | Multiplayer: the host moves everyone, with prediction on the clients | |
 | [ ] | Multiplayer: a dedicated server without a window | |
 | [ ] | More biomes: desert, tundra, swamp, ... (see Adding a biome) | |
-| [x] | ~~Biome framework: climate maps, one file per biome~~ | |
-| [x] | ~~Tropical coast biome (Maragogi-style) with palm trees~~ | |
+| [ ] | Chat between players on the command line | |
+| [x] | ~~Commands: `/locate biome`, `/tp`, and Travel to in the debug window~~ | |
+| [x] | ~~Biome framework: climate maps, one file per biome~~ | 55dfae7 |
+| [x] | ~~Tropical coast biome (Maragogi-style) with palm trees~~ | 55dfae7 |
 | [x] | ~~Procedural sky (sun, sunsets, stars) instead of the skybox images~~ | d66d695 |
 | [x] | ~~Mountain biome: Rockies-style ranges with cliffs, a treeline, scree and snow~~ | d66d695 |
 | [x] | ~~Player skins from Planet Minecraft, with a 3D outer layer~~ | 5b76d32 |

@@ -65,6 +65,12 @@ pub fn build(batch: *Batch, width: f32, height: f32, state: State) void {
     }
 }
 
+/// y (pixels from the top) above the hotbar, hearts and armor of a window `height`
+/// pixels tall, for messages.
+pub fn messagesBottom(height: f32) f32 {
+    return height - (hotbar_h + 2 + 18) * unit(height);
+}
+
 /// Pixels per UI unit for the HUD's text (see widgets.zig) in a window `height` pixels
 /// tall: in step with the HUD unit, so names stay in proportion to the slots.
 pub fn textScale(height: f32) f32 {

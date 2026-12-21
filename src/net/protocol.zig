@@ -4,6 +4,8 @@
 //! One player hosts: their game's `World` is the one that counts, and a `Server` beside
 //! it lets others join. Each player moves themselves and says where they are; the host
 //! orders block edits and passes them on. Everyone's skin (a PNG) is passed round too.
+//! A joined player's commands (`/locate`, `/tp`; game/commands.zig) are run by the host,
+//! which answers that player alone.
 //! Inventories, health, shades, dropped items and
 //! chests stay each player's own for now.
 
@@ -45,6 +47,21 @@ pub const Join = struct {
     name: []const u8,
 };
 
+/// A line typed on the command line, for the host to run.
+pub const Command = struct {
+    /// at most `commands.max_line_len` bytes; longer lines are ignored
+    line: []const u8,
+    /// the player's mode; commands need creative (trusted, as on a LAN)
+    creative: bool,
+};
+
+/// The host's answer to a `Command`, as `commands.Result` has it.
+pub const CommandResult = struct {
+    text: []const u8,
+    found: ?[3]f64,
+    teleport: ?[3]f64,
+};
+
 pub const ClientMsg = union(enum(u8)) {
     /// where the player is now; sequenced
     moved: Pose = 0,
@@ -54,6 +71,8 @@ pub const ClientMsg = union(enum(u8)) {
     /// the player's skin, a PNG (empty for the built-in one); the host passes it on.
     /// Sent once ready, and again when it changes
     skin: []const u8 = 2,
+    /// the player typed a command; the host answers with `command_result`
+    command: Command = 3,
 };
 
 pub const Welcome = struct {
@@ -113,11 +132,13 @@ pub const ServerMsg = union(enum(u8)) {
     players: Players = 6,
     /// someone's skin, the host's too (sent to a new player for everyone there already)
     skin: Skin = 7,
+    /// the answer to this player's `command`
+    command_result: CommandResult = 8,
 };
 
 pub const Net = cs.Protocol(.{
     .id = "VOX1".*,
-    .version = 2,
+    .version = 3,
     .Join = Join,
     .ClientMsg = ClientMsg,
     .ServerMsg = ServerMsg,
@@ -211,6 +232,12 @@ test "messages survive encoding" {
     _ = try roundTrip(ServerMsg, .{ .left = .{ .index = 1, .generation = 2 } });
     _ = try roundTrip(ClientMsg, .{ .skin = "\x89PNG" });
     _ = try roundTrip(ServerMsg, .{ .skin = .{ .id = host_id, .png = "\x89PNG" } });
+    _ = try roundTrip(ClientMsg, .{ .command = .{ .line = "/tp 1 2", .creative = true } });
+    _ = try roundTrip(ServerMsg, .{ .command_result = .{
+        .text = "Nearest plains: 1 2 3",
+        .found = .{ 1.5, 3, 3.5 },
+        .teleport = null,
+    } });
     const poses = [_]PlayerPose{
         .{ .id = host_id, .pose = .{
             .pos = .{ 1, 2, 3 },

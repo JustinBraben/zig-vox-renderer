@@ -23,6 +23,7 @@ const Pose = protocol.Pose;
 const Edit = protocol.Edit;
 const figures = @import("figures.zig");
 const World = @import("../world.zig").World;
+const commands = @import("../game/commands.zig");
 const Chunk = @import("../world.zig").Chunk;
 const sprites = @import("../gfx/sprites.zig");
 const skin = @import("../gfx/skin.zig");
@@ -287,6 +288,19 @@ pub fn updateSkins(self: *Session, library: *skin.Library, decoder: anytype) voi
     }
 }
 
+/// Sends a command line for the host to run; its answer comes to `ctx.commandResult`.
+/// Only for a joined player: the host runs its own commands.
+pub fn sendCommand(self: *Session, line: []const u8, creative: bool) void {
+    const c = switch (self.role) {
+        .client => |*c| c,
+        .host => return,
+    };
+    if (line.len > commands.max_line_len) return;
+    c.client.send(.reliable, .{ .command = .{ .line = line, .creative = creative } }) catch |err| {
+        log.warn("sending a command failed: {t}", .{err});
+    };
+}
+
 fn ownerKey(id: ClientId) u32 {
     return @as(u32, id.index) << 16 | id.generation;
 }
@@ -343,6 +357,8 @@ pub const Outcome = enum { ok, ended };
 /// - `fn setTimeOfDay(ctx, f32) void`: a client takes the host's
 /// - `fn welcome(ctx, protocol.Welcome) !void`: a client is to start the host's world
 /// - `fn ready(ctx) void`: and can play it now
+/// - `fn commandResult(ctx, protocol.CommandResult) void`: a client hears the host's
+///   answer to a command it sent (`sendCommand`)
 ///
 /// For a client, `.ended` means the connection is over (see `endReason`), and the
 /// session should be destroyed.
@@ -386,6 +402,25 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
                     .id = event.client,
                     .png = png,
                 } }) catch |err| log.warn("passing on a skin failed: {t}", .{err});
+            },
+            .command => |command| {
+                if (command.line.len > commands.max_line_len) continue;
+                // from where the player last said they were
+                var from: [3]f64 = ctx.spawn;
+                if (self.remote(event.client)) |r| {
+                    if (r.count > 0) from = r.poses[r.count - 1].pose.pos;
+                }
+                const result = commands.run(
+                    &ctx.world.terrain,
+                    from,
+                    command.creative,
+                    command.line,
+                );
+                server.send(event.client, .reliable, .{ .command_result = .{
+                    .text = result.text(),
+                    .found = result.found,
+                    .teleport = result.teleport,
+                } }) catch |err| log.warn("answering a command failed: {t}", .{err});
             },
         },
         .disconnected => |reason| {
@@ -554,6 +589,7 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
                 if (!protocol.validSkin(s.png)) continue;
                 try (try self.remoteOrAdd(s.id)).setSkin(self.gpa, s.png);
             },
+            .command_result => |result| ctx.commandResult(result),
             .players => |players| {
                 ctx.setTimeOfDay(players.time_of_day);
                 for (players.poses) |p| {
@@ -713,6 +749,10 @@ const TestSide = struct {
     time_of_day: f32 = 6,
     welcomed: ?protocol.Welcome = null,
     is_ready: bool = false,
+    /// the last command answer heard, and where it said the biome is
+    answer_buf: [160]u8 = undefined,
+    answer_len: usize = 0,
+    answer_found: ?[3]f64 = null,
 
     fn init(seed: u64) !TestSide {
         const world = try testing.allocator.create(World);
@@ -739,6 +779,16 @@ const TestSide = struct {
 
     pub fn setTimeOfDay(self: *TestSide, hours: f32) void {
         self.time_of_day = hours;
+    }
+
+    pub fn commandResult(self: *TestSide, result: protocol.CommandResult) void {
+        self.answer_len = @min(result.text.len, self.answer_buf.len);
+        @memcpy(self.answer_buf[0..self.answer_len], result.text[0..self.answer_len]);
+        self.answer_found = result.found;
+    }
+
+    fn answer(self: *const TestSide) []const u8 {
+        return self.answer_buf[0..self.answer_len];
     }
 };
 
@@ -921,3 +971,46 @@ const testDecoder = struct {
         return skin.default();
     }
 };
+
+test "a joined player's commands are run by the host" {
+    var host_side: TestSide = try .init(7);
+    defer host_side.deinit();
+    const host_session = try Session.host(testing.allocator, testing.io, 0);
+    defer host_session.destroy();
+    const port = host_session.status().hosting.port;
+    var client_side: TestSide = try .init(1);
+    defer client_side.deinit();
+    const client_session = try Session.join(testing.allocator, testing.io, localhost(port), "alex");
+    defer client_session.destroy();
+    const ready = struct {
+        side: *TestSide,
+        fn check(d: @This()) bool {
+            return d.side.is_ready;
+        }
+    }{ .side = &client_side };
+    try runUntil(host_session, &host_side, client_session, &client_side, ready);
+
+    const answered = struct {
+        side: *TestSide,
+        fn check(d: @This()) bool {
+            return d.side.answer_len > 0;
+        }
+    }{ .side = &client_side };
+    client_session.sendCommand("/locate biome tropical", true);
+    try runUntil(host_session, &host_side, client_session, &client_side, answered);
+    try testing.expect(std.mem.startsWith(u8, client_side.answer(), "Nearest tropical coast: "));
+    // found in the host's world, whose seed the client now has too
+    const at = client_side.answer_found.?;
+    const terrain = &client_side.world.terrain;
+    try testing.expectEqual(.@"tropical coast", terrain.biomeAt(
+        @intFromFloat(@floor(at[0])),
+        @intFromFloat(@floor(at[2])),
+    ));
+
+    // the host checks the mode
+    client_side.answer_len = 0;
+    client_session.sendCommand("/tp 0 0", false);
+    try runUntil(host_session, &host_side, client_session, &client_side, answered);
+    try testing.expectEqualStrings("Commands need creative mode.", client_side.answer());
+    try testing.expectEqual(null, client_side.answer_found);
+}

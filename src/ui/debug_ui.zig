@@ -9,6 +9,7 @@ const World = @import("../world.zig").World;
 const Lod = @import("../world.zig").Lod;
 const CullPipeline = @import("../gfx.zig").CullPipeline;
 const Chunk = @import("../world.zig").Chunk;
+const Terrain = @import("../world.zig").Terrain;
 const ItemId = @import("../game.zig").ItemId;
 const raycast = @import("../world.zig").raycast;
 const Game = @import("../game.zig").Game;
@@ -35,7 +36,18 @@ pub const Stats = struct {
 pub const Actions = struct {
     regenerate: bool = false,
     volume_changed: bool = false,
+    /// go to the nearest biome `Terrain.biome_names[i]`
+    go_to_biome: ?usize = null,
 };
+
+/// The biomes Travel offers, as dvui takes them.
+const biome_entries = blk: {
+    var names: [Terrain.biome_names.len][]const u8 = undefined;
+    for (&names, Terrain.biome_names) |*n, name| n.* = name;
+    break :blk names;
+};
+/// the biome picked for Travel; starts over after a hot reload
+var travel_choice: usize = 0;
 
 pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
     var actions: Actions = .{};
@@ -63,6 +75,17 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         dvui.label(@src(), "pos {d:.1} {d:.1} {d:.1}", .{ p[0], p[1], p[2] }, .{});
         dvui.label(@src(), "chunk {d} {d} {d}", .{ cp.x, cp.y, cp.z }, .{});
         dvui.label(@src(), "biome: {s}", .{stats.biome}, .{});
+        {
+            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+            defer row.deinit();
+            dvui.labelNoFmt(@src(), "Travel to", .{}, .{ .gravity_y = 0.5 });
+            _ = dvui.dropdown(@src(), &biome_entries, .{ .choice = &travel_choice }, .{}, .{});
+            if (game.mode != .creative) {
+                dvui.labelNoFmt(@src(), "(creative only)", .{}, .{ .gravity_y = 0.5 });
+            } else if (dvui.button(@src(), "Go", .{}, .{})) {
+                actions.go_to_biome = travel_choice;
+            }
+        }
         const w = stats.world;
         dvui.label(
             @src(),

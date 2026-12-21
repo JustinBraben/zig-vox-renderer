@@ -34,6 +34,7 @@ const Assets = @import("Assets.zig");
 const Sounds = @import("Sounds.zig");
 const World = @import("world.zig").World;
 const Lod = @import("world.zig").Lod;
+const Terrain = @import("world.zig").Terrain;
 const Tile = @import("world.zig").block.Tile;
 const raycast = @import("world.zig").raycast;
 const Player = @import("Player.zig");
@@ -47,6 +48,8 @@ const inventory_screen = @import("ui.zig").inventory_screen;
 const menu_ui = @import("ui.zig").menu;
 const widgets = @import("ui.zig").widgets;
 const Font = @import("ui.zig").Font;
+const CommandLine = @import("ui.zig").CommandLine;
+const commands = @import("game.zig").commands;
 const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
 const net = @import("net.zig");
@@ -143,6 +146,10 @@ ui_input: widgets.Input,
 ui_memory: widgets.Memory,
 /// whether SDL is sending text input events, for the menus' seed field
 text_input_on: bool,
+/// the command line (`/`) and the answers shown above the hotbar
+command_line: CommandLine,
+/// the debug window's Go asked to be taken to the biome `/locate` finds
+travel_pending: bool,
 world: World,
 lod: Lod,
 game: Game,
@@ -487,6 +494,8 @@ pub fn init(
     self.ui_input = .{};
     self.ui_memory = .{};
     self.text_input_on = false;
+    self.command_line = .{};
+    self.travel_pending = false;
     self.frame_ms = 0;
     self.perf_history = .{};
     self.last_save_ns = self.backend.nanoTime();
@@ -815,7 +824,8 @@ pub fn iterate(self: *App) !bool {
         // in a menu, to the menu
         const in_screen = game.screen != null;
         const in_menu = menu.screen != null;
-        const over_ui = if (self.captured or in_screen or in_menu)
+        if (self.command_line.open and !in_menu and self.commandLineEvent(event)) continue;
+        const over_ui = if (self.captured or in_screen or in_menu or self.command_line.open)
             false
         else
             try self.backend.addEvent(&self.win, event);
@@ -1235,6 +1245,9 @@ pub fn iterate(self: *App) !bool {
         } else if (names) if (self.target) |hit| {
             _ = hud.targetBanner(&batch, &ui, width, height, hit.id);
         };
+        if (menu.screen == null and self.in_world) {
+            self.command_line.draw(&ui, hud.messagesBottom(height), now_ns);
+        }
     }
     const hud_range: sprites.Range = .{ .first = hud_first, .count = figure_first - hud_first };
     const figure_range: sprites.Range = .{
@@ -1290,7 +1303,8 @@ pub fn iterate(self: *App) !bool {
         },
     }
     self.ui_input.nextFrame();
-    self.setTextInput(menu.screen != null and self.ui_memory.focus != 0);
+    const typing = (menu.screen != null and self.ui_memory.focus != 0) or self.command_line.open;
+    self.setTextInput(typing);
     self.phases.lap(.update, self.backend.nanoTime());
 
     // record
@@ -1458,7 +1472,8 @@ pub fn iterate(self: *App) !bool {
     });
     if (self.bench == null and menu.screen == null) perf.draw(&self.perf_history, &settings.show_perf);
     if (debug_was_open and !settings.show_debug and !settings.show_perf and
-        !self.captured and self.in_world and menu.screen == null and game.screen == null)
+        !self.captured and self.in_world and menu.screen == null and game.screen == null and
+        !self.command_line.open)
     {
         self.captured = setCaptured(window, true);
     }
@@ -1614,6 +1629,17 @@ pub fn iterate(self: *App) !bool {
         saveGame(world, camera, settings, game);
         self.last_save_ns = now_ns;
     }
+    if (actions.go_to_biome) |i| {
+        var buf: [64]u8 = undefined;
+        // the names are typed with underscores
+        var name_buf: [48]u8 = undefined;
+        const name = Terrain.biome_names[i];
+        const n = @min(name.len, name_buf.len);
+        for (name[0..n], name_buf[0..n]) |char, *out| out.* = if (char == ' ') '_' else char;
+        const typed = name_buf[0..n];
+        const line = std.fmt.bufPrint(&buf, "/locate biome {s}", .{typed}) catch unreachable;
+        self.submitCommand(line, true);
+    }
     if (actions.volume_changed) {
         self.sounds.setGain(settings.master_volume);
     }
@@ -1709,6 +1735,10 @@ const NetContext = struct {
         app.menu.screen = null;
         app.menu.notice_len = 0;
         app.captured = setCaptured(app.window, true);
+    }
+
+    pub fn commandResult(self: NetContext, result: net.protocol.CommandResult) void {
+        self.app.applyCommandResult(result.text, result.found, result.teleport);
     }
 
     pub fn setTimeOfDay(self: NetContext, hours: f32) void {
@@ -2092,6 +2122,11 @@ fn actionPressed(self: *App, action: controls.Action) void {
             .front => .first,
         },
         .debug_window => self.settings.show_debug = !self.settings.show_debug,
+        .command => {
+            self.command_line.start();
+            // the player stops, and the mouse is free, while typing
+            self.captured = setCaptured(self.window, false);
+        },
         .move_forward,
         .move_back,
         .move_left,
@@ -2104,6 +2139,66 @@ fn actionPressed(self: *App, action: controls.Action) void {
         .pause,
         => {},
     }
+}
+
+/// Keys and typing while the command line is open; true if `event` was for it.
+fn commandLineEvent(self: *App, event: c.SDL_Event) bool {
+    const line = &self.command_line;
+    switch (event.type) {
+        c.SDL_EVENT_TEXT_INPUT => line.typeText(std.mem.span(event.text.text)),
+        c.SDL_EVENT_MOUSE_BUTTON_DOWN, c.SDL_EVENT_MOUSE_BUTTON_UP, c.SDL_EVENT_MOUSE_WHEEL => {},
+        c.SDL_EVENT_KEY_DOWN => switch (event.key.scancode) {
+            c.SDL_SCANCODE_ESCAPE => self.closeCommandLine(),
+            c.SDL_SCANCODE_RETURN, c.SDL_SCANCODE_KP_ENTER => {
+                const typed = line.submit();
+                self.closeCommandLine();
+                if (typed) |text| self.submitCommand(text, false);
+            },
+            c.SDL_SCANCODE_BACKSPACE => line.backspace(),
+            c.SDL_SCANCODE_UP => line.recall(true),
+            c.SDL_SCANCODE_DOWN => line.recall(false),
+            else => {},
+        },
+        c.SDL_EVENT_KEY_UP => {},
+        else => return false,
+    }
+    return true;
+}
+
+fn closeCommandLine(self: *App) void {
+    self.command_line.close();
+    if (self.in_world and self.menu.screen == null) self.captured = setCaptured(self.window, true);
+}
+
+/// Runs a command line: here, single-player or when hosting; on the host when joined
+/// to someone's game, whose answer comes back to `applyCommandResult`. With `travel`,
+/// the player is taken to whatever `/locate` finds.
+fn submitCommand(self: *App, line: []const u8, travel: bool) void {
+    const creative = self.game.mode == .creative;
+    self.travel_pending = travel;
+    if (self.session) |session| if (!session.isHost()) {
+        session.sendCommand(line, creative);
+        return;
+    };
+    const feet = self.game.bodyConst().motion.position;
+    const result = commands.run(&self.world.terrain, feet, creative, line);
+    self.applyCommandResult(result.text(), result.found, result.teleport);
+}
+
+/// Shows a command's answer, and moves the player where it says.
+fn applyCommandResult(self: *App, text: []const u8, found: ?[3]f64, teleport: ?[3]f64) void {
+    if (text.len > 0) self.command_line.say(text, self.backend.nanoTime());
+    var to = teleport;
+    if (self.travel_pending) {
+        self.travel_pending = false;
+        if (found) |f| to = f;
+    }
+    const p = to orelse return;
+    const body = self.game.body();
+    const flying = body.flying;
+    body.* = .init(p);
+    body.setFlying(flying);
+    self.camera.position = body.eye(1);
 }
 
 fn keyInput(scancode: c.SDL_Scancode) controls.Input {

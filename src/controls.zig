@@ -30,6 +30,7 @@ pub const Action = enum {
     camera_view,
     pause,
     debug_window,
+    command,
 
     pub const count = @typeInfo(Action).@"enum".field_names.len;
 
@@ -92,6 +93,7 @@ const infos = blk: {
         .camera_view => .{ .name = "First / third person", .category = .game, .default = .{ .key = .f5 } },
         .pause => .{ .name = "Pause / close", .category = .game, .fixed = "Esc" },
         .debug_window => .{ .name = "Debug window", .category = .game, .default = .{ .key = .f3 } },
+        .command => .{ .name = "Command line (creative)", .category = .game, .default = .{ .key = .slash } },
     };
     break :blk table;
 };

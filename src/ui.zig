@@ -9,3 +9,4 @@ pub const widgets = @import("ui/widgets.zig");
 pub const Font = @import("ui/Font.zig");
 pub const debug_ui = @import("ui/debug_ui.zig");
 pub const perf = @import("ui/perf.zig");
+pub const CommandLine = @import("ui/command_line.zig");
