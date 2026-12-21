@@ -346,10 +346,10 @@ pub fn bind(
     device.cmdBindVertexBuffers(
         cmd,
         0,
-        &.{ arena.vertices.handle, self.draw_buffers[frame].handle },
+        &.{ arena.gpu.?.vertices.handle, self.draw_buffers[frame].handle },
         &.{ 0, 0 },
     );
-    device.cmdBindIndexBuffer(cmd, arena.indices.handle, 0, .uint32);
+    device.cmdBindIndexBuffer(cmd, arena.gpu.?.indices.handle, 0, .uint32);
 }
 
 /// Queues a draw of the mesh at `range` into the current batch. `origin` and `size`

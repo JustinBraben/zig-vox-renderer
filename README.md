@@ -250,6 +250,14 @@ While loading it also prints how long a player would wait: until the columns aro
 
 The benchmarks live in `src/benchmarks/` (`Bench.zig` is `--bench`); add new ones there, under `src/benchmarks.zig`.
 
+### CPU benchmark and CI
+
+`zig build bench-cpu -Doptimize=ReleaseFast [-- --runs=N --json=path]` measures the world's loading work without a window or a GPU (`src/benchmarks/cpu.zig`): the real `World` and `Lod` load fixed scenarios (render distance 4 on one thread, render distance 8 and a 600-block flight on two workers, the distant terrain) into a headless `MeshArena`, and the median and range of each measurement are printed. `zig build test-bench` runs its tests.
+
+CI runs it on every push and pull request (the `CPU benchmark` job). On a pull request it also builds the base branch and runs both on the same runner, alternating, and `tools/bench_compare.py` puts a table in the job's summary. A measurement more than 15% slower whose runs don't overlap the base's gets a warning, but the job never fails on it: shared runners are noisy, the measurements with workers most of all (±25% between runs even on a quiet machine), while the single-thread ones stay within a few percent. Pushes to main keep their results as an artifact.
+
+What CI can't tell: GPU and frame times. Runners have no GPU, so the `Game benchmark smoke test` job only checks that `--bench=4` still starts, loads and draws with software Vulkan (lavapipe) under Xvfb; its times mean nothing. `--load-tier=low|mid|high` fixes the loading tier there, and anywhere numbers from different machines should be compared. Frame times, fly stutters and VSync still need a real machine: `--bench=fly --vsync` before and after a change.
+
 Distant terrain tiles are sampled and meshed on worker threads of their own (two to four, by tier, below); the main thread only picks the tiles and uploads finished ones, so flying fast doesn't stall a frame on them. They're built nearest first, so detail sharpens around the player before far away.
 
 How much loading a frame may do adapts to the machine (`src/world/LoadSpeed.zig`, "Load terrain as fast as this machine allows" on the Graphics screen). The GPU (from Vulkan: discrete or not, its memory, Apple/MoltenVK) and the core count pick a tier, logged at startup. A Mac gets the low tier, the budgets that keep flying smooth there. The budgets then grow while loading costs the main thread under 3 ms a frame and shrink when it costs more. After entering a world, a teleport or a respawn, a loading screen holds the player until the columns around them are ready (at most 10 s), with much larger budgets meanwhile. With the setting off, the debug window's sliders set the budgets.
@@ -303,4 +311,5 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [x] | ~~Render scale: draw the world at less than full resolution, the UI kept sharp~~ | |
 | [x] | ~~Graphics screen in the menus, saved in `graphics.zon`~~ | |
-| [x] | ~~Loading speed from the hardware and what loading costs; a loading screen until nearby terrain is in~~ | |
+| [x] | ~~CPU benchmark (`zig build bench-cpu`) in CI, compared against the base branch; game benchmark smoke test~~ | |
+| [x] | ~~Loading speed from the hardware and what loading costs; a loading screen until nearby terrain is in~~ | 858e363 |

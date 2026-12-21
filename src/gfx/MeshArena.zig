@@ -4,6 +4,10 @@
 //! Meshes are written to a host-visible staging buffer per frame in flight and copied
 //! into place by `recordUploads` at the start of the frame. Freed ranges are only
 //! reused once every frame that could still be drawing from them has finished on the GPU.
+//!
+//! A headless arena (`initHeadless`) has no buffers: it hands out ranges and counts
+//! what would be staged exactly as the real one does, so the world can load without a
+//! GPU (`zig build bench-cpu`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -28,9 +32,8 @@ pub const staging_vertices = 2 * 1024 * 1024;
 const MeshArena = @This();
 
 allocator: Allocator,
-device: vk.DeviceProxy,
-vertices: Buffer,
-indices: Buffer,
+/// null when headless
+gpu: ?Gpu,
 capacity: u32,
 used: u32 = 0,
 /// sorted by `first`, adjacent ranges merged
@@ -42,13 +45,20 @@ staging: []Staging,
 /// the current frame's `staging`
 slot: usize = 0,
 
+pub const Gpu = struct {
+    device: vk.DeviceProxy,
+    vertices: Buffer,
+    indices: Buffer,
+};
+
 const Pending = struct {
     range: Range,
     frame: u64,
 };
 
 const Staging = struct {
-    buffer: Buffer,
+    /// null when headless
+    buffer: ?Buffer,
     /// vertices written this frame
     used: u32 = 0,
     copies: std.ArrayList(vk.BufferCopy) = .empty,
@@ -73,7 +83,7 @@ pub fn init(
     const staging = try allocator.alloc(Staging, frames_in_flight);
     errdefer allocator.free(staging);
     var staged: usize = 0;
-    errdefer for (staging[0..staged]) |*s| s.buffer.deinit();
+    errdefer for (staging[0..staged]) |*s| s.buffer.?.deinit();
     for (staging) |*s| {
         s.* = .{ .buffer = try Buffer.init(
             device,
@@ -100,9 +110,31 @@ pub fn init(
 
     var self: MeshArena = .{
         .allocator = allocator,
-        .device = device,
-        .vertices = vertices,
-        .indices = indices,
+        .gpu = .{
+            .device = device,
+            .vertices = vertices,
+            .indices = indices,
+        },
+        .capacity = vertex_capacity,
+        .frames_in_flight = frames_in_flight,
+        .staging = staging,
+    };
+    try self.free_list.append(allocator, .{ .first = 0, .count = vertex_capacity });
+    return self;
+}
+
+/// An arena without buffers, for loading the world without a GPU.
+pub fn initHeadless(
+    allocator: Allocator,
+    vertex_capacity: u32,
+    frames_in_flight: u64,
+) !MeshArena {
+    const staging = try allocator.alloc(Staging, frames_in_flight);
+    errdefer allocator.free(staging);
+    for (staging) |*s| s.* = .{ .buffer = null };
+    var self: MeshArena = .{
+        .allocator = allocator,
+        .gpu = null,
         .capacity = vertex_capacity,
         .frames_in_flight = frames_in_flight,
         .staging = staging,
@@ -116,11 +148,13 @@ pub fn deinit(self: *MeshArena) void {
     self.pending.deinit(self.allocator);
     for (self.staging) |*s| {
         s.copies.deinit(self.allocator);
-        s.buffer.deinit();
+        if (s.buffer) |*b| b.deinit();
     }
     self.allocator.free(self.staging);
-    self.vertices.deinit();
-    self.indices.deinit();
+    if (self.gpu) |*gpu| {
+        gpu.vertices.deinit();
+        gpu.indices.deinit();
+    }
 }
 
 /// Whether this frame can still upload `count` more vertices.
@@ -143,13 +177,14 @@ pub fn upload(self: *MeshArena, data: []const Vertex) !?Range {
         hole.count -= count;
         if (hole.count == 0) _ = self.free_list.orderedRemove(i);
         self.used += count;
-        @memcpy(s.buffer.slice(Vertex)[s.used..][0..count], data);
+        defer s.used += count;
+        const buffer = s.buffer orelse return range;
+        @memcpy(buffer.slice(Vertex)[s.used..][0..count], data);
         s.copies.appendAssumeCapacity(.{
             .src_offset = @as(vk.DeviceSize, s.used) * @sizeOf(Vertex),
             .dst_offset = @as(vk.DeviceSize, range.first) * @sizeOf(Vertex),
             .size = @as(vk.DeviceSize, count) * @sizeOf(Vertex),
         });
-        s.used += count;
         return range;
     }
     return null;
@@ -159,8 +194,9 @@ pub fn upload(self: *MeshArena, data: []const Vertex) !?Range {
 pub fn recordUploads(self: *MeshArena, cmd: vk.CommandBuffer) void {
     const s = &self.staging[self.slot];
     if (s.copies.items.len == 0) return;
-    self.device.cmdCopyBuffer(cmd, s.buffer.handle, self.vertices.handle, s.copies.items);
-    self.device.cmdPipelineBarrier2(cmd, &.{
+    const gpu = &self.gpu.?;
+    gpu.device.cmdCopyBuffer(cmd, s.buffer.?.handle, gpu.vertices.handle, s.copies.items);
+    gpu.device.cmdPipelineBarrier2(cmd, &.{
         .memory_barrier_count = 1,
         .p_memory_barriers = &.{.{
             .src_stage_mask = .{ .copy = true },

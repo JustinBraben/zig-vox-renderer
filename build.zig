@@ -182,6 +182,35 @@ pub fn build(b: *std.Build) !void {
     const run_step = b.step("run", "Run the app");
     run_step.dependOn(&run_cmd.step);
 
+    // `zig build bench-cpu [-- --runs=N --json=path]`: the world's loading work without a
+    // window or a GPU (src/benchmarks/cpu.zig), for CI. Build with -Doptimize=ReleaseFast.
+    const bench_cpu = b.addExecutable(.{
+        .name = "bench_cpu",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/bench_cpu.zig"),
+            .target = target,
+            .optimize = optimize,
+            // the world's code names Vulkan types (`MeshArena`), though nothing here
+            // calls Vulkan or opens a window
+            .imports = game_imports,
+        }),
+    });
+    const bench_cpu_install = b.addInstallArtifact(bench_cpu, .{});
+    const bench_cpu_run = b.addRunArtifact(bench_cpu);
+    bench_cpu_run.addPassthruArgs();
+    // installed first, so CI can run zig-out/bin/bench_cpu again without rebuilding
+    bench_cpu_run.step.dependOn(&bench_cpu_install.step);
+    const bench_cpu_step = b.step(
+        "bench-cpu",
+        "Measure the world's loading work without a window or a GPU",
+    );
+    bench_cpu_step.dependOn(&bench_cpu_run.step);
+    // its tests and the headless `MeshArena`'s; apart from `test`, since they need the
+    // game's modules (and SDL built) like the benchmark itself
+    const bench_cpu_tests = b.addTest(.{ .root_module = bench_cpu.root_module });
+    const test_bench_step = b.step("test-bench", "Run the CPU benchmark's tests");
+    test_bench_step.dependOn(&b.addRunArtifact(bench_cpu_tests).step);
+
     const tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/tests.zig"),

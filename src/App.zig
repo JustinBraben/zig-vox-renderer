@@ -499,7 +499,7 @@ pub fn init(
     );
     self.lod = try Lod.init(gpa, io);
     errdefer self.lod.deinit();
-    self.load_speed = .init(self.loadTier());
+    self.load_speed = .init(try self.loadTier(args));
     self.loading = null;
     self.last_column = null;
     self.lod.startWorkers(LoadSpeed.lodWorkers(self.load_speed.tier));
@@ -2396,8 +2396,18 @@ fn updateLoading(self: *App, world_config: World.Config, now_ns: i128) void {
     if (near.done() or timed_out) self.loading = null;
 }
 
-/// The loading tier for this machine, from its GPU and cores.
-fn loadTier(self: *const App) LoadSpeed.Tier {
+/// The loading tier for this machine, from its GPU and cores, or `--load-tier=` (low,
+/// mid or high: for comparable benchmarks on different machines, such as CI's).
+fn loadTier(self: *const App, args: []const [:0]const u8) !LoadSpeed.Tier {
+    for (args) |arg| if (std.mem.startsWith(u8, arg, "--load-tier=")) {
+        const name = arg["--load-tier=".len..];
+        const tier = std.meta.stringToEnum(LoadSpeed.Tier, name) orelse {
+            log.err("--load-tier: {s} isn't low, mid or high", .{name});
+            return error.BadArgument;
+        };
+        log.info("loading speed: {s} tier, from --load-tier", .{name});
+        return tier;
+    };
     const hardware: LoadSpeed.Hardware = .{
         .cpus = std.Thread.getCpuCount() catch 1,
         .discrete_gpu = self.ctx.properties.device_type == .discrete_gpu,

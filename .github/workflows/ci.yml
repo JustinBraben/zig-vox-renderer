@@ -53,3 +53,88 @@ jobs:
             echo "Forcing job to succeed."
             exit 0
           shell: bash  # Use bash shell to ensure compatibility
+  # The world's loading work, without a window or a GPU (`zig build bench-cpu`). On a
+  # pull request it is compared against the base branch on the same runner, A/B/A/B,
+  # and the table goes to the job summary. Slower results only warn: runners are noisy.
+  bench_cpu:
+    name: CPU benchmark
+    runs-on: ubuntu-latest
+    steps:
+        - uses: actions/checkout@v7
+          with:
+            fetch-depth: 0
+        - uses: mlugg/setup-zig@v2
+          with:
+            version: 0.17.1
+        - name: Test the benchmark
+          run: zig build test-bench --summary all
+        - name: Build this change
+          run: zig build bench-cpu -Doptimize=ReleaseFast -- --runs=1
+        - name: Build the base
+          id: base
+          shell: bash
+          run: |
+            if [ "${{ github.event_name }}" = "pull_request" ]; then
+              base="${{ github.event.pull_request.base.sha }}"
+            else
+              base="${{ github.event.before }}"
+            fi
+            if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              echo "No base commit to compare against." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            git worktree add ../base "$base"
+            if (cd ../base && zig build bench-cpu -Doptimize=ReleaseFast -- --runs=1); then
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "The base commit ${base:0:7} has no \`bench-cpu\` yet: nothing to compare against." >> "$GITHUB_STEP_SUMMARY"
+            fi
+        - name: Run, alternating base and this change
+          shell: bash
+          run: |
+            mkdir -p bench-results
+            for i in 1 2 3; do
+              if [ "${{ steps.base.outputs.ready }}" = "true" ]; then
+                ../base/zig-out/bin/bench_cpu --runs=2 --json=bench-results/base-$i.json
+              fi
+              zig-out/bin/bench_cpu --runs=2 --json=bench-results/head-$i.json
+            done
+        - name: Compare
+          if: steps.base.outputs.ready == 'true'
+          run: >
+            python3 tools/bench_compare.py
+            --base bench-results/base-*.json
+            --head bench-results/head-*.json
+            --summary "$GITHUB_STEP_SUMMARY"
+        - name: Keep the results
+          if: github.event_name == 'push'
+          uses: actions/upload-artifact@v4
+          with:
+            name: bench-cpu-${{ github.sha }}
+            path: bench-results/head-*.json
+
+  # Smoke test of the full game benchmark: software Vulkan (Mesa's lavapipe) in a
+  # virtual X display. Its times include software rendering, so they're no performance
+  # numbers; it only shows the game still starts, loads and draws.
+  bench_smoke:
+    name: Game benchmark smoke test (software Vulkan)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+        - uses: actions/checkout@v7
+        - uses: mlugg/setup-zig@v2
+          with:
+            version: 0.17.1
+        - name: Install lavapipe, glslc and Xvfb
+          run: |
+            sudo apt-get update
+            sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools glslc xvfb
+        - name: Build
+          run: zig build -Doptimize=ReleaseFast
+        - name: Run --bench=4 (not a performance number)
+          shell: bash
+          run: |
+            xvfb-run -a -s "-screen 0 1280x720x24" \
+              timeout 600 zig-out/bin/zig_vox_renderer --bench=4 --load-tier=mid 2>&1 | tee bench.log
+            grep -q "bench: steady frame" bench.log
