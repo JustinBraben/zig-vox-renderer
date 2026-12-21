@@ -358,6 +358,9 @@ fn addShader(b: *std.Build, optimize: std.builtin.OptimizeMode, source: []const 
     const name = b.fmt("{s}.spv", .{std.fs.path.basename(source)});
     const glslc = b.addSystemCommand(&.{ "glslc", "--target-env=vulkan1.3" });
     if (optimize != .debug) glslc.addArg("-O") else glslc.addArg("-g");
+    // a depfile, so a change to an #included file recompiles the shader
+    glslc.addArgs(&.{ "-MD", "-MF" });
+    _ = glslc.addDepFileOutputArg(b.fmt("{s}.d", .{name}));
     glslc.addArg("-o");
     const spv = glslc.addOutputFileArg(name);
     glslc.addFileArg(b.path(source));

@@ -277,7 +277,7 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         var section = dvui.box(@src(), .{}, .{ .expand = .horizontal, .margin = .{ .x = 12 } });
         defer section.deinit();
 
-        _ = dvui.checkbox(@src(), &settings.skybox, "Skybox", .{});
+        _ = dvui.checkbox(@src(), &settings.skybox, "Sky gradient", .{});
 
         heading(@src(), "Time of day");
         _ = dvui.sliderEntry(
@@ -350,7 +350,7 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
             },
             .{ .expand = .horizontal },
         );
-        dvui.labelNoFmt(@src(), "Sky (also clear + fog color without skybox)", .{}, .{});
+        dvui.labelNoFmt(@src(), "Sky (also clear + fog color without the sky gradient)", .{}, .{});
         colorSliders(@src(), &settings.sky_color);
         dvui.labelNoFmt(@src(), "Ground", .{}, .{});
         colorSliders(@src(), &settings.ground_color);

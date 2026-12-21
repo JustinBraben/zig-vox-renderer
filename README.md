@@ -152,7 +152,7 @@ Leave both running. Each time you save a source file, shader or texture that the
 
 Watch the `game` step, not a plain `zig build -Dhot --watch`: see the note about `AccessDenied` below.
 
-The running game picks up the new build within a moment and logs `game code reloaded`. The `game` step also recompiles any shader that changed, and the game rebuilds its pipelines from the new shaders and logs `shaders reloaded`. Shaders that didn't change aren't compiled again, and the pipelines are left alone. After editing only shaders, `zig build shaders` is enough: the running game notices the new files within a moment. A shader that doesn't compile fails the build, and the game keeps running its old shaders. Textures work the same way: the `game` step also installs any texture that changed, and `zig build textures` regenerates the block atlas and installs the textures (including hand-edited skybox images in `assets/textures/skybox`). The game uploads the new ones and logs `textures reloaded`. An image that doesn't load keeps its old texture. Use the `game` step, not a plain `zig build -Dhot`: on Windows the running exe can't be overwritten, so a full build fails with `AccessDenied` as soon as anything in the host changed.
+The running game picks up the new build within a moment and logs `game code reloaded`. The `game` step also recompiles any shader that changed, and the game rebuilds its pipelines from the new shaders and logs `shaders reloaded`. Shaders that didn't change aren't compiled again, and the pipelines are left alone. After editing only shaders, `zig build shaders` is enough: the running game notices the new files within a moment. A shader that doesn't compile fails the build, and the game keeps running its old shaders. Textures work the same way: the `game` step also installs any texture that changed, and `zig build textures` regenerates the block atlas and installs the textures. The game uploads the new ones and logs `textures reloaded`. An image that doesn't load keeps its old texture. Use the `game` step, not a plain `zig build -Dhot`: on Windows the running exe can't be overwritten, so a full build fails with `AccessDenied` as soon as anything in the host changed.
 
 `-Dhot` builds a small host exe (`zig_vox_renderer_hot`) that loads the game as a library (`vox_game.dll`) next to it, with SDL3 as a DLL too. Plain `zig build` and `zig build run` are unchanged and build the usual single exe. Hot reloading uses the [rl](https://github.com/JustinBraben/rl) library, which is only fetched for `-Dhot` builds. It has only been tried on Windows so far.
 
@@ -207,6 +207,8 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | Multiplayer: share shades, dropped items, chests and furnaces | |
 | [ ] | Multiplayer: the host moves everyone, with prediction on the clients | |
 | [ ] | Multiplayer: a dedicated server without a window | |
+| [x] | ~~Procedural sky (sun, sunsets, stars) instead of the skybox images~~ | |
+| [x] | ~~Mountain biome: Rockies-style ranges with cliffs, a treeline, scree and snow~~ | |
 | [x] | ~~Player skins from Planet Minecraft, with a 3D outer layer~~ | |
 | [x] | ~~Save the peaceful setting with the world~~ | efc15b9 |
 | [x] | ~~Hot reloading for textures~~ | ee9ca15 |

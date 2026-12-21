@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(set = 0, binding = 0) uniform Scene {
     mat4 view_proj;
@@ -7,13 +8,14 @@ layout(set = 0, binding = 0) uniform Scene {
     vec4 sky_color;
     vec4 ground_color;
     vec4 fog_color;
-    vec4 params; // x: fog start, y: fog end, z: ao strength, w: 1 = fog towards the skybox
+    vec4 params; // x: fog start, y: fog end, z: ao strength, w: 1 = fog towards the sky gradient
     vec4 light;  // rgb: block light color, w: sky brightness (daylight)
 } scene;
 
-layout(set = 0, binding = 1) uniform samplerCube sky;
 // block textures, one layer per tile (sRGB, so samples are linear)
-layout(set = 0, binding = 2) uniform sampler2DArray blocks;
+layout(set = 0, binding = 1) uniform sampler2DArray blocks;
+
+#include "sky_common.glsl"
 
 layout(location = 0) in vec3 v_rel_pos;
 layout(location = 1) in vec3 v_normal;
@@ -73,8 +75,10 @@ void main() {
     float fog_end = scene.params.y;
     if (fog_end > 0.0) {
         float t = smoothstep(fog_start, fog_end, length(v_rel_pos));
-        // fade into whatever sky is behind the block (the cubemap is sRGB, so this is linear)
-        vec3 fog = scene.params.w > 0.0 ? texture(sky, normalize(v_rel_pos)).rgb * scene.light.w : scene.fog_color.rgb;
+        // fade into whatever sky is behind the block
+        vec3 fog = scene.params.w > 0.0
+            ? skyColor(normalize(v_rel_pos), false)
+            : scene.fog_color.rgb;
         color = mix(color, fog, t);
     }
 

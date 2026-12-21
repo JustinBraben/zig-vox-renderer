@@ -18,7 +18,8 @@ move_speed: f32 = 24,
 mouse_sensitivity: f32 = 0.12,
 
 // lighting
-/// draw the skybox and fade fog into it; otherwise the sky is `sky_color`
+/// draw the sky gradient (sun, sunsets, stars) and fade fog into it; otherwise the
+/// sky is flat `sky_color`
 skybox: bool = true,
 /// hours, 0..24; the sun is at `sun_azimuth`, `sun_elevation` at noon
 time_of_day: f32 = 12,
@@ -46,7 +47,7 @@ fog_end: f32 = 250,
 // world
 render_distance: i32 = 8,
 min_chunk_y: i32 = -2,
-max_chunk_y: i32 = 3,
+max_chunk_y: i32 = 7,
 seed: u64 = 1337,
 gen_budget: i32 = 16,
 mesh_budget: i32 = 8,

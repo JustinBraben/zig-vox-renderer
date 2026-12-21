@@ -1,6 +1,6 @@
-//! Skybox: a full-screen triangle at the far plane sampling the sky cubemap.
-//! Shares the voxel pipeline's descriptor sets (binding 1 is the cubemap) and is
-//! drawn after the terrain so only uncovered pixels are shaded.
+//! Sky: a full-screen triangle at the far plane shading a procedural sky gradient
+//! (assets/shaders/sky_common.glsl). Shares the voxel pipeline's descriptor sets (the
+//! scene uniforms) and is drawn after the terrain so only uncovered pixels are shaded.
 
 const std = @import("std");
 

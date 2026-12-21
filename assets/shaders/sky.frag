@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(set = 0, binding = 0) uniform Scene {
     mat4 view_proj;
@@ -11,7 +12,7 @@ layout(set = 0, binding = 0) uniform Scene {
     vec4 light; // w: sky brightness (daylight)
 } scene;
 
-layout(set = 0, binding = 1) uniform samplerCube sky;
+#include "sky_common.glsl"
 
 layout(location = 0) in vec3 v_dir;
 
@@ -23,7 +24,6 @@ vec3 linearToSrgb(vec3 c) {
 }
 
 void main() {
-    // the cubemap is sRGB, so this is linear
-    vec3 color = texture(sky, normalize(v_dir)).rgb * scene.light.w;
+    vec3 color = skyColor(normalize(v_dir), true);
     out_color = vec4(linearToSrgb(color), 1.0);
 }

@@ -31,14 +31,6 @@ pub const shader_names = [_][]const u8{
 /// The block atlas, under `assets/`.
 pub const block_atlas_path = "textures/blocks.png";
 
-/// The skybox's faces `assets/textures/skybox/<name>.jpg`, in Vulkan cube layer order:
-/// +X, -X, +Y, -Y, +Z, -Z.
-pub const skybox_faces = [6][]const u8{ "right", "left", "top", "bottom", "front", "back" };
-
-pub fn skyboxPath(comptime face: []const u8) []const u8 {
-    return "textures/skybox/" ++ face ++ ".jpg";
-}
-
 pub const ShaderWatch = AssetWatch(&shader_paths, isSpirv);
 pub const TextureWatch = AssetWatch(&texture_paths, isImage);
 
@@ -48,12 +40,7 @@ const shader_paths = blk: {
     break :blk paths;
 };
 
-const texture_paths = blk: {
-    var paths: [1 + skybox_faces.len][]const u8 = undefined;
-    paths[0] = block_atlas_path;
-    for (skybox_faces, paths[1..]) |face, *path| path.* = skyboxPath(face);
-    break :blk paths;
-};
+const texture_paths = [_][]const u8{block_atlas_path};
 
 /// How often the files are looked at.
 const poll_interval_ns = 250 * std.time.ns_per_ms;
@@ -197,6 +184,6 @@ test isImage {
 }
 
 test "texture paths" {
-    try std.testing.expectEqualStrings("textures/skybox/right.jpg", texture_paths[1]);
+    try std.testing.expectEqualStrings("textures/blocks.png", texture_paths[0]);
     try std.testing.expectEqualStrings("shaders/ui.frag.spv", shader_paths[shader_names.len - 1]);
 }

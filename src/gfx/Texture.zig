@@ -1,4 +1,4 @@
-//! Sampled GPU image (2D array, cubemap or single-channel 2D) uploaded once from encoded
+//! Sampled GPU image (2D array or single-channel 2D) uploaded once from encoded
 //! image files or raw pixels.
 
 const std = @import("std");
@@ -32,12 +32,6 @@ view: vk.ImageView,
 sampler: vk.Sampler,
 width: u32,
 height: u32,
-
-/// Cubemap from six encoded images (PNG, JPG, ... anything stb_image reads) in
-/// Vulkan layer order: +X, -X, +Y, -Y, +Z, -Z. All faces must be the same square size.
-pub fn initCube(up: Uploader, faces: [6][]const u8) !Texture {
-    return init(up, &faces, true);
-}
 
 /// 2D array from an encoded atlas of `tile`×`tile` tiles, one layer per tile, read left
 /// to right and top to bottom; only the first `count` tiles are used. Mipmapped down to
@@ -106,7 +100,6 @@ pub fn initAtlas(up: Uploader, encoded: []const u8, tile: u32, count: u32) !Text
         .height = tile,
         .layers = count,
         .levels = levels,
-        .cube = false,
         .mag_filter = .nearest,
         .address_mode = .repeat,
     });
@@ -122,7 +115,6 @@ pub fn initSkins(up: Uploader, library: *skin.Library) !Texture {
         .height = skin.size,
         .layers = skin.slot_count,
         .levels = 1,
-        .cube = false,
         .mag_filter = .nearest,
         .address_mode = .clamp_to_edge,
     });
@@ -224,7 +216,6 @@ pub fn initR8(up: Uploader, pixels: []const u8, width: u32, height: u32) !Textur
         .height = height,
         .layers = 1,
         .levels = 1,
-        .cube = false,
         .mag_filter = .linear,
         .address_mode = .clamp_to_edge,
         .format = .r8_unorm,
@@ -276,77 +267,15 @@ pub fn deinit(self: *Texture) void {
     self.device.freeMemory(self.memory, null);
 }
 
-fn init(up: Uploader, layers: []const []const u8, cube: bool) !Texture {
-    const device = up.device;
-
-    // decode each layer straight into the staging buffer, so only one decoded image is alive at a time
-    var first = try Decoded.init(layers[0]);
-    const width = first.width;
-    const height = first.height;
-    if (cube and width != height) {
-        first.deinit();
-        return error.CubeFaceNotSquare;
-    }
-    const layer_size = @as(usize, width) * height * 4;
-
-    var staging = Buffer.init(
-        device,
-        up.memory,
-        layer_size * layers.len,
-        .{ .transfer_src = true },
-        .host_visible,
-    ) catch |err| {
-        first.deinit();
-        return err;
-    };
-    defer staging.deinit();
-    const dst = staging.slice(u8);
-
-    for (layers, 0..) |encoded, i| {
-        var decoded = if (i == 0) first else try Decoded.init(encoded);
-        defer decoded.deinit();
-        if (decoded.width != width or decoded.height != height) return error.LayerSizeMismatch;
-        @memcpy(dst[i * layer_size ..][0..layer_size], decoded.pixels);
-    }
-
-    const region: vk.BufferImageCopy = .{
-        .buffer_offset = 0,
-        .buffer_row_length = 0,
-        .buffer_image_height = 0,
-        .image_subresource = .{
-            .aspect_mask = .{ .color = true },
-            .mip_level = 0,
-            .base_array_layer = 0,
-            .layer_count = @intCast(layers.len),
-        },
-        .image_offset = .{ .x = 0, .y = 0, .z = 0 },
-        .image_extent = .{
-            .width = width,
-            .height = height,
-            .depth = 1,
-        },
-    };
-    return create(up, staging.handle, &.{region}, .{
-        .width = width,
-        .height = height,
-        .layers = @intCast(layers.len),
-        .levels = 1,
-        .cube = cube,
-        .mag_filter = .linear,
-        .address_mode = .clamp_to_edge,
-    });
-}
-
 const CreateOptions = struct {
     width: u32,
     height: u32,
     layers: u32,
     levels: u32,
-    cube: bool,
     mag_filter: vk.Filter,
     address_mode: vk.SamplerAddressMode,
     format: vk.Format = format,
-    /// a 2D array (or cube), else a single 2D image
+    /// a 2D array, else a single 2D image
     array: bool = true,
 };
 
@@ -360,7 +289,6 @@ fn create(
 ) !Texture {
     const device = up.device;
     const image = try device.createImage(&.{
-        .flags = .{ .cube_compatible = options.cube },
         .image_type = .@"2d",
         .format = options.format,
         .extent = .{
@@ -403,7 +331,7 @@ fn create(
 
     const view = try device.createImageView(&.{
         .image = image,
-        .view_type = if (options.cube) .cube else if (options.array) .@"2d_array" else .@"2d",
+        .view_type = if (options.array) .@"2d_array" else .@"2d",
         .format = options.format,
         .components = .{
             .r = .identity,

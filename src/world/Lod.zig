@@ -358,12 +358,12 @@ pub fn sample(terrain: *const Terrain, key: Key, cells: *Grid, blocks: *Surface)
             const bx = x0 + (@as(i32, @intCast(gx)) - 1) * scale + @divFloor(scale, 2);
             const bz = z0 + (@as(i32, @intCast(gz)) - 1) * scale + @divFloor(scale, 2);
             var h = terrain.height(bx, bz);
-            var surface = Terrain.surfaceBlock(h);
+            var surface = terrain.surfaceAt(bx, bz, h);
             if (h < Terrain.sea_level) {
                 // the sea surface, drawn opaque at this distance
                 h = Terrain.sea_level;
                 surface = .water;
-            } else if (surface == .grass and terrain.forestCover(bx, bz) > forest_cover) {
+            } else if (surface == .grass and terrain.forestCover(bx, bz, h) > forest_cover) {
                 // dense forest reads as a raised canopy instead of the grass under it
                 h += canopy_blocks;
                 surface = .leaves;

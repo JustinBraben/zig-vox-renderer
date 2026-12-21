@@ -1,9 +1,9 @@
 #version 450
 
 // block textures, one layer per tile (sRGB, so samples are linear)
-layout(set = 0, binding = 2) uniform sampler2DArray blocks;
+layout(set = 0, binding = 1) uniform sampler2DArray blocks;
 // player skins, one layer per slot (src/gfx/skin.zig)
-layout(set = 0, binding = 3) uniform sampler2DArray skins;
+layout(set = 0, binding = 2) uniform sampler2DArray skins;
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) flat in uint v_layer;

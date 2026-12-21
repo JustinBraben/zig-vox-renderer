@@ -96,7 +96,6 @@ ctx: VulkanContext,
 swapchain: Swapchain,
 depth: DepthBuffer,
 command_pool: vk.CommandPool,
-sky_texture: Texture,
 block_textures: Texture,
 /// the player skins of `skins`, one layer per slot
 skin_texture: Texture,
@@ -266,9 +265,6 @@ pub fn init(
     errdefer device.destroyCommandPool(self.command_pool, null);
 
     const uploader = self.textureUploader(memory);
-    self.sky_texture = try loadSkybox(&self.assets, uploader);
-    errdefer self.sky_texture.deinit();
-
     self.block_textures = try loadBlockTextures(&self.assets, uploader);
     errdefer self.block_textures.deinit();
 
@@ -282,7 +278,6 @@ pub fn init(
         device,
         memory,
         &self.assets,
-        &self.sky_texture,
         &self.block_textures,
         &self.skin_texture,
         self.swapchain.surface_format.format,
@@ -540,7 +535,6 @@ pub fn deinit(self: *App) void {
     self.skin_texture.deinit();
     self.gpa.destroy(self.skins);
     self.block_textures.deinit();
-    self.sky_texture.deinit();
     device.destroyCommandPool(self.command_pool, null);
     self.depth.deinit();
     self.swapchain.deinit();
@@ -609,9 +603,8 @@ fn reloadShaders(self: *App, hash: u64) void {
     if (!failed) log.info("shaders reloaded", .{});
 }
 
-/// Hot reload: uploads the skybox and block textures again from the files now
-/// installed, whose hash is `hash`. A texture whose new files don't load keeps its old
-/// image.
+/// Hot reload: uploads the block textures again from the files now installed, whose
+/// hash is `hash`. If the new files don't load, the old image stays.
 fn reloadTextures(self: *App, hash: u64) void {
     self.ctx.device.deviceWaitIdle() catch |err| {
         log.err("texture reload: waiting for the GPU failed: {t}", .{err});
@@ -626,23 +619,16 @@ fn reloadTextures(self: *App, hash: u64) void {
     };
     const uploader = self.textureUploader(memory);
     var failed = false;
-    var sky: ?Texture = loadSkybox(&self.assets, uploader) catch |err| blk: {
-        log.err("texture reload failed for the skybox: {t}; keeping the old one", .{err});
-        failed = true;
-        break :blk null;
-    };
     var blocks: ?Texture = loadBlockTextures(&self.assets, uploader) catch |err| blk: {
         log.err("texture reload failed for the blocks: {t}; keeping the old ones", .{err});
         failed = true;
         break :blk null;
     };
-    if (sky) |*new| std.mem.swap(Texture, &self.sky_texture, new);
     if (blocks) |*new| std.mem.swap(Texture, &self.block_textures, new);
-    self.voxel.setTextures(&self.sky_texture, &self.block_textures, &self.skin_texture);
+    self.voxel.setTextures(&self.block_textures, &self.skin_texture);
     // a skin fetched or changed meanwhile
     self.refreshSkins();
     // the replaced textures, now unused
-    if (sky) |*old| old.deinit();
     if (blocks) |*old| old.deinit();
     self.texture_watch.loaded(hash);
     if (!failed) log.info("textures reloaded", .{});
@@ -2055,17 +2041,6 @@ const Bench = struct {
     }
 };
 
-fn loadSkybox(assets: *const Assets, uploader: Texture.Uploader) !Texture {
-    var faces: [6][]const u8 = undefined;
-    var loaded: usize = 0;
-    defer for (faces[0..loaded]) |face| assets.gpa.free(face);
-    inline for (AssetWatch.skybox_faces, &faces) |name, *face| {
-        face.* = try assets.read(AssetWatch.skyboxPath(name));
-        loaded += 1;
-    }
-    return Texture.initCube(uploader, faces);
-}
-
 fn loadBlockTextures(assets: *const Assets, uploader: Texture.Uploader) !Texture {
     const atlas = try assets.read(AssetWatch.block_atlas_path);
     defer assets.gpa.free(atlas);
@@ -2310,7 +2285,7 @@ fn sceneUniforms(
         scene.fog_color = .{ underwater_fog_color[0] * sky, underwater_fog_color[1] * sky, underwater_fog_color[2] * sky, 1 };
         scene.params[0] = 0;
         scene.params[1] = underwater_fog_end;
-        // flat fog color instead of the skybox
+        // flat fog color instead of the sky gradient
         scene.params[3] = 0;
         return scene;
     }

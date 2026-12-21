@@ -1,7 +1,8 @@
 //! Voxel pipelines: packed chunk vertices, depth tested (reverse-Z), lit by a
 //! per-frame scene uniform buffer. The solid pass writes depth and alpha-tests cutout
-//! texels; the translucent pass blends over it without writing depth. Its descriptor sets also hold the sky
-//! cubemap (binding 1), shared with the sky pipeline, and the block textures (binding 2).
+//! texels; the translucent pass blends over it without writing depth. Its descriptor sets
+//! also hold the block textures (binding 1) and the player skins (binding 2); the sky
+//! pipeline shares them.
 //!
 //! Chunk draws are queued per frame: each one's origin goes into a per-instance vertex
 //! buffer (vertex binding 1, picked by the draw's firstInstance) and its draw command into
@@ -36,9 +37,9 @@ pub const Scene = extern struct {
     ground_color: [4]f32,
     /// rgb: fog color
     fog_color: [4]f32,
-    /// x: fog start, y: fog end (0 = no fog), z: ao strength, w: 1 = fog towards the skybox
+    /// x: fog start, y: fog end (0 = no fog), z: ao strength, w: 1 = fog towards the sky gradient
     params: [4]f32,
-    /// rgb: block light color * intensity, w: brightness of the skybox (daylight)
+    /// rgb: block light color * intensity, w: brightness of the sky (daylight)
     light: [4]f32,
 };
 
@@ -89,7 +90,6 @@ pub fn init(
     device: vk.DeviceProxy,
     memory: VkMemory,
     assets: *const Assets,
-    sky: *const Texture,
     blocks: *const Texture,
     skins: *const Texture,
     color_format: vk.Format,
@@ -100,7 +100,7 @@ pub fn init(
     std.debug.assert(frame_count <= max_frames);
 
     const set_layout = try device.createDescriptorSetLayout(&.{
-        .binding_count = 4,
+        .binding_count = 3,
         .p_bindings = &.{
             .{
                 .binding = 0,
@@ -116,12 +116,6 @@ pub fn init(
             },
             .{
                 .binding = 2,
-                .descriptor_type = .combined_image_sampler,
-                .descriptor_count = 1,
-                .stage_flags = .{ .fragment = true },
-            },
-            .{
-                .binding = 3,
                 .descriptor_type = .combined_image_sampler,
                 .descriptor_count = 1,
                 .stage_flags = .{ .fragment = true },
@@ -153,7 +147,7 @@ pub fn init(
         .pool_size_count = 2,
         .p_pool_sizes = &.{
             .{ .type = .uniform_buffer, .descriptor_count = @intCast(frame_count) },
-            .{ .type = .combined_image_sampler, .descriptor_count = @intCast(frame_count * 3) },
+            .{ .type = .combined_image_sampler, .descriptor_count = @intCast(frame_count * 2) },
         },
     }, null);
     errdefer device.destroyDescriptorPool(descriptor_pool, null);
@@ -219,27 +213,24 @@ pub fn init(
             },
         }, &.{});
     }
-    self.setTextures(sky, blocks, skins);
+    self.setTextures(blocks, skins);
 
     return self;
 }
 
-/// Points every frame's descriptor set at `sky` (binding 1), `blocks` (binding 2) and
-/// the player `skins` (binding 3). No frame using the sets may be in flight.
+/// Points every frame's descriptor set at `blocks` (binding 1) and the player `skins`
+/// (binding 2). No frame using the sets may be in flight.
 pub fn setTextures(
     self: *VoxelPipeline,
-    sky: *const Texture,
     blocks: *const Texture,
     skins: *const Texture,
 ) void {
-    const sky_info = imageInfo(sky);
     const blocks_info = imageInfo(blocks);
     const skins_info = imageInfo(skins);
     for (self.descriptor_sets[0..self.frame_count]) |set| {
         self.device.updateDescriptorSets(&.{
-            textureWrite(set, 1, &sky_info),
-            textureWrite(set, 2, &blocks_info),
-            textureWrite(set, 3, &skins_info),
+            textureWrite(set, 1, &blocks_info),
+            textureWrite(set, 2, &skins_info),
         }, &.{});
     }
 }
