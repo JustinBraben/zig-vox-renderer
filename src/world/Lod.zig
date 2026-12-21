@@ -274,11 +274,11 @@ fn build(self: *Lod, arena: *MeshArena, terrain: *const Terrain, key: Key) !bool
     return true;
 }
 
-/// Records draws for every leaf in view. Expects `pipeline.bind` to have been called.
+/// Queues draws for every leaf in view (in `frustum`, when given) into the pipeline's
+/// current batch.
 pub fn draw(
     self: *Lod,
-    cmd: vk.CommandBuffer,
-    pipeline: *const VoxelPipeline,
+    pipeline: *VoxelPipeline,
     camera_pos: @Vector(3, f64),
     frustum: ?math.Frustum,
 ) void {
@@ -296,11 +296,13 @@ pub fn draw(
             @floatFromInt(@as(i64, key.z) * blocks),
         };
         const origin: math.Vec3 = @floatCast(corner - camera_pos);
-        if (frustum) |f| {
-            const size: math.Vec3 = .{ @floatFromInt(blocks), @floatFromInt(tile.extent.height * scale), @floatFromInt(blocks) };
-            if (!f.intersectsAabb(origin, origin + size)) continue;
-        }
-        pipeline.drawChunk(cmd, origin, range, @floatFromInt(scale));
+        const size: math.Vec3 = .{
+            @floatFromInt(blocks),
+            @floatFromInt(tile.extent.height * scale),
+            @floatFromInt(blocks),
+        };
+        if (frustum) |f| if (!f.intersectsAabb(origin, origin + size)) continue;
+        _ = pipeline.queue(origin, size, range, @floatFromInt(scale));
         drawn += 1;
         vertices += range.count;
     }

@@ -51,6 +51,8 @@ seed: u64 = 1337,
 gen_budget: i32 = 16,
 mesh_budget: i32 = 8,
 frustum_culling: bool = true,
+/// skip chunks hidden behind what the previous frame drew (needs GPU culling)
+occlusion_culling: bool = true,
 /// leaves drawn solid, without the faces between them (cheaper)
 fast_leaves: bool = false,
 

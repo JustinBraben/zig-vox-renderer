@@ -54,7 +54,8 @@ fn create(self: *DepthBuffer, extent: vk.Extent2D) !void {
         .array_layers = 1,
         .samples = .{ .@"1" = true },
         .tiling = .optimal,
-        .usage = .{ .depth_stencil_attachment = true },
+        // sampled: the depth pyramid is built from it
+        .usage = .{ .depth_stencil_attachment = true, .sampled = true },
         .sharing_mode = .exclusive,
         .initial_layout = .undefined,
     }, null);
@@ -100,8 +101,9 @@ pub fn transition(self: *const DepthBuffer, cmd: vk.CommandBuffer) void {
     self.device.cmdPipelineBarrier2(cmd, &.{
         .image_memory_barrier_count = 1,
         .p_image_memory_barriers = &.{.{
-            // wait for the previous frame's depth writes before reusing the image
-            .src_stage_mask = .{ .late_fragment_tests = true },
+            // wait for the previous frame's depth writes, and its depth pyramid's reads,
+            // before reusing the image
+            .src_stage_mask = .{ .late_fragment_tests = true, .compute_shader = true },
             .src_access_mask = .{ .depth_stencil_attachment_write = true },
             .dst_stage_mask = .{ .early_fragment_tests = true, .late_fragment_tests = true },
             .dst_access_mask = .{

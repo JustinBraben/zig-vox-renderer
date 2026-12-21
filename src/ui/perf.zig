@@ -32,9 +32,11 @@ const phase_colors = [Phase.count]dvui.Color{
 };
 const section_colors = [GpuTimer.section_count]dvui.Color{
     rgb(0xe8, 0x5c, 0x5c), // uploads
+    rgb(0xe8, 0xc5, 0x47), // cull
     rgb(0x4e, 0xa8, 0xde), // world
     rgb(0x6c, 0xc6, 0x4b), // scene
     rgb(0xd9, 0x6c, 0xd6), // ui
+    rgb(0x9a, 0x7b, 0xe0), // pyramid
 };
 
 pub fn draw(history: *History, show: *bool) void {
@@ -92,8 +94,8 @@ pub fn draw(history: *History, show: *bool) void {
         if (w.gpu) |g| {
             dvui.label(
                 @src(),
-                "  gpu: uploads {d:.2}, world {d:.2}, scene {d:.2}, ui {d:.2}",
-                .{ g[0], g[1], g[2], g[3] },
+                "  gpu: uploads {d:.2}, cull {d:.2}, world {d:.2}, scene {d:.2}, ui {d:.2}, pyramid {d:.2}",
+                .{ g[0], g[1], g[2], g[3], g[4], g[5] },
                 .{},
             );
         }
@@ -169,7 +171,11 @@ pub fn draw(history: *History, show: *bool) void {
     }
 
     // GPU sections, stacked
-    legend(@src(), &.{ "uploads", "world", "scene", "ui" }, &section_colors);
+    legend(
+        @src(),
+        &.{ "uploads", "cull", "world", "scene", "ui", "pyramid" },
+        &section_colors,
+    );
     {
         var top: f32 = 0;
         for (0..history.len) |i| top = @max(top, history.get(i).gpuTotal() orelse 0);

@@ -8,12 +8,12 @@ const vk = VulkanContext.vk;
 
 const GpuTimer = @This();
 
-pub const Mark = enum(u32) { start, uploads, world, scene, ui };
+pub const Mark = enum(u32) { start, uploads, cull, world, scene, ui, pyramid };
 const marks: u32 = @typeInfo(Mark).@"enum".field_names.len;
 
-/// GPU time between consecutive marks: uploads, world (chunks and distant terrain),
-/// the rest of the scene, and the dvui UI.
-pub const Section = enum { uploads, world, scene, ui };
+/// GPU time between consecutive marks: uploads, culling the chunk draws, world (chunks
+/// and distant terrain), the rest of the scene, the dvui UI, and the depth pyramid.
+pub const Section = enum { uploads, cull, world, scene, ui, pyramid };
 pub const section_count = marks - 1;
 pub const Times = [section_count]f32;
 

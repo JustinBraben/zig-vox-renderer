@@ -12,6 +12,8 @@ pub const GpuTimer = @import("gfx/GpuTimer.zig");
 
 pub const pipeline = @import("gfx/pipeline.zig");
 pub const VoxelPipeline = @import("gfx/VoxelPipeline.zig");
+pub const CullPipeline = @import("gfx/CullPipeline.zig");
+pub const DepthPyramid = @import("gfx/DepthPyramid.zig");
 pub const SkyPipeline = @import("gfx/SkyPipeline.zig");
 pub const OutlinePipeline = @import("gfx/OutlinePipeline.zig");
 pub const OverlayPipeline = @import("gfx/OverlayPipeline.zig");

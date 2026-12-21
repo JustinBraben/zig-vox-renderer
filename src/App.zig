@@ -18,6 +18,8 @@ const Swapchain = @import("gfx.zig").Swapchain;
 const DepthBuffer = @import("gfx.zig").DepthBuffer;
 const MeshArena = @import("gfx.zig").MeshArena;
 const VoxelPipeline = @import("gfx.zig").VoxelPipeline;
+const CullPipeline = @import("gfx.zig").CullPipeline;
+const DepthPyramid = @import("gfx.zig").DepthPyramid;
 const SkyPipeline = @import("gfx.zig").SkyPipeline;
 const OutlinePipeline = @import("gfx.zig").OutlinePipeline;
 const OverlayPipeline = @import("gfx.zig").OverlayPipeline;
@@ -99,6 +101,14 @@ block_textures: Texture,
 /// the player skins of `skins`, one layer per slot
 skin_texture: Texture,
 voxel: VoxelPipeline,
+/// GPU culling of the chunk draws, when the device has multi-draw indirect
+cull: CullPipeline,
+/// the last frame's depth, for occlusion culling
+pyramid: DepthPyramid,
+/// the view `pyramid` was drawn with; null when it holds no usable depth
+cull_history: ?CullPipeline.History,
+/// draws culled on the GPU, `frames_in_flight` frames old
+cull_stats: CullPipeline.Stats,
 sky_pipeline: SkyPipeline,
 outline: OutlinePipeline,
 overlay: OverlayPipeline,
@@ -278,8 +288,29 @@ pub fn init(
         self.swapchain.surface_format.format,
         DepthBuffer.format,
         frames_in_flight,
+        self.ctx.multi_draw_indirect,
     );
     errdefer self.voxel.deinit();
+
+    self.pyramid = try DepthPyramid.init(
+        device,
+        memory,
+        &self.assets,
+        &self.depth,
+        self.swapchain.extent,
+    );
+    errdefer self.pyramid.deinit();
+    self.cull = try CullPipeline.init(
+        device,
+        memory,
+        &self.assets,
+        &self.voxel,
+        &self.pyramid,
+        frames_in_flight,
+    );
+    errdefer self.cull.deinit();
+    self.cull_history = null;
+    self.cull_stats = .{};
 
     self.sky_pipeline = try SkyPipeline.init(
         device,
@@ -503,6 +534,8 @@ pub fn deinit(self: *App) void {
     self.overlay.deinit();
     self.outline.deinit();
     self.sky_pipeline.deinit();
+    self.cull.deinit();
+    self.pyramid.deinit();
     self.voxel.deinit();
     self.skin_texture.deinit();
     self.gpa.destroy(self.skins);
@@ -558,7 +591,15 @@ fn reloadShaders(self: *App, hash: u64) void {
     const color_format = self.swapchain.surface_format.format;
     const assets = &self.assets;
     var failed = false;
-    inline for (.{ "voxel", "sky_pipeline", "outline", "overlay", "ui_pipeline" }) |field| {
+    inline for (.{
+        "voxel",
+        "cull",
+        "pyramid",
+        "sky_pipeline",
+        "outline",
+        "overlay",
+        "ui_pipeline",
+    }) |field| {
         @field(self, field).reloadShaders(assets, color_format, DepthBuffer.format) catch |err| {
             log.err("shader reload failed for {s}: {t}; keeping its old shaders", .{ field, err });
             failed = true;
@@ -900,6 +941,9 @@ pub fn iterate(self: *App) !bool {
         };
         // swapchain.recreate waited for the device to go idle
         try self.depth.recreate(self.swapchain.extent);
+        try self.pyramid.recreate(&self.depth, self.swapchain.extent);
+        self.cull.setPyramid(&self.pyramid);
+        self.cull_history = null;
         self.needs_recreate = false;
     }
 
@@ -921,6 +965,7 @@ pub fn iterate(self: *App) !bool {
     const frame = &self.frames[frame_index];
     _ = try device.waitForFences(&.{frame.in_flight}, .true, std.math.maxInt(u64));
     const gpu_times = self.gpu_timer.collect(frame_index);
+    self.cull_stats = self.cull.collect(frame_index);
     try self.arena.retire(self.frame_counter);
     // skins that changed: the other players', heard last frame, or the one worn
     if (self.session) |session| session.updateSkins(self.skins, SkinDecoder);
@@ -1270,6 +1315,40 @@ pub fn iterate(self: *App) !bool {
     self.arena.recordUploads(cmd);
     self.gpu_timer.mark(cmd, frame_index, .uploads);
 
+    // queue the chunk draws, and cull them on the GPU when it can
+    const gpu_cull = self.ctx.multi_draw_indirect;
+    const frustum: ?math.Frustum = if (settings.frustum_culling) .fromViewProj(view_proj) else null;
+    self.voxel.begin(frame_index);
+    // near to far, so the chunks fill the depth buffer before the distant terrain
+    world.draw(
+        &self.voxel,
+        view.position,
+        if (gpu_cull) null else frustum,
+        world_config,
+        if (settings.lod_enabled) &self.lod.columns else null,
+    );
+    if (settings.lod_enabled) self.lod.draw(
+        &self.voxel,
+        view.position,
+        if (gpu_cull) null else frustum,
+    );
+    const solid_draws = self.voxel.endBatch();
+    world.drawTranslucent(&self.voxel);
+    const translucent_draws = self.voxel.endBatch();
+    if (gpu_cull) self.cull.dispatch(
+        cmd,
+        frame_index,
+        self.voxel.queued,
+        frustum,
+        if (settings.occlusion_culling) self.cull_history else null,
+        view.position,
+        &self.pyramid,
+    );
+    self.gpu_timer.mark(cmd, frame_index, .cull);
+    // the figure on the inventory screen draws over cleared depth: not the world's
+    const figure_drawn = figure_rect != null and figure_range.count > 0;
+    const build_pyramid = gpu_cull and settings.occlusion_culling and !figure_drawn;
+
     transitionImage(
         device,
         cmd,
@@ -1302,24 +1381,15 @@ pub fn iterate(self: *App) !bool {
             .resolve_mode = .{},
             .resolve_image_layout = .undefined,
             .load_op = .clear,
-            .store_op = .dont_care,
+            // kept for the depth pyramid
+            .store_op = if (build_pyramid) .store else .dont_care,
             // reverse-Z: 0 is infinitely far away
             .clear_value = .{ .depth_stencil = .{ .depth = 0, .stencil = 0 } },
         },
     });
 
     self.voxel.bind(cmd, frame_index, swap_extent, &self.arena, .solid);
-    const frustum: ?math.Frustum = if (settings.frustum_culling) .fromViewProj(view_proj) else null;
-    // near to far, so the chunks fill the depth buffer before the distant terrain
-    world.draw(
-        cmd,
-        &self.voxel,
-        view.position,
-        frustum,
-        world_config,
-        if (settings.lod_enabled) &self.lod.columns else null,
-    );
-    if (settings.lod_enabled) self.lod.draw(cmd, &self.voxel, view.position, frustum);
+    self.voxel.drawBatch(cmd, solid_draws);
     self.gpu_timer.mark(cmd, frame_index, .world);
     self.overlay.draw(cmd, &self.voxel, frame_index, swap_extent, .world, items_range);
     if (settings.skybox) self.sky_pipeline.draw(
@@ -1332,7 +1402,7 @@ pub fn iterate(self: *App) !bool {
     );
     // blended last, over the sky too
     self.voxel.bind(cmd, frame_index, swap_extent, &self.arena, .translucent);
-    world.drawTranslucent(cmd, &self.voxel);
+    self.voxel.drawBatch(cmd, translucent_draws);
     self.overlay.draw(cmd, &self.voxel, frame_index, swap_extent, .decal, crack_range);
     self.outline.bind(cmd, &self.voxel, frame_index);
     if (self.target != null and menu.screen == null) {
@@ -1387,6 +1457,7 @@ pub fn iterate(self: *App) !bool {
         .camera = camera,
         .world = world.stats,
         .lod = self.lod.stats,
+        .cull = if (self.ctx.multi_draw_indirect) self.cull_stats else null,
         .arena_used = self.arena.used,
         .arena_capacity = self.arena.capacity,
         .target = self.target,
@@ -1407,6 +1478,11 @@ pub fn iterate(self: *App) !bool {
     self.phases.lap(.ui, self.backend.nanoTime());
 
     device.cmdEndRendering(cmd);
+    if (build_pyramid) {
+        self.pyramid.build(cmd, &self.depth);
+        self.cull_history = .{ .view_proj = view_proj, .camera_pos = view.position };
+    } else self.cull_history = null;
+    self.gpu_timer.mark(cmd, frame_index, .pyramid);
     transitionImage(
         device,
         cmd,
@@ -1554,6 +1630,8 @@ pub fn iterate(self: *App) !bool {
     if (self.bench) |*b| if (b.frame(
         &world.stats,
         &self.lod.stats,
+        if (self.ctx.multi_draw_indirect) self.cull_stats else null,
+        gpu_times,
         self.arena.used,
         dt_ms,
         now_ns,
@@ -1889,12 +1967,17 @@ const Bench = struct {
     frame_ms: f64 = 0,
     update_ms: f64 = 0,
     draw_ms: f64 = 0,
+    /// summed GPU section times, over the `gpu_frames` frames that had them
+    gpu_ms: [GpuTimer.section_count]f64 = @splat(0),
+    gpu_frames: u32 = 0,
 
     /// Returns true once the benchmark is done.
     fn frame(
         self: *Bench,
         stats: *const World.Stats,
         lod: *const Lod.Stats,
+        cull: ?CullPipeline.Stats,
+        gpu: ?GpuTimer.Times,
         arena_used: u32,
         dt_ms: f32,
         now_ns: i128,
@@ -1913,6 +1996,10 @@ const Bench = struct {
         self.frame_ms += dt_ms;
         self.update_ms += stats.update_ms + lod.update_ms;
         self.draw_ms += stats.draw_ms + lod.draw_ms;
+        if (gpu) |times| {
+            for (&self.gpu_ms, times) |*sum, t| sum.* += t;
+            self.gpu_frames += 1;
+        }
         if (self.frames < steady_frames) return false;
 
         const n: f64 = steady_frames;
@@ -1922,6 +2009,15 @@ const Bench = struct {
         std.debug.print("bench: distant terrain {d} tiles ({d} leaves, {d} drawn, {d:.2} M vertices)\n", .{
             lod.tiles, lod.leaves, lod.drawn, @as(f64, @floatFromInt(lod.drawn_vertices)) / 1e6,
         });
+        if (cull) |counts| std.debug.print(
+            "bench: gpu culling: {d} of {d} draws visible ({d} outside view, {d} occluded)\n",
+            .{
+                counts.visible,
+                counts.visible + counts.outside + counts.occluded,
+                counts.outside,
+                counts.occluded,
+            },
+        );
         const gen_us = debug_ui.perChunkUs(stats.gen_total_ns, stats.gen_total);
         const mesh_us = debug_ui.perChunkUs(stats.mesh_total_ns, stats.mesh_total);
         const gen_ms = @as(f64, @floatFromInt(stats.gen_total_ns)) / std.time.ns_per_ms;
@@ -1938,6 +2034,23 @@ const Bench = struct {
             "bench: steady frame {d:.3} ms, update {d:.3} ms, draw record {d:.3} ms\n",
             .{ self.frame_ms / n, self.update_ms / n, self.draw_ms / n },
         );
+        if (self.gpu_frames > 0) {
+            const g: f64 = @floatFromInt(self.gpu_frames);
+            var total: f64 = 0;
+            for (self.gpu_ms) |t| total += t;
+            std.debug.print(
+                "bench: gpu {d:.3} ms: uploads {d:.3}, cull {d:.3}, world {d:.3}, scene {d:.3}, ui {d:.3}, pyramid {d:.3}\n",
+                .{
+                    total / g,
+                    self.gpu_ms[0] / g,
+                    self.gpu_ms[1] / g,
+                    self.gpu_ms[2] / g,
+                    self.gpu_ms[3] / g,
+                    self.gpu_ms[4] / g,
+                    self.gpu_ms[5] / g,
+                },
+            );
+        }
         return true;
     }
 };

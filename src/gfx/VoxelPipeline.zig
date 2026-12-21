@@ -2,6 +2,12 @@
 //! per-frame scene uniform buffer. The solid pass writes depth and alpha-tests cutout
 //! texels; the translucent pass blends over it without writing depth. Its descriptor sets also hold the sky
 //! cubemap (binding 1), shared with the sky pipeline, and the block textures (binding 2).
+//!
+//! Chunk draws are queued per frame: each one's origin goes into a per-instance vertex
+//! buffer (vertex binding 1, picked by the draw's firstInstance) and its draw command into
+//! an indirect buffer, so `drawBatch` records a whole batch as one multi-draw indirect.
+//! Between queueing and drawing, CullPipeline can zero the instance counts of the draws
+//! that can't be seen.
 
 const std = @import("std");
 
@@ -36,12 +42,26 @@ pub const Scene = extern struct {
     light: [4]f32,
 };
 
-pub const PushConstants = extern struct {
-    /// xyz: mesh origin relative to the camera, w: size of a mesh unit in blocks
+/// One per queued chunk draw: `in_origin` of voxel.vert, and `Draw` in cull.comp
+pub const Draw = extern struct {
+    /// xyz: mesh origin relative to the camera (the minimum of its box), w: size of a
+    /// mesh unit in blocks
     origin: [4]f32,
+    /// xyz: size of the mesh's box, for culling
+    size: [4]f32,
+};
+
+/// Consecutive queued draws, from `endBatch`.
+pub const Batch = struct {
+    first: u32,
+    count: u32,
 };
 
 pub const max_frames = 4;
+
+/// Chunk draws one frame can queue; more are dropped. The largest render distance with
+/// distant terrain stays well below this.
+pub const max_draws = 64 * 1024;
 
 pub const Pass = enum(u32) { solid, translucent };
 
@@ -51,8 +71,19 @@ descriptor_pool: vk.DescriptorPool,
 layout: vk.PipelineLayout,
 pipelines: std.EnumArray(Pass, vk.Pipeline),
 scene_buffers: [max_frames]Buffer = undefined,
+/// `Draw` per queued draw
+draw_buffers: [max_frames]Buffer = undefined,
+/// `vk.DrawIndexedIndirectCommand` per queued draw
+indirect_buffers: [max_frames]Buffer = undefined,
 descriptor_sets: [max_frames]vk.DescriptorSet = undefined,
 frame_count: usize,
+multi_draw_indirect: bool,
+/// the frame whose buffers `queue` writes to, set by `begin`
+frame: usize = 0,
+/// draws queued this frame
+queued: u32 = 0,
+/// the first draw of the batch being queued
+batch_start: u32 = 0,
 
 pub fn init(
     device: vk.DeviceProxy,
@@ -64,6 +95,7 @@ pub fn init(
     color_format: vk.Format,
     depth_format: vk.Format,
     frame_count: usize,
+    multi_draw_indirect: bool,
 ) !VoxelPipeline {
     std.debug.assert(frame_count <= max_frames);
 
@@ -101,12 +133,6 @@ pub fn init(
     const layout = try device.createPipelineLayout(&.{
         .set_layout_count = 1,
         .p_set_layouts = &.{set_layout},
-        .push_constant_range_count = 1,
-        .p_push_constant_ranges = &.{.{
-            .stage_flags = .{ .vertex = true },
-            .offset = 0,
-            .size = @sizeOf(PushConstants),
-        }},
     }, null);
     errdefer device.destroyPipelineLayout(layout, null);
 
@@ -139,16 +165,33 @@ pub fn init(
         .layout = layout,
         .pipelines = .init(.{ .solid = solid, .translucent = translucent }),
         .frame_count = frame_count,
+        .multi_draw_indirect = multi_draw_indirect,
     };
 
     var created: usize = 0;
-    errdefer for (self.scene_buffers[0..created]) |*buffer| buffer.deinit();
+    errdefer for (0..created) |i| self.deinitFrameBuffers(i);
     for (0..frame_count) |i| {
         self.scene_buffers[i] = try Buffer.init(
             device,
             memory,
             @sizeOf(Scene),
             .{ .uniform_buffer = true },
+            .host_visible,
+        );
+        errdefer self.scene_buffers[i].deinit();
+        self.draw_buffers[i] = try Buffer.init(
+            device,
+            memory,
+            max_draws * @sizeOf(Draw),
+            .{ .vertex_buffer = true, .storage_buffer = true },
+            .host_visible,
+        );
+        errdefer self.draw_buffers[i].deinit();
+        self.indirect_buffers[i] = try Buffer.init(
+            device,
+            memory,
+            max_draws * @sizeOf(vk.DrawIndexedIndirectCommand),
+            .{ .indirect_buffer = true, .storage_buffer = true },
             .host_visible,
         );
         created += 1;
@@ -249,8 +292,14 @@ pub fn reloadShaders(
     self.pipelines = .init(.{ .solid = solid, .translucent = translucent });
 }
 
+fn deinitFrameBuffers(self: *VoxelPipeline, frame: usize) void {
+    self.scene_buffers[frame].deinit();
+    self.draw_buffers[frame].deinit();
+    self.indirect_buffers[frame].deinit();
+}
+
 pub fn deinit(self: *VoxelPipeline) void {
-    for (self.scene_buffers[0..self.frame_count]) |*buffer| buffer.deinit();
+    for (0..self.frame_count) |i| self.deinitFrameBuffers(i);
     self.device.destroyDescriptorPool(self.descriptor_pool, null);
     for (self.pipelines.values) |pipeline| self.device.destroyPipeline(pipeline, null);
     self.device.destroyPipelineLayout(self.layout, null);
@@ -262,7 +311,15 @@ pub fn setScene(self: *VoxelPipeline, frame: usize, scene: Scene) void {
     self.scene_buffers[frame].slice(Scene)[0] = scene;
 }
 
-/// Binds everything shared by the chunk draws of `pass`. Expects to be inside a rendering scope.
+/// Starts `frame`'s draw queue (whose previous use must have completed).
+pub fn begin(self: *VoxelPipeline, frame: usize) void {
+    self.frame = frame;
+    self.queued = 0;
+    self.batch_start = 0;
+}
+
+/// Binds everything shared by the chunk draws of `pass`. Expects to be inside a rendering
+/// scope.
 pub fn bind(
     self: *const VoxelPipeline,
     cmd: vk.CommandBuffer,
@@ -290,28 +347,74 @@ pub fn bind(
         &.{self.descriptor_sets[frame]},
         &.{},
     );
-    device.cmdBindVertexBuffers(cmd, 0, &.{arena.vertices.handle}, &.{0});
+    device.cmdBindVertexBuffers(
+        cmd,
+        0,
+        &.{ arena.vertices.handle, self.draw_buffers[frame].handle },
+        &.{ 0, 0 },
+    );
     device.cmdBindIndexBuffer(cmd, arena.indices.handle, 0, .uint32);
 }
 
-/// `scale` is the size of a mesh unit in blocks: 1 for chunks, larger for distant terrain tiles.
-pub fn drawChunk(
-    self: *const VoxelPipeline,
-    cmd: vk.CommandBuffer,
+/// Queues a draw of the mesh at `range` into the current batch. `origin` and `size`
+/// are its box, `scale` the size of a mesh unit in blocks: 1 for chunks, larger for
+/// distant terrain tiles. Returns false (and draws nothing) when the frame's queue is full.
+pub fn queue(
+    self: *VoxelPipeline,
     origin: math.Vec3,
+    size: math.Vec3,
     range: MeshArena.Range,
     scale: f32,
-) void {
-    const push: PushConstants = .{ .origin = .{ origin[0], origin[1], origin[2], scale } };
-    self.device.cmdPushConstants(
-        cmd,
-        self.layout,
-        .{ .vertex = true },
-        0,
-        @sizeOf(PushConstants),
-        &push,
-    );
-    self.device.cmdDrawIndexed(cmd, range.count / 4 * 6, 1, 0, @intCast(range.first), 0);
+) bool {
+    if (self.queued == max_draws) return false;
+    const i = self.queued;
+    self.draw_buffers[self.frame].slice(Draw)[i] = .{
+        .origin = .{ origin[0], origin[1], origin[2], scale },
+        .size = .{ size[0], size[1], size[2], 0 },
+    };
+    self.indirect_buffers[self.frame].slice(vk.DrawIndexedIndirectCommand)[i] = .{
+        .index_count = range.count / 4 * 6,
+        .instance_count = 1,
+        .first_index = 0,
+        .vertex_offset = @intCast(range.first),
+        .first_instance = i,
+    };
+    self.queued += 1;
+    return true;
+}
+
+/// Ends the batch being queued, and starts the next.
+pub fn endBatch(self: *VoxelPipeline) Batch {
+    const batch: Batch = .{ .first = self.batch_start, .count = self.queued - self.batch_start };
+    self.batch_start = self.queued;
+    return batch;
+}
+
+/// Records `batch`'s draws, in order, with the pipeline bound by the last `bind`.
+pub fn drawBatch(self: *const VoxelPipeline, cmd: vk.CommandBuffer, batch: Batch) void {
+    const first = batch.first;
+    const count = batch.count;
+    if (count == 0) return;
+    if (self.multi_draw_indirect) {
+        self.device.cmdDrawIndexedIndirect(
+            cmd,
+            self.indirect_buffers[self.frame].handle,
+            @as(vk.DeviceSize, first) * @sizeOf(vk.DrawIndexedIndirectCommand),
+            count,
+            @sizeOf(vk.DrawIndexedIndirectCommand),
+        );
+    } else {
+        // firstInstance in direct draws needs no feature (and nothing culled on the GPU)
+        const commands = self.indirect_buffers[self.frame].slice(vk.DrawIndexedIndirectCommand);
+        for (commands[first..][0..count]) |c| self.device.cmdDrawIndexed(
+            cmd,
+            c.index_count,
+            1,
+            0,
+            c.vertex_offset,
+            c.first_instance,
+        );
+    }
 }
 
 fn createPipeline(
@@ -364,13 +467,20 @@ fn createPipeline(
             },
         },
         .p_vertex_input_state = &.{
-            .vertex_binding_description_count = 1,
-            .p_vertex_binding_descriptions = &.{.{
-                .binding = 0,
-                .stride = @sizeOf(MeshArena.Vertex),
-                .input_rate = .vertex,
-            }},
-            .vertex_attribute_description_count = 2,
+            .vertex_binding_description_count = 2,
+            .p_vertex_binding_descriptions = &.{
+                .{
+                    .binding = 0,
+                    .stride = @sizeOf(MeshArena.Vertex),
+                    .input_rate = .vertex,
+                },
+                .{
+                    .binding = 1,
+                    .stride = @sizeOf(Draw),
+                    .input_rate = .instance,
+                },
+            },
+            .vertex_attribute_description_count = 3,
             .p_vertex_attribute_descriptions = &.{
                 .{
                     .location = 0,
@@ -383,6 +493,12 @@ fn createPipeline(
                     .binding = 0,
                     .format = .r32_uint,
                     .offset = @offsetOf(MeshArena.Vertex, "color"),
+                },
+                .{
+                    .location = 2,
+                    .binding = 1,
+                    .format = .r32g32b32a32_sfloat,
+                    .offset = @offsetOf(Draw, "origin"),
                 },
             },
         },

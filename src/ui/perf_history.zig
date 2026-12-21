@@ -3,8 +3,8 @@
 
 const std = @import("std");
 
-/// GPU sections timed by gfx/GpuTimer.zig: uploads, world, scene, ui.
-pub const gpu_sections = 4;
+/// GPU sections timed by gfx/GpuTimer.zig: uploads, cull, world, scene, ui, pyramid.
+pub const gpu_sections = 6;
 
 /// Where the main thread's time goes in a frame; together they add up to the frame time.
 pub const Phase = enum {

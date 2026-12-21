@@ -5,6 +5,9 @@
 //   color: RGB8 sRGB in the low 24 bits, texture layer in the top 8 (255 = flat color)
 layout(location = 0) in uint in_data;
 layout(location = 1) in uint in_color;
+// per chunk draw (the draw's firstInstance picks it, see VoxelPipeline.queue)
+// xyz: mesh origin relative to the camera, w: size of a mesh unit in blocks
+layout(location = 2) in vec4 in_origin;
 
 layout(set = 0, binding = 0) uniform Scene {
     mat4 view_proj;
@@ -17,9 +20,6 @@ layout(set = 0, binding = 0) uniform Scene {
     vec4 light;  // rgb: block light color, w: sky brightness (daylight)
 } scene;
 
-layout(push_constant) uniform Push {
-    vec4 origin; // xyz: mesh origin relative to the camera, w: size of a mesh unit in blocks
-} pc;
 
 layout(location = 0) out vec3 v_rel_pos;
 layout(location = 1) out vec3 v_normal;
@@ -61,7 +61,7 @@ void main() {
     uint face = (in_data >> 18) & 7u;
     uint ao = (in_data >> 21) & 3u;
 
-    vec3 rel = pc.origin.xyz + local * pc.origin.w;
+    vec3 rel = in_origin.xyz + local * in_origin.w;
     gl_Position = scene.view_proj * vec4(rel, 1.0);
 
     v_rel_pos = rel;

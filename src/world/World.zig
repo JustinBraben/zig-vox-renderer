@@ -881,13 +881,12 @@ pub fn columnReady(self: *const World, x: i32, z: i32, config: Config) bool {
     return true;
 }
 
-/// Records draws for the solid mesh of every chunk in view, limited to `columns` when
+/// Queues draws for the solid mesh of every chunk in view, limited to `columns` when
 /// given (the rest is covered by distant terrain), and collects the translucent meshes
-/// for `drawTranslucent`. Expects `pipeline.bind(..., .solid)` to have been called.
+/// for `drawTranslucent`. The draws go into the pipeline's current batch.
 pub fn draw(
     self: *World,
-    cmd: vk.CommandBuffer,
-    pipeline: *const VoxelPipeline,
+    pipeline: *VoxelPipeline,
     camera_pos: @Vector(3, f64),
     frustum: ?math.Frustum,
     config: Config,
@@ -915,7 +914,7 @@ pub fn draw(
             if (!f.intersectsAabb(origin, origin + @as(math.Vec3, @splat(Chunk.size)))) continue;
         }
         if (c.mesh) |range| {
-            pipeline.drawChunk(cmd, origin, range, 1);
+            _ = pipeline.queue(origin, @splat(Chunk.size), range, 1);
             vertices += range.count;
         }
         if (c.translucent_mesh) |range| {
@@ -947,14 +946,15 @@ pub fn draw(
     self.stats.draw_ms = toMs(self.since(start));
 }
 
-/// Records the translucent meshes collected by the last `draw`. Expects
-/// `pipeline.bind(..., .translucent)` to have been called.
+/// Queues the translucent meshes collected by the last `draw`, farthest first, into the
+/// pipeline's current batch.
 pub fn drawTranslucent(
     self: *const World,
-    cmd: vk.CommandBuffer,
-    pipeline: *const VoxelPipeline,
+    pipeline: *VoxelPipeline,
 ) void {
-    for (self.translucent_draws.items) |d| pipeline.drawChunk(cmd, d.origin, d.range, 1);
+    for (self.translucent_draws.items) |d| {
+        _ = pipeline.queue(d.origin, @splat(Chunk.size), d.range, 1);
+    }
 }
 
 fn now(self: *const World) std.Io.Timestamp {

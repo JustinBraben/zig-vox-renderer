@@ -38,6 +38,9 @@ graphics_queue_index: u32,
 present_queue_index: u32,
 /// valid bits of timestamps written on the graphics queue; 0 when it has no timestamps
 timestamp_valid_bits: u32,
+/// `multiDrawIndirect` and `drawIndirectFirstInstance` are enabled: chunk draws go out as
+/// one indirect draw per pass instead of one draw per chunk
+multi_draw_indirect: bool,
 graphics_queue: vk.Queue,
 present_queue: vk.Queue,
 
@@ -346,6 +349,15 @@ fn createLogicalDevice(self: *VulkanContext) !void {
         },
     };
 
+    const supported = self.instance.getPhysicalDeviceFeatures(self.physical_device);
+    self.multi_draw_indirect = supported.multi_draw_indirect == .true and
+        supported.draw_indirect_first_instance == .true;
+    if (!self.multi_draw_indirect) log.warn("no multi-draw indirect, drawing chunks one by one", .{});
+    const features: vk.PhysicalDeviceFeatures = .{
+        .multi_draw_indirect = if (self.multi_draw_indirect) .true else .false,
+        .draw_indirect_first_instance = if (self.multi_draw_indirect) .true else .false,
+    };
+
     var vulkan13_features = vk.PhysicalDeviceVulkan13Features{
         .dynamic_rendering = .true,
         .synchronization_2 = .true,
@@ -359,6 +371,7 @@ fn createLogicalDevice(self: *VulkanContext) !void {
         .p_queue_create_infos = &queue_infos,
         .enabled_extension_count = @intCast(enabled_extensions.items.len),
         .pp_enabled_extension_names = enabled_extensions.items.ptr,
+        .p_enabled_features = &features,
     }, null);
 
     self.vkd = try self.allocator.create(vk.DeviceWrapper);

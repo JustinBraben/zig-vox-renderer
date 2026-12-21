@@ -16,6 +16,8 @@ const log = std.log.scoped(.assets);
 pub const shader_names = [_][]const u8{
     "voxel.vert",
     "voxel.frag",
+    "cull.comp",
+    "depth_reduce.comp",
     "sky.vert",
     "sky.frag",
     "outline.vert",

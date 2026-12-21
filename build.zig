@@ -187,6 +187,8 @@ pub fn build(b: *std.Build) !void {
 const shader_sources = [_][]const u8{
     "assets/shaders/voxel.vert",
     "assets/shaders/voxel.frag",
+    "assets/shaders/cull.comp",
+    "assets/shaders/depth_reduce.comp",
     "assets/shaders/sky.vert",
     "assets/shaders/sky.frag",
     "assets/shaders/outline.vert",

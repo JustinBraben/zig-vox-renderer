@@ -7,6 +7,7 @@ const Settings = @import("../Settings.zig");
 const Camera = @import("../Camera.zig");
 const World = @import("../world.zig").World;
 const Lod = @import("../world.zig").Lod;
+const CullPipeline = @import("../gfx.zig").CullPipeline;
 const Chunk = @import("../world.zig").Chunk;
 const ItemId = @import("../game.zig").ItemId;
 const raycast = @import("../world.zig").raycast;
@@ -19,6 +20,8 @@ pub const Stats = struct {
     camera: *const Camera,
     world: World.Stats,
     lod: Lod.Stats,
+    /// null without GPU culling
+    cull: ?CullPipeline.Stats,
     arena_used: u32,
     arena_capacity: u32,
     /// block under the crosshair
@@ -74,6 +77,12 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
             @src(),
             "workers: {d}, jobs: {d} columns, {d} meshes",
             .{ w.workers, w.gen_jobs, w.mesh_jobs },
+            .{},
+        );
+        if (stats.cull) |c| dvui.label(
+            @src(),
+            "gpu culling: {d} of {d} draws visible ({d} outside view, {d} occluded)",
+            .{ c.visible, c.visible + c.outside + c.occluded, c.outside, c.occluded },
             .{},
         );
         dvui.label(
@@ -410,6 +419,9 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         intSlider(@src(), "Gen / frame: {d:0.0}", &settings.gen_budget, 1, 128);
         intSlider(@src(), "Mesh / frame: {d:0.0}", &settings.mesh_budget, 1, 64);
         _ = dvui.checkbox(@src(), &settings.frustum_culling, "Frustum culling", .{});
+        if (stats.cull != null) {
+            _ = dvui.checkbox(@src(), &settings.occlusion_culling, "Occlusion culling", .{});
+        }
         _ = dvui.checkbox(@src(), &settings.fast_leaves, "Fast leaves", .{});
 
         heading(@src(), "Distant terrain");
