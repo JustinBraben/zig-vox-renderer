@@ -7,10 +7,12 @@
         .dvui = .{
             .url = "https://github.com/david-vanderson/dvui/archive/9b3b721599987afaf1581daf61f66afdc90f4ad4.tar.gz",
             .hash = "dvui-0.6.0-dev-AQFJmR85BAGO2fOE_uN3PVCwCIQAL7UULn_Ldel2x7FG",
+            .lazy = true,
         },
         .sdl3 = .{
             .url = "git+https://github.com/allyourcodebase/SDL#c487899ddf4fb116e090b6c03d1acf190190124c",
             .hash = "sdl-1.0.12+3.4.18-i4QD0RgPqgDRMeF4ALfge3F7OdExzop5V1Qer82VQuOm",
+            .lazy = true,
         },
         .rl = .{
             .url = "git+https://github.com/JustinBraben/rl#5961a702d6b8a2d271cc46c44d57cd089dcbf271",

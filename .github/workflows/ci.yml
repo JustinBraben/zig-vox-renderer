@@ -6,6 +6,9 @@ jobs:
   stable_build:
     name: Stable Zig Compile and run Tests
     runs-on: ${{ matrix.os }}
+    # a build and test takes a few minutes; a hung one ends here (time waiting for a
+    # runner doesn't count)
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -29,6 +32,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-2022]
     continue-on-error: true
+    timeout-minutes: 30
 
     steps:
         - uses: actions/checkout@v7
@@ -59,6 +63,7 @@ jobs:
   bench_cpu:
     name: CPU benchmark
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
         - uses: actions/checkout@v7
           with:
@@ -108,7 +113,7 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
         - name: Keep the results
           if: github.event_name == 'push'
-          uses: actions/upload-artifact@v4
+          uses: actions/upload-artifact@v7
           with:
             name: bench-cpu-${{ github.sha }}
             path: bench-results/head-*.json
@@ -138,3 +143,10 @@ jobs:
             xvfb-run -a -s "-screen 0 1280x720x24" \
               timeout 600 zig-out/bin/zig_vox_renderer --bench=4 --load-tier=mid 2>&1 | tee bench.log
             grep -q "bench: steady frame" bench.log
+        - name: Keep the log
+          if: always()
+          uses: actions/upload-artifact@v7
+          with:
+            name: bench-smoke-log-${{ github.sha }}
+            path: bench.log
+            if-no-files-found: ignore
