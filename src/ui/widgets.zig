@@ -1,5 +1,5 @@
 //! A small immediate-mode widget kit for the menus, drawn with ui_batch.zig: labels,
-//! buttons, checkboxes, radio buttons, number and text fields, and panels. Each frame the
+//! buttons, checkboxes, radio buttons, sliders, number and text fields, and panels. Each frame the
 //! caller fills an `Input` from SDL's events, makes a `Ui` and calls the widgets, which
 //! draw themselves and say whether they were used. Sizes are in UI units, `Ui.scale`
 //! pixels each, so the menus grow with the window.
@@ -95,6 +95,15 @@ pub fn idIndex(comptime name: []const u8, i: usize) u32 {
     h.update(name);
     h.update(std.mem.asBytes(&@as(u64, i)));
     return nonzero(h.final());
+}
+
+/// How much of a slider's width its track takes; the label has the rest.
+const slider_track_share = 0.5;
+
+/// `v` on the nearest step from `min`, within `min`..`max`.
+fn snap(v: f32, min: f32, max: f32, step: f32) f32 {
+    const steps = @round((std.math.clamp(v, min, max) - min) / step);
+    return @min(min + steps * step, max);
 }
 
 fn nonzero(h: u32) u32 {
@@ -397,6 +406,105 @@ pub const Ui = struct {
         return changed;
     }
 
+    /// `str` on the left of `r`, then a track on its right with a knob at `value`, from
+    /// `min` to `max` in steps of `step`. Pressing on the track and dragging moves the
+    /// knob; the wheel steps it while the mouse is over `r`. True on a frame that
+    /// changed `value`.
+    pub fn slider(
+        self: *Ui,
+        widget: u32,
+        r: Rect,
+        value: *f32,
+        min: f32,
+        max: f32,
+        step: f32,
+        str: []const u8,
+    ) bool {
+        const track_w = r.w * slider_track_share;
+        const track: Rect = .{
+            .x = r.x + r.w - track_w,
+            .y = r.y,
+            .w = track_w,
+            .h = r.h,
+        };
+        const knob = self.px(16);
+        // the knob's center travels between these
+        const left = track.x + knob / 2;
+        const right = track.x + track.w - knob / 2;
+        var changed = false;
+        if (!self.dry) {
+            var v = value.*;
+            if (self.input.pressed and track.contains(self.input.mouse)) {
+                self.memory.active = widget;
+            }
+            if (self.input.down and self.memory.active == widget) {
+                const along = (self.input.mouse[0] - left) / @max(right - left, 1);
+                const t = std.math.clamp(along, 0, 1);
+                v = min + t * (max - min);
+            } else if (self.input.wheel != 0 and r.contains(self.input.mouse)) {
+                v += std.math.sign(self.input.wheel) * step;
+            }
+            v = snap(v, min, max, step);
+            if (v != value.*) {
+                value.* = v;
+                changed = true;
+            }
+        }
+
+        self.text(r.x, r.y + r.h / 2, theme.body_size, theme.text, str);
+        const t = if (max > min) std.math.clamp((value.* - min) / (max - min), 0, 1) else 0;
+        const cx = left + t * (right - left);
+        const bar_h = self.px(6);
+        const bar: Rect = .{
+            .x = track.x,
+            .y = @round(r.y + (r.h - bar_h) / 2),
+            .w = track.w,
+            .h = bar_h,
+        };
+        self.batch.rect(bar, .{ .top = rgba(16, 18, 24, 255), .radius = bar_h / 2 });
+        self.batch.rect(.{ .x = bar.x, .y = bar.y, .w = cx - bar.x, .h = bar.h }, .{
+            .top = theme.accent,
+            .radius = bar_h / 2,
+        });
+        const held = !self.dry and self.memory.active == widget and self.input.down;
+        const hover = self.hovered(track);
+        self.batch.rect(.{
+            .x = @round(cx - knob / 2),
+            .y = @round(r.y + (r.h - knob) / 2),
+            .w = knob,
+            .h = knob,
+        }, .{
+            .top = if (held)
+                rgba(200, 214, 240, 255)
+            else if (hover)
+                rgba(255, 255, 255, 255)
+            else
+                rgba(232, 236, 244, 255),
+            .border = rgba(0, 0, 0, 80),
+            .border_width = @max(1, self.px(1)),
+            .radius = knob / 2,
+        });
+        return changed;
+    }
+
+    /// `slider` for a whole number, in steps of 1.
+    pub fn sliderInt(
+        self: *Ui,
+        widget: u32,
+        r: Rect,
+        value: *i32,
+        min: i32,
+        max: i32,
+        str: []const u8,
+    ) bool {
+        var v: f32 = @floatFromInt(value.*);
+        const lo: f32 = @floatFromInt(min);
+        const hi: f32 = @floatFromInt(max);
+        if (!self.slider(widget, r, &v, lo, hi, 1, str)) return false;
+        value.* = @intFromFloat(v);
+        return true;
+    }
+
     /// A one-line field editing `buf[0..len.*]`: click to type into it, Enter or a click
     /// elsewhere to finish; Esc is left to the caller. `placeholder` shows, dim, while
     /// it's empty. True on a frame that changed the text.
@@ -550,6 +658,64 @@ test "a button clicks when pressed and released over it" {
     var u = t.ui();
     u.dry = true;
     try testing.expect(!u.button(b, test_box, "Go", .normal));
+}
+
+test "a slider follows a drag on its track, snapped to its steps and clamped" {
+    var t: TestUi = .{};
+    try t.init();
+    const s = id("scale");
+    // track from x 60 to 110; the knob's 16 wide, so its center runs 68..102
+    var value: f32 = 1;
+    t.input.mouse = .{ 30, 20 };
+    // a press on the label isn't a drag
+    t.input.press();
+    try testing.expect(!t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" }));
+    t.input.release();
+    _ = t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" });
+    try testing.expectEqual(@as(f32, 1), value);
+
+    // pressed at the track's middle: halfway, 0.75
+    t.input.mouse = .{ 85, 20 };
+    t.input.press();
+    try testing.expect(t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" }));
+    try testing.expectApproxEqAbs(@as(f32, 0.75), value, 1e-5);
+    // dragged past the left end, even off the slider: the minimum
+    t.input.mouse = .{ -40, 90 };
+    try testing.expect(t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" }));
+    try testing.expectEqual(@as(f32, 0.5), value);
+    // a little right of it snaps to a step
+    t.input.mouse = .{ 68 + 34 * 0.22, 20 };
+    _ = t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" });
+    try testing.expectApproxEqAbs(@as(f32, 0.6), value, 1e-5);
+    t.input.release();
+    _ = t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" });
+
+    // the mouse moving after the release changes nothing
+    t.input.mouse = .{ 100, 20 };
+    try testing.expect(!t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" }));
+}
+
+test "the wheel steps a slider, and a whole-number slider keeps whole numbers" {
+    var t: TestUi = .{};
+    try t.init();
+    const s = id("distance");
+    var value: i32 = 8;
+    t.input.mouse = .{ 30, 20 };
+    t.input.wheel = 1;
+    try testing.expect(t.frame(Ui.sliderInt, .{ s, test_box, &value, 2, 24, "Distance" }));
+    try testing.expectEqual(9, value);
+    t.input.wheel = -3;
+    _ = t.frame(Ui.sliderInt, .{ s, test_box, &value, 2, 24, "Distance" });
+    try testing.expectEqual(8, value);
+    // clamped at the ends
+    value = 24;
+    t.input.wheel = 1;
+    try testing.expect(!t.frame(Ui.sliderInt, .{ s, test_box, &value, 2, 24, "Distance" }));
+    try testing.expectEqual(24, value);
+    // not over the slider: nothing
+    t.input.mouse = .{ 300, 300 };
+    t.input.wheel = -1;
+    try testing.expect(!t.frame(Ui.sliderInt, .{ s, test_box, &value, 2, 24, "Distance" }));
 }
 
 test "a number field takes digits and backspace once clicked" {

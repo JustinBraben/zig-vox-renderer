@@ -47,7 +47,13 @@ In the inventory and other screens:
 | Right click | Pick up half a stack, or put down one |
 | Shift-click | Move a stack between the hotbar and the backpack (or into an open chest or furnace, and back); put armor on or take it off; craft as many as fit |
 
-The pause menu has: back to the game, Peaceful, the difficulty (each click moves on to the next), the settings and debug windows (the mouse stays free for them; click the world to play again, or Esc for the menu), save and quit to the title screen, and quit. The game is paused while the menu is open, and when the window loses focus.
+The pause menu has: back to the game, Peaceful, the difficulty (each click moves on to the next), Controls, Graphics, the settings and debug windows (the mouse stays free for them; click the world to play again, or Esc for the menu), save and quit to the title screen, and quit. The game is paused while the menu is open, and when the window loses focus.
+
+### Graphics
+
+**Graphics**, on the title screen and in the pause menu, holds the settings a player would change: render scale, VSync, field of view, render distance, distant terrain and its reach, fast leaves, fog, ambient occlusion and the sky gradient. Changes show at once and are saved in `saves/graphics.zon` when the screen is left (and on exit). The rest of the rendering settings (lighting colours, the sun, budgets, culling) are developer tools, in the debug window.
+
+**Render scale** draws the world at a fraction of the window's resolution (50–100%) and upscales it, while the HUD, the menus and the debug windows stay sharp. It lowers the GPU's work roughly with the pixel count, for GPUs that struggle at full size. At 100% nothing extra is drawn or copied.
 
 ## Game modes
 
@@ -214,13 +220,13 @@ Close the game, then `zig build run -Dhot` again, for:
 
 ## Benchmark
 
-Run `zig build run -- --bench[=render_distance]` to measure world loading and frame times. The benchmark neither loads nor saves the world.
+Run `zig build run -- --bench[=render_distance]` to measure world loading and frame times. The benchmark neither loads nor saves the world, and ignores `graphics.zon`. It runs with VSync off, to show how much headroom there is; add `--vsync` to measure as the game plays by default, and `--render-scale=0.7` (for example) to try a render scale.
 
 `--bench=fly[,render_distance]` also flies fast (60 blocks/s, weaving) for 10 s after that, and reports the stutters that loading new terrain on the way causes: the average, 99th percentile and worst frame times, and for the slowest frames where their time went (world update, light, meshing, distant terrain, GPU). Without a render distance it uses the game's own. Build with `-Doptimize=ReleaseFast` for numbers worth comparing.
 
 Distant terrain tiles are sampled and meshed on two worker threads of their own (`Lod.default_workers`); the main thread only picks the tiles and uploads finished ones, so flying fast doesn't stall a frame on them.
 
-On a Retina Mac the GPU time follows the number of pixels drawn far more than the render distance, the distant terrain, fog or the sky: a smaller window is the quickest way to more frames there.
+On macOS with VSync off, the GPU times include waiting for the display to take the frame (about 12 ms on a Retina screen), whatever is drawn; they only show the GPU's real work with `--vsync`, or in a small window. On an M3 Pro the game holds 120 fps at full Retina resolution with VSync on.
 
 Shaders and textures are loaded at startup from an `assets/` folder next to the executable. `zig build` installs it to `zig-out/bin/assets` (shaders in `shaders/`, compiled from the GLSL sources in `assets/shaders`, a copy of `assets/textures` in `textures/`, the menus' baked font in `fonts/`), so keep that folder with the executable when moving it.
 
@@ -265,9 +271,8 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | Multiplayer: a dedicated server without a window | |
 | [ ] | More biomes: desert, tundra, swamp, ... (see Adding a biome) | |
 | [ ] | Chat between players on the command line | |
-| [ ] | Render scale: draw the world at less than full Retina resolution, the UI kept sharp | |
-| [x] | ~~Distant terrain built on worker threads; `--bench=fly` for stutters~~ | |
+| [x] | ~~Render scale: draw the world at less than full resolution, the UI kept sharp~~ | |
+| [x] | ~~Graphics screen in the menus, saved in `graphics.zon`~~ | |
+| [x] | ~~Distant terrain built on worker threads; `--bench=fly` for stutters~~ | 84f9591 |
 | [x] | ~~Difficulty: easy (never hungry), medium, hard (hungrier, harder shades)~~ | 0997572 |
 | [x] | ~~Commands: `/locate biome`, `/tp`, and Travel to in the debug window~~ | cdadf57 |
-| [x] | ~~Biome framework: climate maps, one file per biome~~ | 55dfae7 |
-| [x] | ~~Tropical coast biome (Maragogi-style) with palm trees~~ | 55dfae7 |

@@ -151,7 +151,12 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
             .{ used_mib, cap_mib, if (full) " (FULL)" else "" },
             .{},
         );
-        _ = dvui.checkbox(@src(), &settings.vsync, "VSync", .{});
+        dvui.label(
+            @src(),
+            "VSync, render scale, view distance and the like: Graphics in the menus",
+            .{},
+            .{},
+        );
         _ = dvui.checkbox(@src(), &settings.show_perf, "Performance graph", .{});
         _ = dvui.checkbox(@src(), &settings.show_demo, "dvui demo window", .{});
     }
@@ -271,17 +276,6 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         defer section.deinit();
         _ = dvui.sliderEntry(
             @src(),
-            "FOV: {d:0.0}",
-            .{
-                .value = &settings.fov_deg,
-                .min = 30,
-                .max = 120,
-                .interval = 1,
-            },
-            .{ .expand = .horizontal },
-        );
-        _ = dvui.sliderEntry(
-            @src(),
             "Fly speed: {d:0.0}",
             .{
                 .value = &settings.move_speed,
@@ -312,8 +306,6 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
     )) {
         var section = dvui.box(@src(), .{}, .{ .expand = .horizontal, .margin = .{ .x = 12 } });
         defer section.deinit();
-
-        _ = dvui.checkbox(@src(), &settings.skybox, "Sky gradient", .{});
 
         heading(@src(), "Time of day");
         _ = dvui.sliderEntry(
@@ -405,7 +397,6 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         colorSliders(@src(), &settings.block_light_color);
 
         heading(@src(), "Ambient occlusion");
-        _ = dvui.checkbox(@src(), &settings.ao_enabled, "Enabled", .{});
         _ = dvui.sliderEntry(
             @src(),
             "Strength: {d:0.02}",
@@ -418,7 +409,6 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         );
 
         heading(@src(), "Fog");
-        _ = dvui.checkbox(@src(), &settings.fog_enabled, "Enabled", .{});
         _ = dvui.checkbox(@src(), &settings.fog_auto, "Follow view distance", .{});
         if (!settings.fog_auto) {
             _ = dvui.sliderEntry(
@@ -449,7 +439,6 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
     if (dvui.expander(@src(), "World", .{ .default_expanded = true }, .{ .expand = .horizontal })) {
         var section = dvui.box(@src(), .{}, .{ .expand = .horizontal, .margin = .{ .x = 12 } });
         defer section.deinit();
-        intSlider(@src(), "Render distance: {d:0.0}", &settings.render_distance, 0, 24);
         intSlider(@src(), "Min chunk y: {d:0.0}", &settings.min_chunk_y, -4, settings.max_chunk_y);
         intSlider(@src(), "Max chunk y: {d:0.0}", &settings.max_chunk_y, settings.min_chunk_y, 8);
         intSlider(@src(), "Gen / frame: {d:0.0}", &settings.gen_budget, 1, 128);
@@ -458,11 +447,8 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         if (stats.cull != null) {
             _ = dvui.checkbox(@src(), &settings.occlusion_culling, "Occlusion culling", .{});
         }
-        _ = dvui.checkbox(@src(), &settings.fast_leaves, "Fast leaves", .{});
 
         heading(@src(), "Distant terrain");
-        _ = dvui.checkbox(@src(), &settings.lod_enabled, "Enabled", .{});
-        intSlider(@src(), "Levels: {d:0.0}", &settings.lod_levels, 1, 8);
         intSlider(@src(), "Root radius: {d:0.0}", &settings.lod_root_radius, 1, 8);
         intSlider(@src(), "Split distance: {d:0.0}", &settings.lod_split_dist, 1, 6);
         intSlider(@src(), "Tiles building at once: {d:0.0}", &settings.lod_budget, 1, 64);

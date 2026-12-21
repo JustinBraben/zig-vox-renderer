@@ -16,6 +16,7 @@ const VkRenderer = @import("dvui_vulkan_renderer");
 const VulkanContext = @import("gfx.zig").VulkanContext;
 const Swapchain = @import("gfx.zig").Swapchain;
 const DepthBuffer = @import("gfx.zig").DepthBuffer;
+const SceneTarget = @import("gfx.zig").SceneTarget;
 const MeshArena = @import("gfx.zig").MeshArena;
 const VoxelPipeline = @import("gfx.zig").VoxelPipeline;
 const CullPipeline = @import("gfx.zig").CullPipeline;
@@ -97,7 +98,16 @@ bench: ?Bench,
 // Vulkan
 ctx: VulkanContext,
 swapchain: Swapchain,
+/// the world's depth, at the scaled extent below 100% render scale
 depth: DepthBuffer,
+/// below 100% render scale: the world's color image, upscaled to the swapchain image
+/// before the HUD and menus are drawn over it (SceneTarget.zig); null at 100%
+scene: ?SceneTarget,
+/// below 100% render scale: depth at the window's size, for what's drawn over the
+/// upscaled world (the inventory's figure); null at 100%, where `depth` is used
+ui_depth: ?DepthBuffer,
+/// the render scale `depth`, `scene` and `pyramid` were made for
+scene_scale: f32,
 command_pool: vk.CommandPool,
 block_textures: Texture,
 /// the player skins of `skins`, one layer per slot
@@ -247,6 +257,14 @@ pub fn init(
             }
             if (rest.len > 0) self.settings.render_distance = try std.fmt.parseInt(i32, rest, 10);
         }
+        // for measuring: the benchmark reads no saved settings
+        if (std.mem.startsWith(u8, arg, "--render-scale=")) {
+            self.settings.render_scale = try std.fmt.parseFloat(f32, arg["--render-scale=".len..]);
+        }
+    }
+    // after `--bench`, which turns VSync off wherever it comes
+    for (args) |arg| {
+        if (std.mem.eql(u8, arg, "--vsync")) self.settings.vsync = true;
     }
 
     // Vulkan setup
@@ -264,6 +282,10 @@ pub fn init(
 
     self.depth = try DepthBuffer.init(device, memory, self.swapchain.extent);
     errdefer self.depth.deinit();
+    // made by the first frame when the settings ask for less than 100%
+    self.scene = null;
+    self.ui_depth = null;
+    self.scene_scale = 1;
 
     self.command_pool = try device.createCommandPool(&.{
         .flags = .{ .reset_command_buffer = true },
@@ -422,6 +444,9 @@ pub fn init(
     errdefer gpa.free(self.menu.worlds);
     self.menu.new_seed = menu_ui.seedFrom(self.backend.nanoTime());
     self.bindings = loadControls(io, gpa, self.saves_dir);
+    // the first frame remakes the swapchain if VSync or the render scale differ; the
+    // benchmark keeps the settings its arguments gave
+    if (self.bench == null) self.settings.applyGraphics(loadGraphics(io, gpa, self.saves_dir));
     self.menu.skins = self.assets.listSkins() catch |err| blk: {
         log.err("listing assets/skins failed: {t}", .{err});
         break :blk &.{};
@@ -504,6 +529,33 @@ pub fn init(
     self.phases = .init(self.last_frame_ns);
 }
 
+/// Sizes the world's depth, its depth pyramid and, below 100% `scale`, its color image
+/// to the swapchain's extent times `scale`. The GPU must be idle.
+fn resizeTargets(self: *App, scale: f32) !void {
+    const device = self.ctx.device;
+    const window = self.swapchain.extent;
+    const scaled = scale < 1;
+    const extent = if (scaled) SceneTarget.scaledExtent(window, scale) else window;
+    if (self.scene) |*target| target.deinit();
+    if (self.ui_depth) |*d| d.deinit();
+    self.scene = null;
+    self.ui_depth = null;
+    try self.depth.recreate(extent);
+    try self.pyramid.recreate(&self.depth, extent);
+    self.cull.setPyramid(&self.pyramid);
+    if (scaled) {
+        const memory = self.depth.memory_types;
+        self.scene = try SceneTarget.init(
+            device,
+            memory,
+            self.swapchain.surface_format.format,
+            extent,
+        );
+        self.ui_depth = try DepthBuffer.init(device, memory, window);
+    }
+    self.scene_scale = scale;
+}
+
 /// Saves the world (if one was picked) and frees everything, in the reverse order of `init`.
 pub fn deinit(self: *App) void {
     const device = self.ctx.device;
@@ -524,6 +576,8 @@ pub fn deinit(self: *App) void {
     self.world.deinit();
     self.gpa.free(self.menu.worlds);
     Assets.freeNames(self.gpa, self.menu.skins);
+    // the game may close with the Graphics screen open
+    saveGraphics(self.io, self.gpa, self.saves_dir, &self.settings);
     if (self.saves_dir) |dir| dir.close(self.io);
 
     self.win.deinit();
@@ -546,6 +600,8 @@ pub fn deinit(self: *App) void {
     self.gpa.destroy(self.skins);
     self.block_textures.deinit();
     device.destroyCommandPool(self.command_pool, null);
+    if (self.scene) |*target| target.deinit();
+    if (self.ui_depth) |*d| d.deinit();
     self.depth.deinit();
     self.swapchain.deinit();
     self.ctx.deinit();
@@ -929,7 +985,11 @@ pub fn iterate(self: *App) !bool {
         return true;
     }
 
-    if (self.needs_recreate or settings.vsync != self.swapchain.vsync) {
+    const render_scale = settings.renderScale();
+    if (self.needs_recreate or
+        settings.vsync != self.swapchain.vsync or
+        render_scale != self.scene_scale)
+    {
         self.swapchain.vsync = settings.vsync;
         self.swapchain.recreate(extent) catch |err| switch (err) {
             error.ZeroExtent => {
@@ -940,9 +1000,7 @@ pub fn iterate(self: *App) !bool {
             else => return err,
         };
         // swapchain.recreate waited for the device to go idle
-        try self.depth.recreate(self.swapchain.extent);
-        try self.pyramid.recreate(&self.depth, self.swapchain.extent);
-        self.cull.setPyramid(&self.pyramid);
+        try self.resizeTargets(render_scale);
         self.cull_history = null;
         self.needs_recreate = false;
     }
@@ -1287,6 +1345,8 @@ pub fn iterate(self: *App) !bool {
         };
         menu_action = menu_ui.draw(&ui, menu, width, height, .{
             .bindings = &self.bindings,
+            .settings = settings,
+            .window = .{ swap_extent.width, swap_extent.height },
             .now_ns = now_ns,
             .net = self.netStatus(),
         });
@@ -1355,53 +1415,47 @@ pub fn iterate(self: *App) !bool {
         &self.pyramid,
     );
     self.gpu_timer.mark(cmd, frame_index, .cull);
-    // the figure on the inventory screen draws over cleared depth: not the world's
+    // below 100% render scale the world is drawn into its own smaller image and
+    // upscaled; the HUD and menus are drawn over it at the window's size
+    const scene_target: ?*const SceneTarget = if (self.scene) |*t| t else null;
+    const scene_extent = if (scene_target) |t| t.extent else swap_extent;
+    // the figure on the inventory screen draws over cleared depth: the world's, unless
+    // the world has its own
     const figure_drawn = figure_rect != null and figure_range.count > 0;
-    const build_pyramid = gpu_cull and settings.occlusion_culling and !figure_drawn;
+    const build_pyramid = gpu_cull and settings.occlusion_culling and
+        (scene_target != null or !figure_drawn);
 
-    transitionImage(
-        device,
-        cmd,
-        self.swapchain.images[image_index],
-        .undefined,
-        .color_attachment_optimal,
-    );
+    if (scene_target) |t| {
+        t.prepare(cmd);
+    } else {
+        transitionImage(
+            device,
+            cmd,
+            self.swapchain.images[image_index],
+            .undefined,
+            .color_attachment_optimal,
+        );
+    }
     self.depth.transition(cmd);
 
     // the clear color is written as is (sRGB): scale it roughly like the linear sky
     const sky_scale = std.math.pow(f32, skyBrightness(settings), 1.0 / 2.2);
     const sky = [3]f32{ settings.sky_color[0] * sky_scale, settings.sky_color[1] * sky_scale, settings.sky_color[2] * sky_scale };
-    device.cmdBeginRendering(cmd, &.{
-        .render_area = .{ .offset = .{ .x = 0, .y = 0 }, .extent = swap_extent },
-        .layer_count = 1,
-        .view_mask = 0,
-        .color_attachment_count = 1,
-        .p_color_attachments = &.{.{
-            .image_view = self.swapchain.image_views[image_index],
-            .image_layout = .color_attachment_optimal,
-            .resolve_mode = .{},
-            .resolve_image_layout = .undefined,
-            .load_op = .clear,
-            .store_op = .store,
-            .clear_value = .{ .color = .{ .float_32 = .{ sky[0], sky[1], sky[2], 1 } } },
-        }},
-        .p_depth_attachment = &.{
-            .image_view = self.depth.view,
-            .image_layout = .depth_attachment_optimal,
-            .resolve_mode = .{},
-            .resolve_image_layout = .undefined,
-            .load_op = .clear,
-            // kept for the depth pyramid
-            .store_op = if (build_pyramid) .store else .dont_care,
-            // reverse-Z: 0 is infinitely far away
-            .clear_value = .{ .depth_stencil = .{ .depth = 0, .stencil = 0 } },
-        },
-    });
+    beginRendering(
+        device,
+        cmd,
+        scene_extent,
+        if (scene_target) |t| t.view else self.swapchain.image_views[image_index],
+        .{ .clear = sky },
+        self.depth.view,
+        // kept for the depth pyramid
+        build_pyramid,
+    );
 
-    self.voxel.bind(cmd, frame_index, swap_extent, &self.arena, .solid);
+    self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .solid);
     self.voxel.drawBatch(cmd, solid_draws);
     self.gpu_timer.mark(cmd, frame_index, .world);
-    self.overlay.draw(cmd, &self.voxel, frame_index, swap_extent, .world, items_range);
+    self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .world, items_range);
     if (settings.skybox) self.sky_pipeline.draw(
         cmd,
         &self.voxel,
@@ -1411,15 +1465,35 @@ pub fn iterate(self: *App) !bool {
         aspect,
     );
     // blended last, over the sky too
-    self.voxel.bind(cmd, frame_index, swap_extent, &self.arena, .translucent);
+    self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .translucent);
     self.voxel.drawBatch(cmd, translucent_draws);
-    self.overlay.draw(cmd, &self.voxel, frame_index, swap_extent, .decal, crack_range);
+    self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .decal, crack_range);
     self.outline.bind(cmd, &self.voxel, frame_index);
     if (self.target != null and menu.screen == null) {
         const hit = self.target.?;
         const corner: @Vector(3, f64) = .{ @floatFromInt(hit.block[0]), @floatFromInt(hit.block[1]), @floatFromInt(hit.block[2]) };
         const rel: math.Vec3 = @floatCast(corner - view.position);
         self.outline.drawBlock(cmd, rel);
+    }
+
+    if (scene_target) |t| {
+        device.cmdEndRendering(cmd);
+        if (build_pyramid) self.pyramid.build(cmd, &self.depth);
+        t.blitTo(cmd, self.swapchain.images[image_index], swap_extent);
+        const ui_depth = &self.ui_depth.?;
+        ui_depth.transition(cmd);
+        beginRendering(
+            device,
+            cmd,
+            swap_extent,
+            self.swapchain.image_views[image_index],
+            .load,
+            ui_depth.view,
+            false,
+        );
+        setViewport(device, cmd, swap_extent);
+        // the outline's pipeline, for the crosshair
+        self.outline.bind(cmd, &self.voxel, frame_index);
     }
     if (self.captured and self.view_mode == .first) self.outline.drawCrosshair(cmd, swap_extent);
     self.overlay.draw(cmd, &self.voxel, frame_index, swap_extent, .screen, hud_range);
@@ -1494,7 +1568,8 @@ pub fn iterate(self: *App) !bool {
 
     device.cmdEndRendering(cmd);
     if (build_pyramid) {
-        self.pyramid.build(cmd, &self.depth);
+        // built after the world's own rendering scope, when it has one
+        if (scene_target == null) self.pyramid.build(cmd, &self.depth);
         self.cull_history = .{ .view_proj = view_proj, .camera_pos = view.position };
     } else self.cull_history = null;
     self.gpu_timer.mark(cmd, frame_index, .pyramid);
@@ -1593,6 +1668,7 @@ pub fn iterate(self: *App) !bool {
             self.applySkin();
         },
         .controls_changed => saveControls(self.io, gpa, self.saves_dir, &self.bindings),
+        .graphics_closed => saveGraphics(self.io, gpa, self.saves_dir, settings),
         .to_title => {
             saveGame(world, camera, settings, game);
             // the players still here are told the game stopped
@@ -2430,13 +2506,70 @@ fn saveControls(
         log.err("saving the controls failed: out of memory", .{});
         return;
     };
-    const tmp = controls_file ++ ".tmp";
-    dir.writeFile(io, .{ .sub_path = tmp, .data = out.written() }) catch |err| {
+    replaceSaveFile(io, dir, controls_file, out.written());
+}
+
+const graphics_file = "graphics.zon";
+
+/// The Graphics screen's settings in saves/graphics.zon, or the defaults when there's
+/// none (or it can't be read, which is logged).
+fn loadGraphics(io: std.Io, gpa: std.mem.Allocator, saves: ?std.Io.Dir) Settings.Graphics {
+    const dir = saves orelse return .{};
+    const text = dir.readFileAllocOptions(
+        io,
+        graphics_file,
+        gpa,
+        .limited(64 * 1024),
+        .of(u8),
+        0,
+    ) catch |err| switch (err) {
+        error.FileNotFound => return .{},
+        else => {
+            log.err(
+                "reading saves/{s} failed: {t}; using the default graphics",
+                .{ graphics_file, err },
+            );
+            return .{};
+        },
+    };
+    defer gpa.free(text);
+    return Settings.Graphics.parse(gpa, text) catch |err| {
+        log.err(
+            "saves/{s} can't be read ({t}); using the default graphics",
+            .{ graphics_file, err },
+        );
+        return .{};
+    };
+}
+
+/// Writes the Graphics screen's settings to saves/graphics.zon; failures are logged,
+/// not fatal.
+fn saveGraphics(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    saves: ?std.Io.Dir,
+    settings: *const Settings,
+) void {
+    const dir = saves orelse return;
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    settings.graphics().write(&out.writer) catch {
+        log.err("saving the graphics settings failed: out of memory", .{});
+        return;
+    };
+    replaceSaveFile(io, dir, graphics_file, out.written());
+}
+
+/// Writes `data` to `name` in the saves folder through a temporary file, so a crash
+/// midway leaves the old file whole; failures are logged.
+fn replaceSaveFile(io: std.Io, dir: std.Io.Dir, comptime name: []const u8, data: []const u8) void {
+    const tmp = name ++ ".tmp";
+    dir.writeFile(io, .{ .sub_path = tmp, .data = data }) catch |err| {
         log.err("writing saves/{s} failed: {t}", .{ tmp, err });
         return;
     };
-    dir.rename(tmp, dir, controls_file, io) catch |err| {
-        log.err("replacing saves/{s} failed: {t}", .{ controls_file, err });
+    dir.rename(tmp, dir, name, io) catch |err| {
+        log.err("replacing saves/{s} failed: {t}", .{ name, err });
     };
 }
 
@@ -2565,6 +2698,61 @@ fn windowExtent(window: *c.SDL_Window) vk.Extent2D {
     var h: c_int = 0;
     _ = c.SDL_GetWindowSizeInPixels(window, &w, &h);
     return .{ .width = @intCast(@max(w, 0)), .height = @intCast(@max(h, 0)) };
+}
+
+/// Starts a rendering scope over all of `extent`: `color` cleared to an sRGB color or
+/// loaded, and `depth` cleared, and kept for the depth pyramid when `store_depth`.
+fn beginRendering(
+    device: vk.DeviceProxy,
+    cmd: vk.CommandBuffer,
+    extent: vk.Extent2D,
+    color: vk.ImageView,
+    color_load: union(enum) { clear: [3]f32, load },
+    depth: vk.ImageView,
+    store_depth: bool,
+) void {
+    const clear = switch (color_load) {
+        .clear => |rgb| rgb,
+        .load => .{ 0, 0, 0 },
+    };
+    device.cmdBeginRendering(cmd, &.{
+        .render_area = .{ .offset = .{ .x = 0, .y = 0 }, .extent = extent },
+        .layer_count = 1,
+        .view_mask = 0,
+        .color_attachment_count = 1,
+        .p_color_attachments = &.{.{
+            .image_view = color,
+            .image_layout = .color_attachment_optimal,
+            .resolve_mode = .{},
+            .resolve_image_layout = .undefined,
+            .load_op = if (color_load == .load) .load else .clear,
+            .store_op = .store,
+            .clear_value = .{ .color = .{ .float_32 = .{ clear[0], clear[1], clear[2], 1 } } },
+        }},
+        .p_depth_attachment = &.{
+            .image_view = depth,
+            .image_layout = .depth_attachment_optimal,
+            .resolve_mode = .{},
+            .resolve_image_layout = .undefined,
+            .load_op = .clear,
+            .store_op = if (store_depth) .store else .dont_care,
+            // reverse-Z: 0 is infinitely far away
+            .clear_value = .{ .depth_stencil = .{ .depth = 0, .stencil = 0 } },
+        },
+    });
+}
+
+/// Draws to all of `extent`, as `VoxelPipeline.bind` sets it for the world.
+fn setViewport(device: vk.DeviceProxy, cmd: vk.CommandBuffer, extent: vk.Extent2D) void {
+    device.cmdSetViewport(cmd, 0, &.{.{
+        .x = 0,
+        .y = 0,
+        .width = @floatFromInt(extent.width),
+        .height = @floatFromInt(extent.height),
+        .min_depth = 0,
+        .max_depth = 1,
+    }});
+    device.cmdSetScissor(cmd, 0, &.{.{ .offset = .{ .x = 0, .y = 0 }, .extent = extent }});
 }
 
 fn transitionImage(

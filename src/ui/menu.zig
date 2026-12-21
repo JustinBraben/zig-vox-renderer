@@ -15,10 +15,12 @@ const theme = widgets.theme;
 const Batch = @import("../gfx/ui_batch.zig").Batch;
 const rgba = @import("../gfx/ui_batch.zig").rgba;
 const controls_screen = @import("controls_screen.zig");
+const graphics_screen = @import("graphics_screen.zig");
+const Settings = @import("../Settings.zig");
 const Bindings = @import("../controls.zig").Bindings;
 const Difficulty = @import("../game.zig").Game.Difficulty;
 
-pub const Screen = enum { title, join, paused, controls };
+pub const Screen = enum { title, join, paused, controls, graphics };
 
 pub const State = struct {
     /// the open menu; null while playing
@@ -36,6 +38,8 @@ pub const State = struct {
     difficulty: Difficulty = .medium,
     /// the screen the Controls screen goes back to
     controls_from: Screen = .paused,
+    /// the screen the Graphics screen goes back to
+    graphics_from: Screen = .paused,
     controls: controls_screen.State = .{},
     /// the Join screen's fields
     name_buf: [16]u8 = preset(16, "player"),
@@ -114,6 +118,8 @@ pub const Action = union(enum) {
     to_title,
     /// the Controls screen changed the bindings: save them
     controls_changed,
+    /// the Graphics screen was left: save the settings it changes
+    graphics_closed,
     /// let others on the network join the world being played
     open_lan,
     /// join the game at `State.address` as `State.name`
@@ -151,6 +157,10 @@ pub fn scaleFor(height: f32) f32 {
 /// The open menus' inputs: `bindings` is what the Controls screen shows and changes.
 pub const Context = struct {
     bindings: *Bindings,
+    /// what the Graphics screen shows and changes
+    settings: *Settings,
+    /// the window's size in pixels
+    window: [2]u32 = .{ 0, 0 },
     /// seeds the Random button
     now_ns: i128,
     net: Net = .offline,
@@ -162,7 +172,9 @@ pub fn draw(ui: *Ui, state: *State, width: f32, height: f32, ctx: Context) Actio
     const screen = state.screen orelse return .none;
 
     // dim the world: lightly on the title screen (and its Controls), which shows it turning
-    const over_title = screen == .title or (screen == .controls and state.controls_from == .title);
+    const over_title = screen == .title or
+        (screen == .controls and state.controls_from == .title) or
+        (screen == .graphics and state.graphics_from == .title);
     const dim: [2]u8 = if (over_title) .{ 40, 150 } else .{ 120, 170 };
     ui.batch.rect(.{ .x = 0, .y = 0, .w = width, .h = height }, .{
         .top = rgba(8, 10, 18, dim[0]),
@@ -175,7 +187,11 @@ pub fn draw(ui: *Ui, state: *State, width: f32, height: f32, ctx: Context) Actio
     measure.batch = &empty;
     measure.dry = true;
     var ignored: Action = .none;
-    const content_w = ui.px(if (screen == .controls) controls_screen.content_width else content_width);
+    const content_w = ui.px(switch (screen) {
+        .controls => controls_screen.content_width,
+        .graphics => graphics_screen.content_width,
+        else => content_width,
+    });
     const content_h = body(&measure, state, screen, .{ .x = 0, .y = 0, .w = content_w }, ctx, &ignored);
 
     const pad = ui.px(padding);
@@ -206,6 +222,13 @@ fn body(ui: *Ui, state: *State, screen: Screen, col: Column, ctx: Context, actio
             .none => {},
             .changed => action.* = .controls_changed,
             .back => state.screen = state.controls_from,
+        },
+        .graphics => switch (graphics_screen.draw(ui, ctx.settings, ctx.window, &c)) {
+            .none => {},
+            .back => {
+                state.screen = state.graphics_from;
+                action.* = .graphics_closed;
+            },
         },
     }
     return c.y - col.y;
@@ -286,6 +309,10 @@ fn title(ui: *Ui, state: *State, col: *Column, now_ns: i128, action: *Action) vo
     col.skip(ui.px(10));
     if (ui.button(id("title_controls"), col.take(ui.px(button_height)), "Controls", .normal)) {
         openControls(ui, state, .title);
+    }
+    col.skip(ui.px(10));
+    if (ui.button(id("title_graphics"), col.take(ui.px(button_height)), "Graphics", .normal)) {
+        openGraphics(state, .title);
     }
     col.skip(ui.px(10));
     if (ui.button(id("quit"), col.take(ui.px(button_height)), "Quit", .normal)) action.* = .quit;
@@ -409,6 +436,11 @@ fn joinScreen(ui: *Ui, state: *State, col: *Column, net: Net, action: *Action) v
     }
 }
 
+fn openGraphics(state: *State, from: Screen) void {
+    state.graphics_from = from;
+    state.screen = .graphics;
+}
+
 fn openControls(ui: *Ui, state: *State, from: Screen) void {
     state.controls_from = from;
     state.screen = .controls;
@@ -478,6 +510,10 @@ fn paused(
     col.skip(gap);
     if (ui.button(id("controls"), col.take(ui.px(button_height)), "Controls", .normal)) {
         openControls(ui, state, .paused);
+    }
+    col.skip(gap);
+    if (ui.button(id("graphics"), col.take(ui.px(button_height)), "Graphics", .normal)) {
+        openGraphics(state, .paused);
     }
     col.skip(gap);
     if (ui.button(id("debug"), col.take(ui.px(button_height)), "Settings and debug windows", .normal)) {
@@ -578,10 +614,11 @@ test "the panel is laid out the same with and without drawing" {
     };
     var state: State = .{ .worlds = &worlds, .new_seed = 2 };
     var bindings: Bindings = .defaults;
-    const ctx: Context = .{ .bindings = &bindings, .now_ns = 0 };
+    var settings: Settings = .{};
+    const ctx: Context = .{ .bindings = &bindings, .settings = &settings, .now_ns = 0 };
     var ignored: Action = .none;
     state.setNotice("Disconnected: {s}", .{"the host stopped the game"});
-    for ([_]Screen{ .title, .join, .paused, .controls }) |screen| {
+    for (std.enums.values(Screen)) |screen| {
         state.screen = screen;
         var empty: Batch = .empty;
         var dry = ui;
@@ -607,7 +644,8 @@ test "clicking a saved world plays it" {
     const worlds = [_]WorldInfo{.{ .seed = 77, .creative = false, .played = .zero }};
     var state: State = .{ .worlds = &worlds };
     var bindings: Bindings = .defaults;
-    const ctx: Context = .{ .bindings = &bindings, .now_ns = 0 };
+    var settings: Settings = .{};
+    const ctx: Context = .{ .bindings = &bindings, .settings = &settings, .now_ns = 0 };
     const width = 1600;
     const height = 900;
 
@@ -641,4 +679,40 @@ test "clicking a saved world plays it" {
     }
     try std.testing.expectEqual(@as(u64, 77), action.play.seed);
     try std.testing.expectEqual(@as(?bool, null), action.play.creative);
+}
+
+test "the Graphics screen goes back where it was opened from, and asks for a save" {
+    const Font = @import("Font.zig");
+    const format = @import("font_format.zig");
+    var font_buf: [format.atlas_offset + 4]u8 = undefined;
+    const font = try Font.parse(Font.testBytes(&font_buf, 5, 0));
+    var input: widgets.Input = .{};
+    var memory: widgets.Memory = .{};
+    var batch: Batch = .empty;
+    var state: State = .{};
+    var bindings: Bindings = .defaults;
+    var settings: Settings = .{};
+    const ctx: Context = .{
+        .bindings = &bindings,
+        .settings = &settings,
+        .window = .{ 3200, 1800 },
+        .now_ns = 0,
+    };
+    var ui: Ui = .{
+        .batch = &batch,
+        .font = &font,
+        .input = &input,
+        .memory = &memory,
+        .scale = 1,
+        .time = 0,
+    };
+    for ([_]Screen{ .title, .paused }) |from| {
+        openGraphics(&state, from);
+        input.escape = true;
+        var action: Action = .none;
+        _ = body(&ui, &state, .graphics, .{ .x = 0, .y = 0, .w = 460 }, ctx, &action);
+        input.nextFrame();
+        try std.testing.expectEqual(Action.graphics_closed, action);
+        try std.testing.expectEqual(@as(?Screen, from), state.screen);
+    }
 }

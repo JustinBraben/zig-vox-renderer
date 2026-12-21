@@ -5,6 +5,9 @@ const std = @import("std");
 const Settings = @This();
 
 vsync: bool = true,
+/// the world is drawn at this fraction of the window's resolution and upscaled; the HUD
+/// and menus stay sharp. See `renderScale`.
+render_scale: f32 = 1,
 show_demo: bool = false,
 /// the "Renderer" debug window: stats and settings; F3 or the pause menu opens it
 show_debug: bool = false,
@@ -90,6 +93,87 @@ pub fn sunlight(self: *const Settings) f32 {
     return smoothstep(-2, 6, self.sunElevation());
 }
 
+/// What the Graphics screen of the menus changes, saved in saves/graphics.zon: the
+/// fields of the same names, with their defaults.
+pub const Graphics = struct {
+    render_scale: f32 = defaults.render_scale,
+    vsync: bool = defaults.vsync,
+    fov_deg: f32 = defaults.fov_deg,
+    render_distance: i32 = defaults.render_distance,
+    lod_enabled: bool = defaults.lod_enabled,
+    lod_levels: i32 = defaults.lod_levels,
+    fast_leaves: bool = defaults.fast_leaves,
+    fog_enabled: bool = defaults.fog_enabled,
+    ao_enabled: bool = defaults.ao_enabled,
+    skybox: bool = defaults.skybox,
+
+    const defaults: Settings = .{};
+
+    /// graphics.zon's text: missing fields keep their defaults and unknown ones are
+    /// skipped, so files from other versions still load. Values out of range are only
+    /// brought in by `applyGraphics`.
+    pub fn parse(
+        gpa: std.mem.Allocator,
+        text: [:0]const u8,
+    ) error{ OutOfMemory, ParseZon }!Graphics {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var diagnostics: std.zon.parse.Diagnostics = undefined;
+        var g: Graphics = .{};
+        try std.zon.parse.updateFromSlice(Graphics, &g, .{
+            .gpa = gpa,
+            .arena = arena.allocator(),
+            .source = text,
+            .diagnostics = &diagnostics,
+            .ignore_unknown_fields = true,
+        });
+        return g;
+    }
+
+    pub fn write(self: Graphics, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        try std.zon.stringify.serialize(self, .{}, out);
+        try out.writeByte('\n');
+    }
+};
+
+pub const fov_range = [2]f32{ 50, 110 };
+pub const render_distance_range = [2]i32{ 2, 24 };
+pub const lod_levels_range = [2]i32{ 1, 8 };
+
+/// The settings the Graphics screen changes.
+pub fn graphics(self: *const Settings) Graphics {
+    var g: Graphics = undefined;
+    inline for (@typeInfo(Graphics).@"struct".field_names) |name| {
+        @field(g, name) = @field(self, name);
+    }
+    return g;
+}
+
+/// Takes the Graphics screen's settings from `g`, each brought within its range.
+pub fn applyGraphics(self: *Settings, g: Graphics) void {
+    inline for (@typeInfo(Graphics).@"struct".field_names) |name| {
+        @field(self, name) = @field(g, name);
+    }
+    self.render_scale = self.renderScale();
+    self.fov_deg = std.math.clamp(self.fov_deg, fov_range[0], fov_range[1]);
+    self.render_distance = std.math.clamp(
+        self.render_distance,
+        render_distance_range[0],
+        render_distance_range[1],
+    );
+    self.lod_levels = std.math.clamp(self.lod_levels, lod_levels_range[0], lod_levels_range[1]);
+}
+
+pub const min_render_scale = 0.5;
+pub const render_scale_step = 0.05;
+
+/// `render_scale` within 50–100%, in steps of 5%.
+pub fn renderScale(self: *const Settings) f32 {
+    const scale = std.math.clamp(self.render_scale, min_render_scale, 1);
+    const steps = @round(scale / render_scale_step);
+    return steps * render_scale_step;
+}
+
 /// guaranteed view distance in blocks: the voxel chunks, or the distant terrain when enabled
 pub fn viewDistance(self: *const Settings) f32 {
     const chunks: f32 = @floatFromInt(self.render_distance * 32);
@@ -111,4 +195,37 @@ pub fn fogRange(self: *const Settings) ?[2]f32 {
 fn smoothstep(edge0: f32, edge1: f32, x: f32) f32 {
     const t = std.math.clamp((x - edge0) / (edge1 - edge0), 0, 1);
     return t * t * (3 - 2 * t);
+}
+
+test "graphics.zon round trips, and partial or odd files still load" {
+    const testing = std.testing;
+    var settings: Settings = .{};
+    settings.render_scale = 0.7;
+    settings.vsync = false;
+    settings.render_distance = 12;
+    settings.fog_enabled = false;
+    var buf: [1024]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try settings.graphics().write(&out);
+    var text_buf: [1025]u8 = undefined;
+    @memcpy(text_buf[0..out.end], out.buffered());
+    text_buf[out.end] = 0;
+    const text = text_buf[0..out.end :0];
+    const read = try Graphics.parse(testing.allocator, text);
+    try testing.expectEqual(settings.graphics(), read);
+
+    // missing fields keep their defaults, unknown ones are skipped, and values out of
+    // range are brought in
+    const partial = try Graphics.parse(
+        testing.allocator,
+        ".{ .render_distance = 99, .render_scale = 0.12, .shiny = true }",
+    );
+    try testing.expectEqual(true, partial.vsync);
+    var applied: Settings = .{};
+    applied.applyGraphics(partial);
+    try testing.expectEqual(render_distance_range[1], applied.render_distance);
+    try testing.expectEqual(@as(f32, min_render_scale), applied.render_scale);
+    try testing.expectEqual(@as(f32, 70), applied.fov_deg);
+
+    try testing.expectError(error.ParseZon, Graphics.parse(testing.allocator, "not zon"));
 }

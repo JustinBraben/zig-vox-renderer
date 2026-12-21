@@ -5,6 +5,7 @@ pub const VulkanContext = @import("gfx/VulkanContext.zig");
 pub const vk = VulkanContext.vk;
 pub const Swapchain = @import("gfx/Swapchain.zig");
 pub const DepthBuffer = @import("gfx/DepthBuffer.zig");
+pub const SceneTarget = @import("gfx/SceneTarget.zig");
 pub const Buffer = @import("gfx/Buffer.zig");
 pub const MeshArena = @import("gfx/MeshArena.zig");
 pub const Texture = @import("gfx/Texture.zig");

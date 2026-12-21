@@ -8,6 +8,7 @@ test {
     _ = @import("math.zig");
     _ = @import("Motion.zig");
     _ = @import("Player.zig");
+    _ = @import("Settings.zig");
     _ = @import("synth.zig");
     _ = @import("world.zig");
     _ = @import("game.zig");

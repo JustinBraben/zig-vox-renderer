@@ -80,7 +80,8 @@ fn create(self: *Swapchain, requested: vk.Extent2D) !void {
         .image_color_space = self.surface_format.color_space,
         .image_extent = self.extent,
         .image_array_layers = 1,
-        .image_usage = .{ .color_attachment = true },
+        // transfer destination: the world is blitted in below 100% render scale
+        .image_usage = .{ .color_attachment = true, .transfer_dst = true },
         .image_sharing_mode = if (concurrent) .concurrent else .exclusive,
         .queue_family_index_count = if (concurrent) 2 else 0,
         .p_queue_family_indices = &.{ ctx.graphics_queue_index, ctx.present_queue_index },
