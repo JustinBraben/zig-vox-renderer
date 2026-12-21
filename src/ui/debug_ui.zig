@@ -192,6 +192,16 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
                 .{},
             )) game.setPeaceful(peaceful);
         }
+        {
+            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+            defer row.deinit();
+            dvui.labelNoFmt(@src(), "Difficulty", .{}, .{ .gravity_y = 0.5 });
+            const names = [_][]const u8{ "Easy", "Medium", "Hard" };
+            var choice: usize = @backingInt(game.difficulty);
+            if (dvui.dropdown(@src(), &names, .{ .choice = &choice }, .{}, .{})) {
+                game.setDifficulty(@fromBackingInt(@intCast(choice)));
+            }
+        }
         if (game.mode == .survival) dvui.label(
             @src(),
             "health {d} / {d}",

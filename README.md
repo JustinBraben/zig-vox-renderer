@@ -47,7 +47,7 @@ In the inventory and other screens:
 | Right click | Pick up half a stack, or put down one |
 | Shift-click | Move a stack between the hotbar and the backpack (or into an open chest or furnace, and back); put armor on or take it off; craft as many as fit |
 
-The pause menu has: back to the game, the settings and debug windows (the mouse stays free for them; click the world to play again, or Esc for the menu), save and quit to the title screen, and quit. The game is paused while the menu is open, and when the window loses focus.
+The pause menu has: back to the game, Peaceful, the difficulty (each click moves on to the next), the settings and debug windows (the mouse stays free for them; click the world to play again, or Esc for the menu), save and quit to the title screen, and quit. The game is paused while the menu is open, and when the window loses focus.
 
 ## Game modes
 
@@ -55,7 +55,15 @@ New worlds start in **survival**: blocks take time to break and drop an item to 
 
 ## Hunger and food
 
-In survival the apples next to the hearts empty slowly as you play: a little standing still, more walking, much more sprinting, breaking blocks and healing. Health only comes back with at least 8 apples, at 3 or fewer you can't sprint, and an empty bar hurts down to half a heart. Right-click with food in hand to eat it. Leaves sometimes drop an apple (4 hunger) when broken; eight gold ingots around an apple make a golden apple, which fills 10 hunger and heals 4 hearts at once.
+In survival the apples next to the hearts empty slowly as you play: a little standing still, more walking, much more sprinting, breaking blocks and healing. Walking and sprinting cost by the time spent at them, not the distance, so changing the movement speeds doesn't change how fast you get hungry. Health only comes back with at least 8 apples, at 3 or fewer you can't sprint, and an empty bar hurts down to half a heart. Right-click with food in hand to eat it. Leaves sometimes drop an apple (4 hunger) when broken; eight gold ingots around an apple make a golden apple, which fills 10 hunger and heals 4 hearts at once.
+
+The difficulty, set in the pause menu (or the Player section of the debug window) and saved with the world, changes survival:
+
+- **Easy:** you never get hungry, so health always comes back.
+- **Medium:** as described above. Worlds saved before difficulty existed open on Medium.
+- **Hard:** hunger drains twice as fast, and shades hit half again as hard (5 instead of 3).
+
+Peaceful is separate, so Easy and Peaceful together make the gentlest survival.
 
 ## Shades
 
@@ -251,9 +259,9 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | Multiplayer: a dedicated server without a window | |
 | [ ] | More biomes: desert, tundra, swamp, ... (see Adding a biome) | |
 | [ ] | Chat between players on the command line | |
-| [x] | ~~Commands: `/locate biome`, `/tp`, and Travel to in the debug window~~ | |
+| [x] | ~~Difficulty: easy (never hungry), medium, hard (hungrier, harder shades)~~ | |
+| [x] | ~~Commands: `/locate biome`, `/tp`, and Travel to in the debug window~~ | cdadf57 |
 | [x] | ~~Biome framework: climate maps, one file per biome~~ | 55dfae7 |
 | [x] | ~~Tropical coast biome (Maragogi-style) with palm trees~~ | 55dfae7 |
 | [x] | ~~Procedural sky (sun, sunsets, stars) instead of the skybox images~~ | d66d695 |
 | [x] | ~~Mountain biome: Rockies-style ranges with cliffs, a treeline, scree and snow~~ | d66d695 |
-| [x] | ~~Player skins from Planet Minecraft, with a 3D outer layer~~ | 5b76d32 |

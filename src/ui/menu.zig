@@ -16,6 +16,7 @@ const Batch = @import("../gfx/ui_batch.zig").Batch;
 const rgba = @import("../gfx/ui_batch.zig").rgba;
 const controls_screen = @import("controls_screen.zig");
 const Bindings = @import("../controls.zig").Bindings;
+const Difficulty = @import("../game.zig").Game.Difficulty;
 
 pub const Screen = enum { title, join, paused, controls };
 
@@ -31,6 +32,8 @@ pub const State = struct {
     new_creative: bool = false,
     /// whether the game is in peaceful (shown in the pause menu)
     peaceful: bool = false,
+    /// the game's difficulty (shown in the pause menu)
+    difficulty: Difficulty = .medium,
     /// the screen the Controls screen goes back to
     controls_from: Screen = .paused,
     controls: controls_screen.State = .{},
@@ -105,6 +108,8 @@ pub const Action = union(enum) {
     show_debug,
     /// turn peaceful (no shades) on or off
     toggle_peaceful,
+    /// go on to the next difficulty: easy, medium, hard, easy, ...
+    cycle_difficulty,
     /// save and go back to the title screen
     to_title,
     /// the Controls screen changed the bindings: save them
@@ -458,6 +463,16 @@ fn paused(
         state.peaceful,
         peaceful_label,
     )) action.* = .toggle_peaceful;
+    col.skip(gap);
+    var difficulty_buf: [32]u8 = undefined;
+    const difficulty_label = std.fmt.bufPrint(
+        &difficulty_buf,
+        "Difficulty: {s}",
+        .{state.difficulty.name()},
+    ) catch "Difficulty";
+    if (ui.button(id("difficulty"), col.take(ui.px(button_height)), difficulty_label, .normal)) {
+        action.* = .cycle_difficulty;
+    }
     col.skip(gap);
     skinRow(ui, state, col, ui.px(80), action);
     col.skip(gap);

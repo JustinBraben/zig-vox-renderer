@@ -1265,6 +1265,7 @@ pub fn iterate(self: *App) !bool {
         _ = c.SDL_GetMouseState(&mx, &my);
         self.ui_input.mouse = .{ mx * density, my * density };
         menu.peaceful = game.peaceful;
+        menu.difficulty = game.difficulty;
         const width: f32 = @floatFromInt(swap_extent.width);
         const height: f32 = @floatFromInt(swap_extent.height);
         var ui: widgets.Ui = .{
@@ -1577,6 +1578,7 @@ pub fn iterate(self: *App) !bool {
             menu.screen = null;
         },
         .toggle_peaceful => game.setPeaceful(!game.peaceful),
+        .cycle_difficulty => game.setDifficulty(game.difficulty.next()),
         .skin_changed => {
             saveSkinChoice(self.io, self.saves_dir, menu.skinName());
             self.applySkin();
@@ -1839,6 +1841,7 @@ fn saveGame(
         .hunger = game.hungerConst().points,
         .inventory = inventory,
         .peaceful = game.peaceful,
+        .difficulty = game.difficulty,
     }) catch |err| log.err("saving the player failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
     defer entities.deinit(game.allocator);
@@ -1892,6 +1895,7 @@ fn restorePlayer(
         game.inventory = .{};
         game.setMode(game.mode);
         game.setPeaceful(false);
+        game.setDifficulty(.medium);
         return;
     };
     player.* = .init(saved.position);
@@ -1904,6 +1908,7 @@ fn restorePlayer(
     game.inventory = saved.inventory;
     game.setMode(if (saved.creative) .creative else .survival);
     game.setPeaceful(saved.peaceful);
+    game.setDifficulty(saved.difficulty);
     if (game.mode == .creative) player.setFlying(saved.flying);
 }
 

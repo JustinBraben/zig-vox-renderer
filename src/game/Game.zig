@@ -3,8 +3,11 @@
 //! health and fall damage, hunger and food.
 //!
 //! Hunger drains slowly while playing survival, faster when walking and much faster
-//! sprinting, digging and healing. Health only comes back with a nearly full stomach;
-//! an empty one hurts, down to half a heart, and stops sprinting long before that.
+//! sprinting, digging and healing; by time spent moving, not distance, so movement
+//! speeds can change without changing it. The difficulty changes it: never on easy,
+//! twice as fast on hard, where shades also hit harder. Health only comes back with a
+//! nearly full stomach; an empty one hurts, down to half a heart, and stops sprinting
+//! long before that.
 //!
 //! In survival, blocks take time to break (`breakTime`: the right tool is faster, some
 //! blocks need one) and drop an item, placing uses up blocks from the hotbar, tools wear
@@ -42,6 +45,36 @@ const Game = @This();
 
 pub const Mode = enum { survival, creative };
 
+/// How hard survival is: easy keeps hunger full, hard drains it twice as fast and
+/// shades hit `hard_damage` times as hard. Peaceful is separate.
+pub const Difficulty = enum(u8) {
+    easy,
+    medium,
+    hard,
+
+    pub fn name(self: Difficulty) []const u8 {
+        return switch (self) {
+            .easy => "Easy",
+            .medium => "Medium",
+            .hard => "Hard",
+        };
+    }
+
+    /// The next one, wrapping from hard back to easy.
+    pub fn next(self: Difficulty) Difficulty {
+        return switch (self) {
+            .easy => .medium,
+            .medium => .hard,
+            .hard => .easy,
+        };
+    }
+};
+
+/// exhaustion multiplier on hard
+const hard_exhaustion = 2.0;
+/// shade damage multiplier on hard, rounded up
+const hard_damage = 1.5;
+
 pub const max_health = 20;
 /// falls up to this many blocks don't hurt; each block beyond costs 1 health
 const safe_fall = 3;
@@ -57,11 +90,11 @@ pub const sprint_hunger = 6;
 const starve_seconds = 4;
 /// exhaustion that costs one hunger point
 const exhaustion_per_point = 4.0;
-/// exhaustion per second, per block walked or sprinted, per block broken and per
-/// health point regained
+/// exhaustion per second standing, per second walking or sprinting at full speed
+/// (on top of standing), per block broken and per health point regained
 const exhaustion_idle = 0.02;
-const exhaustion_walk = 0.02;
-const exhaustion_sprint = 0.1;
+const exhaustion_walk = 0.086;
+const exhaustion_sprint = 0.56;
 const exhaustion_dig = 0.025;
 const exhaustion_heal = 2.0;
 /// one in this many leaves broken in survival drops an apple
@@ -128,6 +161,7 @@ allocator: Allocator,
 mode: Mode = .survival,
 /// no shades: none spawn and any around are gone (survival is otherwise unchanged)
 peaceful: bool = false,
+difficulty: Difficulty = .medium,
 inventory: Inventory = .{},
 /// the player, shades, dropped items, chests and furnaces (entities.zig)
 registry: Registry,
@@ -213,6 +247,10 @@ pub fn setMode(self: *Game, mode: Mode) void {
     }
 }
 
+pub fn setDifficulty(self: *Game, difficulty: Difficulty) void {
+    self.difficulty = difficulty;
+}
+
 /// Turns peaceful on or off; turning it on clears away the shades.
 pub fn setPeaceful(self: *Game, peaceful: bool) void {
     self.peaceful = peaceful;
@@ -238,11 +276,19 @@ pub fn step(self: *Game, world: anytype, dt: f64) Events {
 
     const seconds: f32 = @floatCast(dt);
     hp.tick(seconds);
-    if (self.mode == .survival and !player.flying) {
+    if (self.mode == .survival and self.difficulty == .easy) {
+        food.points = max_hunger;
+        food.exhaustion = 0;
+    } else if (self.mode == .survival and !player.flying) {
         const d = player.motion.moved();
         const moved: f32 = @floatCast(@sqrt(d[0] * d[0] + d[2] * d[2]));
-        const sprinting = moved / seconds > (Player.walk_speed + Player.sprint_speed) / 2.0;
-        self.exhaust(seconds * exhaustion_idle + moved * @as(f32, if (sprinting) exhaustion_sprint else exhaustion_walk));
+        const speed = moved / seconds;
+        const sprinting = speed > (Player.walk_speed + Player.sprint_speed) / 2.0;
+        // how much of full speed, so slow or blocked movement costs less
+        const full: f32 = if (sprinting) Player.sprint_speed else Player.walk_speed;
+        const effort = std.math.clamp(speed / full, 0, 1);
+        const rate: f32 = if (sprinting) exhaustion_sprint else exhaustion_walk;
+        self.exhaust(seconds * (exhaustion_idle + effort * rate));
     }
     if (hp.dead()) {
         self.respawn();
@@ -279,7 +325,11 @@ pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
         dt,
     );
     if (ev.damage == 0) return;
-    self.hurt(self.inventory.absorb(ev.damage));
+    const damage = if (self.difficulty == .hard)
+        @as(u32, @intFromFloat(@ceil(@as(f32, @floatFromInt(ev.damage)) * hard_damage)))
+    else
+        ev.damage;
+    self.hurt(self.inventory.absorb(damage));
     // shades spawning or going away may have moved the player's body
     const player = self.body();
     player.motion.velocity += ev.knock;
@@ -328,8 +378,9 @@ pub fn attack(self: *Game, shade: Entity, forward: math.Vec3) !void {
 
 /// Adds `amount` of exhaustion, taking a hunger point for every `exhaustion_per_point`.
 fn exhaust(self: *Game, amount: f32) void {
+    if (self.difficulty == .easy) return;
     const food = self.hunger();
-    food.exhaustion += amount;
+    food.exhaustion += if (self.difficulty == .hard) amount * hard_exhaustion else amount;
     while (food.exhaustion >= exhaustion_per_point) {
         food.exhaustion -= exhaustion_per_point;
         food.points -|= 1;
@@ -1145,6 +1196,62 @@ test "hunger drains with effort, and only a full stomach heals" {
     for (0..@as(usize, regen_seconds) * 60 * 4 + 5) |_| _ = game.step(&world, test_dt);
     try testing.expectEqual(5, game.health().points);
     try testing.expect(game.hunger().points < max_hunger);
+}
+
+/// Hunger points a minute of sprinting on flat ground costs.
+fn sprintMinute(game: *Game, world: *TestWorld) u8 {
+    game.body().* = .init(.{ 0.5, 0, 0.5 });
+    game.hunger().* = .{ .points = max_hunger };
+    for (0..60 * 60) |_| {
+        game.body().step(world, .{ .forward = 1, .sprint = true }, 0, 0, test_dt);
+        _ = game.step(world, test_dt);
+    }
+    return max_hunger - game.hunger().points;
+}
+
+test "hunger goes by time spent moving, not by distance" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    // the rates at full speed, whatever the speeds are: about 0.58 exhaustion a second
+    const expected = 60 * (exhaustion_idle + exhaustion_sprint) / exhaustion_per_point;
+    const cost: f32 = @floatFromInt(sprintMinute(&game, &world));
+    try testing.expect(@abs(cost - expected) <= 1.5);
+}
+
+test "easy never gets hungry, and heals" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.setDifficulty(.easy);
+    try testing.expectEqual(0, sprintMinute(&game, &world));
+    // even after being made hungry
+    game.hunger().points = 3;
+    _ = game.step(&world, test_dt);
+    try testing.expectEqual(max_hunger, game.hunger().points);
+    game.hurt(4);
+    for (0..@as(usize, regen_seconds) * 60 * 4 + 5) |_| _ = game.step(&world, test_dt);
+    try testing.expectEqual(max_health, game.health().points);
+    try testing.expectEqual(max_hunger, game.hunger().points);
+}
+
+test "hard drains hunger twice as fast, and shades hit harder" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    const medium = sprintMinute(&game, &world);
+    game.setDifficulty(.hard);
+    const hard = sprintMinute(&game, &world);
+    try testing.expect(hard >= 2 * medium - 1 and hard <= 2 * medium + 1);
+
+    game.health().* = .full(max_health);
+    game.body().* = .init(.{ 0.5, 0, 0.5 });
+    _ = try game.mobs.spawn(&game.registry, .{ 1.5, 0, 0.5 });
+    try game.stepMobs(&world, 1, test_dt);
+    try testing.expectEqual(max_health - 5, game.health().points);
 }
 
 test "eating fills hunger and uses up the food; a golden apple heals" {

@@ -13,7 +13,8 @@
 //! time of day, u8 flying; since version 2 also u8 creative, health, selected slot,
 //! then per slot: in version 2, u8 block, count for the 9 hotbar slots; since version 3,
 //! u16 item, u8 count, u16 durability for every inventory slot; since version 4, u8 hunger;
-//! since version 5, the four armor slots like the inventory's; since version 6, u8 peaceful.
+//! since version 5, the four armor slots like the inventory's; since version 6, u8 peaceful;
+//! since version 7, u8 difficulty (0 easy, 1 medium, 2 hard).
 //!
 //! `listWorlds` finds the worlds that were played, for the world picker.
 //!
@@ -26,6 +27,7 @@ const Allocator = std.mem.Allocator;
 const Chunk = @import("Chunk.zig");
 const BlockId = @import("block.zig").BlockId;
 const Inventory = @import("../game.zig").Inventory;
+const Difficulty = @import("../game.zig").Game.Difficulty;
 
 const log = std.log.scoped(.save);
 
@@ -37,7 +39,7 @@ pub const region_size = 16;
 const region_magic = "VOXR";
 const player_magic = "VOXP";
 const region_version = 1;
-const player_version = 6;
+const player_version = 7;
 /// Largest file read.
 const max_file_size = 64 * 1024 * 1024;
 
@@ -63,6 +65,8 @@ pub const Player = struct {
     hunger: u8 = 20,
     /// saves from before version 6 load as not peaceful
     peaceful: bool = false,
+    /// saves from before version 7 load as medium, today's game before there was a choice
+    difficulty: Difficulty = .medium,
 };
 
 io: Io,
@@ -191,7 +195,10 @@ pub fn flush(self: *Save) !void {
     }
 }
 
-const player_size = player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 5 * Inventory.size + 1 + 5 * 4 + 1;
+/// magic, version, position, yaw, pitch, time of day, then flying, creative, health and
+/// the selected slot, the inventory, hunger, armor, peaceful and difficulty
+const player_size = player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 5 * Inventory.size + 1 +
+    5 * 4 + 1 + 1;
 
 pub fn writePlayer(self: *Save, player: Player) !void {
     const dir = self.dir orelse return;
@@ -219,6 +226,7 @@ pub fn writePlayer(self: *Save, player: Player) !void {
         w.int(u16, slot.durability);
     }
     w.int(u8, @intFromBool(player.peaceful));
+    w.int(u8, @backingInt(player.difficulty));
     std.debug.assert(w.at == data.len);
     try writeAtomically(self.io, dir, "player.dat", &data);
 }
@@ -283,6 +291,7 @@ fn readPlayerData(r: *Reader) !Player {
         }
     }
     if (v >= 6) player.peaceful = try r.int(u8) != 0;
+    if (v >= 7) player.difficulty = std.enums.fromInt(Difficulty, try r.int(u8)) orelse .medium;
     player.inventory.sanitize();
     return player;
 }
@@ -564,6 +573,7 @@ test "saved chunks and the player come back after reopening" {
         .health = 7,
         .hunger = 11,
         .peaceful = true,
+        .difficulty = .hard,
     };
     _ = player.inventory.add(.cobblestone, 70);
     player.inventory.slots[20] = .of(.iron_pickaxe, 1);
@@ -590,6 +600,17 @@ test "saved chunks and the player come back after reopening" {
     try testing.expect(std.mem.allEqual(BlockId, b, .planks));
     try testing.expectEqual(null, try save.load(testing.allocator, .{ .x = 3, .y = 1, .z = 3 }));
     try testing.expectEqual(player, save.readPlayer().?);
+
+    // the same player in version 6, before difficulty: medium
+    {
+        var buf: [2 * player_size]u8 = undefined;
+        const data = try save.dir.?.readFile(testing.io, "player.dat", &buf);
+        std.mem.writeInt(u32, data[player_magic.len..][0..4], 6, .little);
+        var r: Reader = .{ .data = data[0 .. data.len - 1] };
+        const old = try readPlayerData(&r);
+        try testing.expectEqual(Difficulty.medium, old.difficulty);
+        try testing.expect(old.peaceful);
+    }
 
     // another seed is another world
     var other = try open(testing.io, testing.allocator, tmp.dir, 43);
