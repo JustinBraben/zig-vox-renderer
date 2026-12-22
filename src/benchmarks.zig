@@ -1,4 +1,4 @@
-//! Benchmarks, run from the command line (see `--bench` in the README). Each scenario
+//! Benchmarks, run from the command line (see `--bench` in BUILD.md). Each scenario
 //! lives in `benchmarks/`; add new ones there.
 
 pub const Bench = @import("benchmarks/Bench.zig");

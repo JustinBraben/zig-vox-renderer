@@ -34,5 +34,6 @@
         "build.zig",
         "build.zig.zon",
         "README.md",
+        "BUILD.md",
     },
 }
