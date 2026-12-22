@@ -37,6 +37,7 @@ const Assets = @import("Assets.zig");
 const Sounds = @import("Sounds.zig");
 const World = @import("world.zig").World;
 const Lod = @import("world.zig").Lod;
+const Area = @import("world.zig").Area;
 const LoadSpeed = @import("world.zig").LoadSpeed;
 const ViewLimit = @import("world.zig").ViewLimit;
 const Chunk = @import("world.zig").Chunk;
@@ -81,6 +82,9 @@ const memory_poll_frames = 60;
 const physics_dt = 1.0 / 60.0;
 /// how far away blocks can be broken or placed
 const reach = Game.block_reach;
+/// chunk columns around the player's that a physics step sees (world/Area.zig): past
+/// where shades go away (Mobs.zig), so they all see the world the same in a replay
+const step_area_radius = 3;
 /// how far the camera is from the eye in third person
 const third_person_distance = 4.0;
 /// where the skin worn is remembered, in saves/
@@ -555,6 +559,7 @@ pub fn init(
     errdefer self.game.deinit();
     self.camera = .{ .position = self.game.body().eye(1) };
     if (self.worldOnly()) {
+        self.game.seedRandom(self.world.terrain.seed);
         self.game.setMode(.creative);
         const player = self.game.body();
         player.* = .init(self.game.spawn + @Vector(3, f64){ 0, 40, 0 });
@@ -649,7 +654,7 @@ pub fn deinit(self: *App) void {
     // wait for the GPU before anything is destroyed
     device.deviceWaitIdle() catch {};
     if (self.record) |*record| record.deinit();
-    if (self.input_log) |*input_log| input_log.finish(self.io);
+    if (self.input_log) |*input_log| input_log.finish(self.io, &self.game);
     // saved again on the way out, and every `autosave_interval_ns`
     if (self.in_world and self.savesLocally()) saveGame(
         &self.world,
@@ -1020,12 +1025,18 @@ fn worldOnly(self: *const App) bool {
     return self.bench != null;
 }
 
-/// Moves the flying player high enough to clear the mountains.
+/// Moves the flying player high enough to clear the mountains, before the game runs
+/// (later, queue a `teleport` to `overMountains` instead).
 fn liftOverMountains(self: *App) void {
     const body = self.game.body();
-    const p = body.motion.position;
-    body.* = .init(.{ p[0], @max(p[1], 170), p[2] });
+    body.* = .init(self.overMountains());
     body.setFlying(true);
+}
+
+/// Where the player's feet clear the mountains, straight up from where they are.
+fn overMountains(self: *const App) [3]f64 {
+    const p = self.game.bodyConst().motion.position;
+    return .{ p[0], @max(p[1], 170), p[2] };
 }
 
 /// Runs one frame: input, physics, the world update, drawing and the menus. Returns
@@ -1266,12 +1277,29 @@ pub fn iterate(self: *App) !bool {
         };
         self.actions.drainInto(&tick);
         const daylight = settings.daylight();
+        // the step sees only the area around the player, and waits (applying only the
+        // commands) until all of it is loaded; but the benchmark flies on regardless,
+        // unless its input is recorded
+        const size = self.stepArea();
+        const area = Area.around(
+            game.bodyConst().motion.position,
+            size.radius,
+            size.min_y,
+            size.max_y,
+        );
+        const wait = !area.loaded(world) and (self.bench == null or self.input_log != null);
         if (self.input_log) |*input_log| input_log.add(world.terrain.seed, game, .{
+            .kind = if (wait) .commands_only else .tick,
             .daylight = daylight,
+            .area = size,
             .tick = tick,
         });
-        const e = try game.tick(logged, tick, daylight, physics_dt);
-        events.add(e);
+        if (wait) {
+            events.closed_screen = events.closed_screen or (try game.applyCommands(tick)).closed_screen;
+        } else {
+            const view: Area.View(EditLog) = .{ .inner = logged, .area = area };
+            events.add(try game.tick(view, tick, daylight, physics_dt));
+        }
     }
     if (events.picked) self.sounds.play(.pickup);
     if (events.hurt) self.sounds.play(.hurt);
@@ -1287,6 +1315,7 @@ pub fn iterate(self: *App) !bool {
         if (self.input_log) |*input_log| input_log.add(world.terrain.seed, game, .{
             .kind = .commands_only,
             .daylight = settings.daylight(),
+            .area = self.stepArea(),
             .tick = tick,
         });
         events.closed_screen = (try game.applyCommands(tick)).closed_screen;
@@ -1985,7 +2014,11 @@ pub fn iterate(self: *App) !bool {
             dt_ms,
             now_ns,
         )) return false;
-        if (b.flying() and !was_flying) self.liftOverMountains();
+        // through the queue, since the game is running
+        if (b.flying() and !was_flying) {
+            self.queue(.{ .set_flying = true });
+            self.queue(.{ .teleport = self.overMountains() });
+        }
     }
     self.phases.lap(.present, self.backend.nanoTime());
     self.perf_history.push(.{
@@ -2124,8 +2157,9 @@ const InputLog = struct {
         self.steps += 1;
     }
 
-    /// Writes the file, if any step was played, and frees the input.
-    fn finish(self: *InputLog, io: std.Io) void {
+    /// Writes the file, if any step was played, and frees the input. Logs how `game`
+    /// ended up, as `zig build replay` prints it, to compare.
+    fn finish(self: *InputLog, io: std.Io, game: *const Game) void {
         defer self.out.deinit();
         if (self.steps == 0) return log.warn("no steps played; {s} isn't written", .{self.path});
         std.Io.Dir.cwd().writeFile(io, .{
@@ -2133,6 +2167,10 @@ const InputLog = struct {
             .data = self.out.written(),
         }) catch |err| return log.err("writing {s} failed: {t}", .{ self.path, err });
         log.info("recorded {d} steps of input in {s}", .{ self.steps, self.path });
+        // another world was played after: this one's end isn't known
+        if (self.stopped) return;
+        const p = game.bodyConst().motion.position;
+        log.info("ended at {d:.3} {d:.3} {d:.3}, digest {x:0>16}", .{ p[0], p[1], p[2], game.digest() });
     }
 };
 
@@ -2156,6 +2194,10 @@ const EditLog = struct {
 
     pub fn isWater(self: EditLog, x: i32, y: i32, z: i32) bool {
         return self.world.isWater(x, y, z);
+    }
+
+    pub fn generatedBlock(self: EditLog, x: i32, y: i32, z: i32) @import("world.zig").BlockId {
+        return self.world.generatedBlock(x, y, z);
     }
 
     pub fn setBlock(
@@ -2418,6 +2460,17 @@ fn playerInput(settings: *const Settings, bindings: *const controls.Bindings) Pl
     input.jump = bindings.held(.jump, down);
     input.sprint = bindings.held(.sprint, down);
     return input;
+}
+
+/// The area a physics step sees (world/Area.zig): `step_area_radius` columns around the
+/// player's, no farther than the distance drawn, in the layers the world loads.
+fn stepArea(self: *const App) game_input.Step.AreaSize {
+    const settings = &self.settings;
+    return .{
+        .radius = @intCast(std.math.clamp(self.view_limit.drawn, 0, step_area_radius)),
+        .min_y = @intCast(std.math.clamp(settings.min_chunk_y, -128, 127)),
+        .max_y = @intCast(std.math.clamp(settings.max_chunk_y, -128, 127)),
+    };
 }
 
 /// Adds `command` for the next physics step; one that doesn't fit is dropped.

@@ -135,11 +135,13 @@ On macOS with VSync off, the GPU times include waiting for the display to take t
 
 The game only changes through `Game.tick`, once per physics step (1/60 s). Each step gets a `TickInput`: the keys held, where the player looks, and the presses (`Command`s) queued since the last step (`src/game/input.zig`). So the same world and steps give the same game, whatever the frame rate.
 
-`zig build run -- --record-input=<file>` plays a fresh world that isn't saved, like the benchmark, and writes every step's input to `<file>` on exit. `zig build replay -- <file>` plays the steps again without a window or a GPU, twice, then prints where the player ends up and a digest of the inventory, the randomness and the entities, and fails if the two runs differ.
+`zig build run -- --record-input=<file>` plays a fresh world that isn't saved, like the benchmark, and writes every step's input to `<file>` on exit. It also logs where the player ended up and a digest of the inventory, the randomness and the entities. `zig build replay -- <file>` plays the steps again without a window or a GPU, twice, prints the same, and fails if the two runs differ. `--record-input` works with `--bench` too, for a recording that flies fast.
 
 Everything that changes the game goes through the queue: keys and buttons while playing, clicks in the inventory and other screens and closing them, where `/tp` (or Travel) takes the player, and the pause menu's and the debug window's game settings. While a menu is open the game is paused and no physics step runs, so the commands queued then are applied on their own (`Game.applyCommands`) and recorded as commands-only steps.
 
-What a replay doesn't cover yet (see the TODO list in the README): the live game loads chunks on worker threads, and the replay loads them on one thread around the player. Near terrain that wasn't loaded yet, the replay can differ from what was played, though it always matches itself.
+The live game loads chunks on worker threads, but the replay loads them on one thread. So that both see the same world, a step sees only the area around the player (`src/world/Area.zig`): the chunk columns within 3 of the player's (fewer if the render distance is lower), in the layers the world loads. Outside it, nothing is loaded for the step: the generated terrain stands in for movement, and there is no light. That's past where shades go away, so it doesn't change how the game plays. A step runs only once all of its area is loaded. Until then the game waits, applying only the commands, and the recording says so. The replay loads each step's area before playing it.
+
+The benchmark keeps flying while the terrain loads, as it measures, unless its input is recorded.
 
 ## Recording the GIFs
 

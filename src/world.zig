@@ -2,6 +2,7 @@
 //! and the distant-terrain LOD.
 
 pub const World = @import("world/World.zig");
+pub const Area = @import("world/Area.zig");
 pub const Chunk = @import("world/Chunk.zig");
 pub const Terrain = @import("world/Terrain.zig");
 pub const Lod = @import("world/Lod.zig");

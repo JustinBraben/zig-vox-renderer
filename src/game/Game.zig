@@ -225,6 +225,23 @@ pub fn setRandomState(self: *Game, state: RandomState) void {
     self.mobs.rng.s = state.mobs;
 }
 
+/// A hash of the inventory, the random state and how many entities there are, to tell
+/// whether two games came out the same (`zig build replay`, `--record-input`).
+pub fn digest(self: *const Game) u64 {
+    var hash: std.hash.Wyhash = .init(0);
+    for (self.inventory.slots ++ self.inventory.armor) |slot| {
+        hash.update(std.mem.asBytes(&@backingInt(slot.item)));
+        hash.update(std.mem.asBytes(&slot.count));
+        hash.update(std.mem.asBytes(&slot.durability));
+    }
+    const random = self.randomState();
+    hash.update(std.mem.sliceAsBytes(&random.game));
+    hash.update(std.mem.sliceAsBytes(&random.mobs));
+    const alive: u64 = self.registry.alive();
+    hash.update(std.mem.asBytes(&alive));
+    return hash.final();
+}
+
 pub fn deinit(self: *Game) void {
     self.registry.deinit();
     self.containers.deinit(self.allocator);
@@ -1003,6 +1020,11 @@ const TestWorld = struct {
     /// dark everywhere
     pub fn getLight(_: *const TestWorld, _: i32, _: i32, _: i32) ?u8 {
         return 0;
+    }
+
+    /// what `Area.View` falls back to outside its area
+    pub fn generatedBlock(_: *const TestWorld, _: i32, y: i32, _: i32) BlockId {
+        return if (y < 0) .stone else .air;
     }
 };
 
@@ -1910,4 +1932,72 @@ test "commands alone, while paused: settings and the hotbar change, nothing move
     try testing.expectEqual(Stack.of(.coal, 1), game.inventory.slots[2]);
     try testing.expectEqual(Pos{ 0.5, 10, 0.5 }, game.bodyConst().motion.position);
     try testing.expectEqual(0, Items.count(&game.registry));
+}
+
+/// A `TestWorld` that differs outside `area`: a stone wall, and bright light.
+const OtherOutside = struct {
+    inner: *TestWorld,
+    area: @import("../world.zig").Area,
+
+    fn outside(self: OtherOutside, x: i32, y: i32, z: i32) bool {
+        return !self.area.containsBlock(x, y, z);
+    }
+
+    pub fn getBlock(self: OtherOutside, x: i32, y: i32, z: i32) ?BlockId {
+        if (self.outside(x, y, z) and y >= 0 and y < 4) return .stone;
+        return self.inner.getBlock(x, y, z);
+    }
+
+    pub fn getLight(self: OtherOutside, x: i32, y: i32, z: i32) ?u8 {
+        if (self.outside(x, y, z)) return 0xf0;
+        return self.inner.getLight(x, y, z);
+    }
+
+    pub fn setBlock(self: OtherOutside, x: i32, y: i32, z: i32, id: BlockId) !void {
+        try self.inner.setBlock(x, y, z, id);
+    }
+
+    pub fn generatedBlock(self: OtherOutside, x: i32, y: i32, z: i32) BlockId {
+        return self.inner.generatedBlock(x, y, z);
+    }
+};
+
+test "tick: through an area's view, what is beyond the area changes nothing" {
+    const Area = @import("../world.zig").Area;
+    // the player stays in the middle column; the area is the columns around it
+    const area = Area.around(.{ 16, 0, 16 }, 1, -1, 1);
+    var worlds: [2]TestWorld = .{ .{}, .{} };
+    defer for (&worlds) |*w| w.deinit();
+    var games: [2]Game = undefined;
+    for (&games) |*g| {
+        g.* = try Game.init(testing.allocator, .{ 16, 0, 16 });
+        g.seedRandom(3);
+    }
+    defer for (&games) |*g| g.deinit();
+
+    for (0..2) |n| {
+        const plain: Area.View(*TestWorld) = .{ .inner = &worlds[n], .area = area };
+        const other: Area.View(OtherOutside) = .{
+            .inner = .{ .inner = &worlds[n], .area = area },
+            .area = area,
+        };
+        for (0..1200) |i| {
+            var in: input.TickInput = .{
+                .move = .{ .forward = if ((i / 100) % 2 == 0) 1 else -1, .jump = i % 40 == 0 },
+                .yaw = 90,
+                .pitch = -40,
+            };
+            if (i == 300) _ = in.add(.break_start);
+            if (i == 500) _ = in.add(.break_stop);
+            // at night, so shades come and look for dark places
+            _ = if (n == 0)
+                try games[n].tick(plain, in, 0, test_dt)
+            else
+                try games[n].tick(other, in, 0, test_dt);
+        }
+    }
+    try testing.expectEqual(games[0].bodyConst().motion.position, games[1].bodyConst().motion.position);
+    try testing.expectEqual(games[0].digest(), games[1].digest());
+    try testing.expectEqual(Mobs.count(&games[0].registry), Mobs.count(&games[1].registry));
+    try testing.expectEqual(worlds[0].blocks.count(), worlds[1].blocks.count());
 }
