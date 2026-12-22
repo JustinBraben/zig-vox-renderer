@@ -8,6 +8,7 @@ How to build, work on and measure the game. For what it is and how to play it, s
 - [Hot reloading](#hot-reloading)
 - [Benchmark](#benchmark)
 - [Recording the GIFs](#recording-the-gifs)
+- [API docs](#api-docs)
 
 ## Requirements
 
@@ -38,6 +39,7 @@ Add `-Doptimize=ReleaseFast` for an optimized build. The other build steps:
 | `zig build game -Dhot` | Rebuild only the game library, shaders and textures, for a running game (see [Hot reloading](#hot-reloading)) |
 | `zig build bench-cpu` | Measure the world's loading work without a window or a GPU (see [CPU benchmark and CI](#cpu-benchmark-and-ci)) |
 | `zig build test-bench` | Run the CPU benchmark's tests |
+| `zig build docs` | Generate the API docs into `zig-out/docs` (see [API docs](#api-docs)) |
 
 ## Assets
 
@@ -151,3 +153,16 @@ python tools/make_gif.py recording/day docs/media/night.png --frame 26
 ```
 
 Keep each GIF under 3 MB, since everyone who clones the repository downloads them; `--colors` and `--width` make them smaller. The `recording` folder is ignored by git.
+
+## API docs
+
+`zig build docs` generates the docs from the `//!` and `///` comments in `src/` into `zig-out/docs`. A browser won't load them straight from disk, so serve the folder and open <http://localhost:8000>:
+
+```
+zig build docs
+python -m http.server -d zig-out/docs
+```
+
+`src/root.zig` is their front page; a new top-level file in `src/` shows up once it's listed there. Generating them doesn't compile the game, so it doesn't replace `zig build test`.
+
+To publish them to <https://justinbraben.github.io/zig-vox-renderer/>, run the `docs` workflow on GitHub: **Actions > docs > Run workflow**. It never runs by itself.

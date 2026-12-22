@@ -11,6 +11,8 @@ pub fn build(b: *std.Build) !void {
         "Build a host exe plus the game as a library it reloads when rebuilt",
     ) orelse false;
 
+    addDocs(b);
+
     // dvui with our own (custom) backend; the Vulkan renderer is exposed as a separate module.
     const dvui_dep = b.dependency("dvui", .{
         .target = target,
@@ -227,6 +229,28 @@ pub fn build(b: *std.Build) !void {
     test_step.dependOn(&b.addRunArtifact(fetch_skin_tests).step);
     const gen_textures_tests = b.addTest(.{ .root_module = gen_textures.root_module });
     test_step.dependOn(&b.addRunArtifact(gen_textures_tests).step);
+}
+
+/// `zig build docs`: the API docs, from src/root.zig, in `zig-out/docs`. Nothing is
+/// compiled for them, so the root needs none of the game's modules.
+fn addDocs(b: *std.Build) void {
+    const docs = b.addObject(.{
+        // the docs' name for the package
+        .name = "zig_vox_renderer",
+        .root_module = b.createModule(.{
+            // the docs viewer opens the file called root.zig first
+            .root_source_file = b.path("src/root.zig"),
+            .target = b.graph.host,
+            .optimize = .debug,
+        }),
+    });
+    const install = b.addInstallDirectory(.{
+        .source_dir = docs.getEmittedDocs(),
+        .install_dir = .prefix,
+        .install_subdir = "docs",
+    });
+    const docs_step = b.step("docs", "Generate the API docs into zig-out/docs");
+    docs_step.dependOn(&install.step);
 }
 
 /// GLSL sources compiled to `bin/assets/shaders/<name>.spv`; src/gfx/AssetWatch.zig
