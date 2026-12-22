@@ -238,7 +238,7 @@ Old worlds generate the new biome only in chunks they haven't saved yet, so ther
 
 ## TODO
 
-Done items stay for three commits after the one that finished them, then come off the list.
+Done items stay for ten commits after the one that finished them, then come off the list.
 
 | Done | Item | Finished in |
 | --- | --- | --- |
@@ -254,8 +254,9 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
 | [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
-| [x] | ~~Action queue: input becomes per-tick commands, for determinism, replays and tests~~ | 4e17408 |
-| [x] | ~~Inventory-screen clicks as `click_slot` commands through the action queue~~ | 8210fbc |
-| [x] | ~~Chat commands (teleport, give, ...) through the action queue, so replays have them~~ | 8210fbc |
-| [ ] | Deterministic chunk streaming, so replays don't depend on what has loaded | |
+| [x] | Action queue: input becomes per-tick commands, for determinism, replays and tests | 4e17408 |
+| [x] | Inventory-screen clicks as `click_slot` commands through the action queue | 8210fbc |
+| [x] | Chat commands (teleport, give, ...) through the action queue, so replays have them | 8210fbc |
+| [x] | Deterministic chunk streaming, so replays don't depend on what has loaded | 02771cc |
 | [ ] | Multiplayer: send each tick's `TickInput` to the host, for prediction | |
+| [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |
