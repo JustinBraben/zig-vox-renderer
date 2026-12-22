@@ -252,5 +252,5 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | Chat between players on the command line | |
 | [ ] | Texture packs: pick a cel-shaded default, and tune the ink lines in game | |
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
+| [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
 | [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
-| [x] | ~~Render distance that fits the machine: a mesh buffer that grows, no holes when it is full, and `--bench=limit`~~ | eee7ff2 |
