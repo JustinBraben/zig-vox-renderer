@@ -258,5 +258,5 @@ Done items stay for ten commits after the one that finished them, then come off 
 | [x] | Inventory-screen clicks as `click_slot` commands through the action queue | 8210fbc |
 | [x] | Chat commands (teleport, give, ...) through the action queue, so replays have them | 8210fbc |
 | [x] | Deterministic chunk streaming, so replays don't depend on what has loaded | 02771cc |
-| [ ] | Multiplayer: send each tick's `TickInput` to the host, for prediction | |
+| [x] | Multiplayer: send each tick's `TickInput` to the host, for prediction | 5c1215e |
 | [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |
