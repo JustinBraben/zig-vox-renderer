@@ -12,6 +12,11 @@ pub fn main(init: std.process.Init) !void {
         dvui.Backend.Common.windowsAttachConsole() catch {};
     }
 
+    // the strings in `args` point into the arena, which lasts the whole run
+    const raw_args = try init.minimal.args.toSlice(init.arena.allocator());
+    // a bad option has been explained already: no error trace on top
+    const args = App.Args.fromCommandLine(raw_args) catch std.process.exit(2) orelse return;
+
     // several of the app's fields point at others, so it lives at one address
     const app = try init.gpa.create(App);
     defer init.gpa.destroy(app);
@@ -19,7 +24,7 @@ pub fn main(init: std.process.Init) !void {
         init.gpa,
         init.io,
         init.environ_map,
-        try init.minimal.args.toSlice(init.arena.allocator()),
+        &args,
     );
     defer app.deinit();
 

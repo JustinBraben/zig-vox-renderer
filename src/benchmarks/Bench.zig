@@ -22,6 +22,7 @@ const LoadSpeed = @import("../world.zig").LoadSpeed;
 const ViewLimit = @import("../world.zig").ViewLimit;
 const MeshArena = @import("../gfx.zig").MeshArena;
 const Settings = @import("../Settings.zig");
+const Args = @import("../Args.zig");
 const time = @import("../time.zig");
 
 const Bench = @This();
@@ -124,39 +125,30 @@ draw_ms: f64 = 0,
 gpu_ms: [GpuTimer.section_count]f64 = @splat(0),
 gpu_frames: u32 = 0,
 
-/// A benchmark for a `--bench[=fly][,render_distance]` or `--bench=limit` argument, setting up the
-/// settings it measures with; null for any other argument.
-pub fn parseArg(arg: []const u8, settings: *Settings) !?Bench {
-    if (!std.mem.startsWith(u8, arg, "--bench")) return null;
+/// The benchmark `--bench` asks for, setting up the settings it measures with: VSync
+/// off, and the render distance given (`fly`: the game's own, unless given).
+pub fn init(spec: Args.BenchSpec, settings: *Settings) Bench {
     var bench: Bench = .{};
     settings.vsync = false;
-    const prefix = "--bench=";
-    var rest: []const u8 = if (std.mem.startsWith(u8, arg, prefix)) arg[prefix.len..] else "";
-    if (std.mem.eql(u8, rest, "limit")) {
-        bench.limit = .{};
-        settings.render_distance = limit_first;
-        return bench;
+    switch (spec.kind) {
+        .limit => {
+            bench.limit = .{};
+            settings.render_distance = limit_first;
+        },
+        .fly => {
+            bench.fly = true;
+            if (spec.render_distance) |d| settings.render_distance = d;
+        },
+        .still => settings.render_distance = spec.render_distance orelse 12,
     }
-    // fly: the game's own render distance, unless given
-    if (std.mem.startsWith(u8, rest, "fly")) {
-        bench.fly = true;
-        rest = std.mem.trimStart(u8, rest["fly".len..], ",");
-    } else {
-        settings.render_distance = 12;
-    }
-    if (rest.len > 0) settings.render_distance = try std.fmt.parseInt(i32, rest, 10);
     return bench;
 }
 
 /// The frame rate `--bench=limit` asks for: `--target-fps=`, or 120 on a fast machine
 /// and 60 on others (a Mac is always in the low tier).
-pub fn setTarget(self: *Bench, args: []const [:0]const u8, tier: LoadSpeed.Tier) !void {
+pub fn setTarget(self: *Bench, target_fps: ?f32, tier: LoadSpeed.Tier) void {
     const l = &(self.limit orelse return);
-    l.target_fps = if (tier == .high) 120 else 60;
-    for (args) |arg| if (std.mem.startsWith(u8, arg, "--target-fps=")) {
-        l.target_fps = try std.fmt.parseFloat(f32, arg["--target-fps=".len..]);
-        if (!(l.target_fps > 0)) return error.BadArgument;
-    };
+    l.target_fps = target_fps orelse if (tier == .high) 120 else 60;
 }
 
 /// Before a frame: the render distance being tried.

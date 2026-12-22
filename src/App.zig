@@ -47,6 +47,8 @@ const raycast = @import("world.zig").raycast;
 const Player = @import("Player.zig");
 const Camera = @import("Camera.zig");
 const Settings = @import("Settings.zig");
+/// the command line, which `main` (or the hot-reload guest) reads and passes to `init`
+pub const Args = @import("Args.zig");
 const time = @import("time.zig");
 const Bench = @import("benchmarks.zig").Bench;
 const Record = @import("benchmarks.zig").Record;
@@ -255,7 +257,7 @@ pub fn init(
     gpa: std.mem.Allocator,
     io: std.Io,
     environ: *std.process.Environ.Map,
-    args: []const [:0]const u8,
+    args: *const Args,
 ) !void {
     self.gpa = gpa;
     self.io = io;
@@ -272,13 +274,8 @@ pub fn init(
     self.assets = try Assets.init(io, gpa);
     errdefer self.assets.deinit();
 
-    self.record = try Record.parseArgs(args);
-    self.input_log = null;
-    for (args) |arg| {
-        if (std.mem.startsWith(u8, arg, "--record-input=")) {
-            self.input_log = .{ .path = arg["--record-input=".len..], .out = .init(gpa) };
-        }
-    }
+    self.record = Record.fromArgs(args);
+    self.input_log = if (args.record_input) |path| .{ .path = path, .out = .init(gpa) } else null;
     errdefer if (self.input_log) |*input_log| input_log.out.deinit();
     const window_size: [2]c_int = if (self.record != null) Record.window_size else .{ 1600, 900 };
     self.window = c.SDL_CreateWindow(
@@ -297,23 +294,15 @@ pub fn init(
     self.sounds = Sounds.init(gpa, self.settings.master_volume);
     errdefer self.sounds.deinit();
 
-    self.bench = null;
-    self.mesh_budget = null;
-    for (args) |arg| {
-        if (std.mem.startsWith(u8, arg, "--mesh-budget=")) {
-            const size = try std.fmt.parseInt(u32, arg["--mesh-budget=".len..], 10);
-            self.mesh_budget = @max(@as(u64, size) << 20, min_arena_bytes);
-        }
-        if (try Bench.parseArg(arg, &self.settings)) |bench| self.bench = bench;
-        // for measuring: the benchmark reads no saved settings
-        if (std.mem.startsWith(u8, arg, "--render-scale=")) {
-            self.settings.render_scale = try std.fmt.parseFloat(f32, arg["--render-scale=".len..]);
-        }
-    }
-    // after `--bench`, which turns VSync off wherever it comes
-    for (args) |arg| {
-        if (std.mem.eql(u8, arg, "--vsync")) self.settings.vsync = true;
-    }
+    self.mesh_budget = if (args.mesh_budget_mib) |size|
+        @max(@as(u64, size) << 20, min_arena_bytes)
+    else
+        null;
+    self.bench = if (args.bench) |spec| Bench.init(spec, &self.settings) else null;
+    // for measuring: the benchmark reads no saved settings
+    if (args.render_scale) |scale| self.settings.render_scale = scale;
+    // after `--bench`, which turns VSync off
+    if (args.vsync) self.settings.vsync = true;
     // recordings don't run in real time, so they needn't wait for the display
     if (self.record != null) self.settings.vsync = false;
     // the benchmark and recordings always start from fresh terrain, and don't save; so
@@ -552,8 +541,8 @@ pub fn init(
     );
     self.lod = try Lod.init(gpa, io);
     errdefer self.lod.deinit();
-    self.load_speed = .init(try self.loadTier(args));
-    if (self.bench) |*b| try b.setTarget(args, self.load_speed.tier);
+    self.load_speed = .init(self.loadTier(args.load_tier));
+    if (self.bench) |*b| b.setTarget(args.target_fps, self.load_speed.tier);
     self.loading = null;
     self.last_column = null;
     self.lod.startWorkers(LoadSpeed.lodWorkers(self.load_speed.tier));
@@ -586,23 +575,22 @@ pub fn init(
     self.view_mode = .first;
     self.own_walk = .{};
     self.own_feet = self.game.bodyConst().motion.position;
-    if (self.bench == null and self.record == null) for (args) |arg| {
-        if (std.mem.eql(u8, arg, "--host")) {
-            self.autostart = .host_play;
-        } else if (std.mem.startsWith(u8, arg, "--join=")) {
-            const address = arg["--join=".len..];
+    if (self.bench == null and self.record == null) {
+        // `--join` wins over `--host`
+        if (args.host) self.autostart = .host_play;
+        if (args.join) |address| {
             const n = @min(address.len, self.menu.address_buf.len);
             @memcpy(self.menu.address_buf[0..n], address[0..n]);
             self.menu.address_len = n;
             self.menu.screen = .join;
             self.autostart = .join;
-        } else if (std.mem.startsWith(u8, arg, "--name=")) {
-            const name = arg["--name=".len..];
+        }
+        if (args.name) |name| {
             const n = @min(name.len, self.menu.name_buf.len);
             @memcpy(self.menu.name_buf[0..n], name[0..n]);
             self.menu.name_len = n;
         }
-    };
+    }
 
     // the frame loop
     self.physics_time = 0;
@@ -2711,16 +2699,11 @@ fn growArena(self: *App) !bool {
 
 /// The loading tier for this machine, from its GPU and cores, or `--load-tier=` (low,
 /// mid or high: for comparable benchmarks on different machines, such as CI's).
-fn loadTier(self: *const App, args: []const [:0]const u8) !LoadSpeed.Tier {
-    for (args) |arg| if (std.mem.startsWith(u8, arg, "--load-tier=")) {
-        const name = arg["--load-tier=".len..];
-        const tier = std.meta.stringToEnum(LoadSpeed.Tier, name) orelse {
-            log.err("--load-tier: {s} isn't low, mid or high", .{name});
-            return error.BadArgument;
-        };
-        log.info("loading speed: {s} tier, from --load-tier", .{name});
+fn loadTier(self: *const App, given: ?LoadSpeed.Tier) LoadSpeed.Tier {
+    if (given) |tier| {
+        log.info("loading speed: {s} tier, from --load-tier", .{tier.name()});
         return tier;
-    };
+    }
     const hardware: LoadSpeed.Hardware = .{
         .cpus = std.Thread.getCpuCount() catch 1,
         .discrete_gpu = self.ctx.properties.device_type == .discrete_gpu,
