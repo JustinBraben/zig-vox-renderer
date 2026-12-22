@@ -11,6 +11,7 @@
 const std = @import("std");
 const World = @import("../world.zig").World;
 const Lod = @import("../world.zig").Lod;
+const Chunk = @import("../world.zig").Chunk;
 const MeshArena = @import("../gfx.zig").MeshArena;
 
 const seed = 1337;
@@ -113,6 +114,8 @@ pub fn main(init: std.process.Init) !void {
         try loadOnWorkers(gpa, io, &metrics);
         try flyOnWorkers(gpa, io, &metrics);
         try distantTerrain(gpa, io, &metrics);
+        // the same every run, and slow to load
+        if (run == 0) try memoryFarther(gpa, io, &metrics);
     }
 
     const scratch = try gpa.alloc(f64, runs);
@@ -208,6 +211,41 @@ fn loadSingleThread(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void
         "us",
         perChunkUs(world.stats.mesh_total_ns, world.stats.mesh_total),
     );
+    try addMemory(metrics, &world, &arena, 4);
+}
+
+/// The memory a settled world takes at render distance `r`: meshes on the GPU, and
+/// blocks and light in system memory, in all and per chunk column (`ViewLimit`'s
+/// figures come from these).
+fn addMemory(metrics: *Metrics, world: *World, arena: *const MeshArena, comptime r: i32) !void {
+    const mib = 1 << 20;
+    const mesh_bytes = @as(f64, @floatFromInt(arena.used)) * @sizeOf(MeshArena.Vertex);
+    var ram_bytes: f64 = 0;
+    var it = world.chunks.valueIterator();
+    while (it.next()) |c| {
+        ram_bytes += @sizeOf(Chunk);
+        if (c.*.blocks != null) ram_bytes += @sizeOf(Chunk.Blocks);
+        if (c.*.light != null) ram_bytes += @sizeOf(Chunk.Light);
+    }
+    const columns: f64 = (2 * r + 1) * (2 * r + 1);
+    const loaded: f64 = @floatFromInt(world.heightmaps.count());
+    const name = std.fmt.comptimePrint("rd{d}", .{r});
+    try metrics.add("mesh memory " ++ name, "MiB", mesh_bytes / mib);
+    try metrics.add("mesh memory per column " ++ name, "KiB", mesh_bytes / columns / 1024);
+    try metrics.add("chunk memory " ++ name, "MiB", ram_bytes / mib);
+    try metrics.add("chunk memory per column " ++ name, "KiB", ram_bytes / loaded / 1024);
+}
+
+/// Render distance 12, only for its memory.
+fn memoryFarther(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
+    var arena = try MeshArena.initHeadless(gpa, arena_vertices, frames_in_flight);
+    defer arena.deinit();
+    var world = try World.init(gpa, io, seed);
+    defer world.deinit();
+    world.startWorkers(workers);
+    var frame: u64 = 0;
+    _ = try settle(&world, &arena, start_pos, worldConfig(12), &frame, .begin(io));
+    try addMemory(metrics, &world, &arena, 12);
 }
 
 /// Render distance 8 on `workers` workers, as the game loads it.
@@ -222,6 +260,7 @@ fn loadOnWorkers(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
     const near_ms = try settle(&world, &arena, start_pos, worldConfig(8), &frame, clock);
     try metrics.add("load rd8, 2 workers", "ms", clock.ms());
     try metrics.add("near columns ready rd8, 2 workers", "ms", near_ms orelse clock.ms());
+    try addMemory(metrics, &world, &arena, 8);
 }
 
 /// Loads render distance 6, then moves `fly_step` blocks a frame for `fly_frames`
@@ -323,4 +362,108 @@ test "a headless arena hands out and takes back ranges like the real one" {
     try testing.expect(arena.canStage(staging_vertices));
     try testing.expectEqual(Range{ .first = 0, .count = 400 }, (try arena.upload(&data)).?);
     try testing.expect(!arena.canStage(staging_vertices));
+}
+
+test "growing a headless arena keeps its ranges and adds room at the end" {
+    const testing = std.testing;
+    const Range = MeshArena.Range;
+    var arena = try MeshArena.initHeadless(testing.allocator, 1000, 2);
+    defer arena.deinit();
+    var data: [400]MeshArena.Vertex = undefined;
+    @memset(&data, std.mem.zeroes(MeshArena.Vertex));
+    try arena.retire(0);
+    const a = (try arena.upload(&data)).?;
+    const b = (try arena.upload(&data)).?;
+    try testing.expect(!arena.fits(400, 0, 0));
+    // the 200 left over at the end join the new room
+    try testing.expect(try arena.grow(1600, 0));
+    try testing.expectEqual(@as(u32, 800), arena.used);
+    try testing.expect(arena.fits(800, 0, 0));
+    try testing.expect(!arena.fits(800, 0, 1));
+    const c = (try arena.upload(&data)).?;
+    try testing.expectEqual(Range{ .first = 800, .count = 400 }, c);
+    // everything given back is one hole again
+    for ([_]Range{ b, a, c }) |range| try arena.free(range, 0);
+    try arena.retire(2);
+    try testing.expectEqual(@as(u32, 0), arena.used);
+    try testing.expectEqualSlices(Range, &.{.{ .first = 0, .count = 1600 }}, arena.free_list.items);
+}
+
+test "two meshes fit only when both find a hole" {
+    const testing = std.testing;
+    var arena = try MeshArena.initHeadless(testing.allocator, 1000, 2);
+    defer arena.deinit();
+    var data: [300]MeshArena.Vertex = undefined;
+    @memset(&data, std.mem.zeroes(MeshArena.Vertex));
+    try arena.retire(0);
+    const a = (try arena.upload(&data)).?;
+    _ = (try arena.upload(&data)).?;
+    try arena.free(a, 0);
+    try arena.retire(2);
+    // holes of 300 and 400
+    try testing.expect(arena.fits(400, 300, 0));
+    try testing.expect(arena.fits(300, 400, 0));
+    try testing.expect(arena.fits(0, 400, 0));
+    try testing.expect(!arena.fits(401, 0, 0));
+    try testing.expect(!arena.fits(350, 301, 0));
+    try testing.expect(!arena.fits(300, 300, 101));
+}
+
+test "a full arena holds meshes back instead of losing them" {
+    const testing = std.testing;
+    var world = try World.init(testing.allocator, testing.io, seed);
+    defer world.deinit();
+    var arena = try MeshArena.initHeadless(testing.allocator, 100_000, frames_in_flight);
+    defer arena.deinit();
+    var lossless = try World.init(testing.allocator, testing.io, seed);
+    defer lossless.deinit();
+    var big = try MeshArena.initHeadless(testing.allocator, 8 << 20, frames_in_flight);
+    defer big.deinit();
+    const config = worldConfig(2);
+    var frame: u64 = 0;
+    while (!lossless.settled) : (frame += 1) {
+        try big.retire(frame);
+        try lossless.update(&big, start_pos, config, frame);
+    }
+    try testing.expect(big.used > 100_000);
+
+    // stuck on the full arena, and it says so
+    frame = 0;
+    while (frame < 200) : (frame += 1) {
+        try arena.retire(frame);
+        try world.update(&arena, start_pos, config, frame);
+    }
+    try testing.expect(world.stats.arena_full and !world.settled);
+    // no chunk passes for meshed without its mesh
+    var it = world.chunks.iterator();
+    while (it.next()) |entry| {
+        const c = entry.value_ptr.*;
+        if (c.state != .meshed) continue;
+        const same = lossless.chunks.get(entry.key_ptr.*).?;
+        try testing.expectEqual(same.mesh == null, c.mesh == null);
+        try testing.expectEqual(same.translucent_mesh == null, c.translucent_mesh == null);
+    }
+
+    // drawing less far frees the outer meshes, and what's left fits
+    var tight = config;
+    tight.render_distance = 0;
+    tight.tight = true;
+    while (!world.settled and frame < 1000) : (frame += 1) {
+        try arena.retire(frame);
+        try world.update(&arena, start_pos, tight, frame);
+    }
+    try testing.expect(world.settled and !world.stats.arena_full);
+    try testing.expect(arena.used < 100_000);
+
+    // with a larger arena, the full distance loads after all, and exactly the same
+    _ = try arena.grow(8 << 20, frame);
+    world.settled = false;
+    while (frame < 2000) : (frame += 1) {
+        try arena.retire(frame);
+        try world.update(&arena, start_pos, config, frame);
+        if (world.settled) break;
+    }
+    try testing.expect(world.settled);
+    try arena.retire(frame + frames_in_flight);
+    try testing.expectEqual(big.used, arena.used);
 }

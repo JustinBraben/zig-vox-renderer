@@ -8,6 +8,7 @@ const Camera = @import("../Camera.zig");
 const World = @import("../world.zig").World;
 const Lod = @import("../world.zig").Lod;
 const LoadSpeed = @import("../world.zig").LoadSpeed;
+const ViewLimit = @import("../world.zig").ViewLimit;
 const CullPipeline = @import("../gfx.zig").CullPipeline;
 const Chunk = @import("../world.zig").Chunk;
 const Terrain = @import("../world.zig").Terrain;
@@ -28,6 +29,8 @@ pub const Stats = struct {
     cull: ?CullPipeline.Stats,
     arena_used: u32,
     arena_capacity: u32,
+    /// how far chunks are drawn, and what fits
+    view_limit: *const ViewLimit,
     /// block under the crosshair
     target: ?raycast.Hit,
     /// packed light of the block in front of the targeted face
@@ -151,7 +154,19 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         dvui.label(
             @src(),
             "mesh arena: {d:.1} / {d:.0} MiB{s}",
-            .{ used_mib, cap_mib, if (full) " (FULL)" else "" },
+            .{ used_mib, cap_mib, if (full) " (waiting for room)" else "" },
+            .{},
+        );
+        dvui.label(
+            @src(),
+            "render distance: {d} drawn of {d}, about {d} fit",
+            .{ stats.view_limit.drawn, stats.view_limit.wanted, stats.view_limit.limit() },
+            .{},
+        );
+        dvui.label(
+            @src(),
+            "mesh memory: up to {d} MiB, {d} KiB per column",
+            .{ stats.view_limit.machine.mesh_bytes >> 20, stats.view_limit.column_bytes >> 10 },
             .{},
         );
         dvui.label(

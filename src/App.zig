@@ -38,6 +38,7 @@ const Sounds = @import("Sounds.zig");
 const World = @import("world.zig").World;
 const Lod = @import("world.zig").Lod;
 const LoadSpeed = @import("world.zig").LoadSpeed;
+const ViewLimit = @import("world.zig").ViewLimit;
 const Chunk = @import("world.zig").Chunk;
 const Terrain = @import("world.zig").Terrain;
 const Tile = @import("world.zig").block.Tile;
@@ -67,9 +68,12 @@ const App = @This();
 const log = std.log.scoped(.app);
 
 const frames_in_flight = 2;
-/// 64M vertices = 512 MiB of chunk meshes in device memory; caves down to the bedrock
-/// take about 300 MiB at render distance 8
-const mesh_arena_vertices = 64 * 1024 * 1024;
+/// the smallest the mesh arena starts at
+const min_arena_bytes = 64 << 20;
+/// kept free of chunk meshes, for the distant terrain
+const arena_reserve_vertices = 2 * 1024 * 1024;
+/// frames between looks at how much memory there is
+const memory_poll_frames = 60;
 /// player physics rate
 const physics_dt = 1.0 / 60.0;
 /// how far away blocks can be broken or placed
@@ -162,6 +166,11 @@ skin_stamp: u64,
 skin_poll_ns: i128,
 gpu_timer: GpuTimer,
 arena: MeshArena,
+/// how far chunks are drawn, when the render distance asked for doesn't fit in memory
+view_limit: ViewLimit,
+/// the most the mesh arena may take, in bytes: `--mesh-budget`, to try out a small GPU,
+/// or what it had when the GPU refused it more
+mesh_budget: ?u64,
 frames: [frames_in_flight]Frame,
 
 // dvui
@@ -271,7 +280,12 @@ pub fn init(
     errdefer self.sounds.deinit();
 
     self.bench = null;
+    self.mesh_budget = null;
     for (args) |arg| {
+        if (std.mem.startsWith(u8, arg, "--mesh-budget=")) {
+            const size = try std.fmt.parseInt(u32, arg["--mesh-budget=".len..], 10);
+            self.mesh_budget = @max(@as(u64, size) << 20, min_arena_bytes);
+        }
         if (try Bench.parseArg(arg, &self.settings)) |bench| self.bench = bench;
         // for measuring: the benchmark reads no saved settings
         if (std.mem.startsWith(u8, arg, "--render-scale=")) {
@@ -430,9 +444,6 @@ pub fn init(
     self.gpu_timer = try GpuTimer.init(&self.ctx, frames_in_flight);
     errdefer self.gpu_timer.deinit();
 
-    self.arena = try MeshArena.init(gpa, device, memory, mesh_arena_vertices, frames_in_flight);
-    errdefer self.arena.deinit();
-
     // the command buffers go with the pool; the semaphores and fences need destroying
     var frames_made: usize = 0;
     errdefer for (self.frames[0..frames_made]) |frame| destroyFrame(device, frame);
@@ -490,6 +501,19 @@ pub fn init(
     self.skin_stamp = self.skinStamp();
     if (self.menu.worlds.len > 0) self.settings.seed = self.menu.worlds[0].seed;
 
+    // sized for the render distance; it grows when that isn't enough
+    self.view_limit = .init(self.machine(0), self.settings.render_distance);
+    self.arena = try MeshArena.init(
+        gpa,
+        device,
+        memory,
+        self.arenaVertices(),
+        frames_in_flight,
+    );
+    errdefer self.arena.deinit();
+    self.arena.reserve = arena_reserve_vertices;
+    self.logViewLimit();
+
     self.world = try World.init(gpa, io, self.settings.seed);
     errdefer self.world.deinit();
     self.world.startWorkers(World.defaultWorkerCount());
@@ -500,6 +524,7 @@ pub fn init(
     self.lod = try Lod.init(gpa, io);
     errdefer self.lod.deinit();
     self.load_speed = .init(try self.loadTier(args));
+    if (self.bench) |*b| try b.setTarget(args, self.load_speed.tier);
     self.loading = null;
     self.last_column = null;
     self.lod.startWorkers(LoadSpeed.lodWorkers(self.load_speed.tier));
@@ -1157,6 +1182,8 @@ pub fn iterate(self: *App) !bool {
         input = .{ .forward = 1, .fly_speed = Bench.fly_speed };
         camera.yaw = b.flyYaw(now_ns);
         camera.pitch = 0;
+    } else if (b.turnYaw()) |yaw| {
+        camera.yaw = yaw;
     };
     // the player waits on the loading screen, so they don't fall into missing terrain
     const running = menu.screen == null and self.loading == null;
@@ -1283,8 +1310,14 @@ pub fn iterate(self: *App) !bool {
         .mesh = @intCast(@max(settings.mesh_budget, 1)),
         .lod = @intCast(@max(settings.lod_budget, 1)),
     };
+    if (self.bench) |*b| b.step(settings);
+    self.view_limit.setWanted(settings.render_distance);
+    // the settings as drawn: the fog closes in with the distance
+    var drawn = settings.*;
+    drawn.render_distance = self.view_limit.drawn;
     const world_config: World.Config = .{
-        .render_distance = settings.render_distance,
+        .render_distance = drawn.render_distance,
+        .tight = self.view_limit.reduced(),
         .min_y = settings.min_chunk_y,
         .max_y = settings.max_chunk_y,
         .gen_budget = budgets.gen,
@@ -1305,6 +1338,7 @@ pub fn iterate(self: *App) !bool {
         try self.lod.clear(&self.arena, self.frame_counter);
     }
     if (!loading) {
+        try self.fitView(camera.position);
         self.updateLoading(world_config, now_ns);
         if (settings.load_auto) self.load_speed.update(.{
             .cost_ms = world.stats.update_ms + if (settings.lod_enabled) self.lod.stats.update_ms else 0,
@@ -1325,7 +1359,7 @@ pub fn iterate(self: *App) !bool {
     const eye_block = [3]i32{ @intFromFloat(@floor(view.position[0])), @intFromFloat(@floor(view.position[1])), @intFromFloat(@floor(view.position[2])) };
     const underwater = world.isWater(eye_block[0], eye_block[1], eye_block[2]);
     self.voxel.setScene(frame_index, sceneUniforms(
-        settings,
+        &drawn,
         view_proj,
         underwater,
         &self.pack_style,
@@ -1466,6 +1500,7 @@ pub fn iterate(self: *App) !bool {
             .bindings = &self.bindings,
             .settings = settings,
             .window = .{ swap_extent.width, swap_extent.height },
+            .distance_limit = self.view_limit.limit(),
             .now_ns = now_ns,
             .net = self.netStatus(),
         });
@@ -1597,7 +1632,7 @@ pub fn iterate(self: *App) !bool {
         .{
             .render_scale = if (scene_target != null) settings.renderScale() else 1,
             .near = Camera.near_plane,
-            .fade = settings.viewDistance(),
+            .fade = drawn.viewDistance(),
             .pixel_angle = 2 * @tan(std.math.degreesToRadians(settings.fov_deg) / 2) /
                 @as(f32, @floatFromInt(scene_extent.height)),
         },
@@ -1682,6 +1717,7 @@ pub fn iterate(self: *App) !bool {
         .cull = if (self.ctx.multi_draw_indirect) self.cull_stats else null,
         .arena_used = self.arena.used,
         .arena_capacity = self.arena.capacity,
+        .view_limit = &self.view_limit,
         .target = self.target,
         .target_light = if (self.target) |hit| blk: {
             const p = hit.adjacent();
@@ -1879,6 +1915,7 @@ pub fn iterate(self: *App) !bool {
             if (self.ctx.multi_draw_indirect) self.cull_stats else null,
             gpu_times,
             self.arena.used,
+            &self.view_limit,
             dt_ms,
             now_ns,
         )) return false;
@@ -2394,6 +2431,107 @@ fn updateLoading(self: *App, world_config: World.Config, now_ns: i128) void {
     const timed_out = now_ns - l.start_ns > loading_timeout_s * std.time.ns_per_s;
     if (timed_out) log.warn("the terrain around the player took over {d} s to load", .{loading_timeout_s});
     if (near.done() or timed_out) self.loading = null;
+}
+
+/// The memory the world may use, with a mesh arena of `arena_bytes` now.
+fn machine(self: *const App, arena_bytes: u64) ViewLimit.Machine {
+    const gpu = self.ctx.memoryBudget();
+    const ram_mib: u64 = @intCast(@max(c.SDL_GetSystemRAM(), 0));
+    return .{
+        .mesh_bytes = ViewLimit.meshBytes(.{
+            .budget = gpu.budget,
+            // without the driver's figure, at least the arena is known
+            .usage = @max(gpu.usage, arena_bytes),
+            .max_buffer = self.ctx.max_buffer_bytes,
+            .arena = arena_bytes,
+            .cap = self.mesh_budget,
+        }),
+        // half for the system and other programs
+        .ram_bytes = (ram_mib << 20) / 2,
+        .shared = self.ctx.properties.device_type != .discrete_gpu,
+    };
+}
+
+/// The mesh arena's size, in vertices, for the distance drawn.
+fn arenaVertices(self: *const App) u32 {
+    const view = &self.view_limit;
+    const need = ViewLimit.meshNeed(view.drawn, view.column_bytes) +
+        arena_reserve_vertices * @sizeOf(MeshArena.Vertex);
+    const bytes = @max(@min(need, view.machine.mesh_bytes), min_arena_bytes);
+    return @intCast(bytes / @sizeOf(MeshArena.Vertex));
+}
+
+fn arenaBytes(self: *const App) u64 {
+    return @as(u64, self.arena.capacity) * @sizeOf(MeshArena.Vertex);
+}
+
+fn logViewLimit(self: *const App) void {
+    const view = &self.view_limit;
+    log.info("render distance: about {d} chunks fit ({d} MiB for meshes, {d} MiB of system memory{s})", .{
+        view.fits,
+        view.machine.mesh_bytes >> 20,
+        view.machine.ram_bytes >> 20,
+        if (view.machine.shared) ", shared" else "",
+    });
+}
+
+/// After the world and the distant terrain took in their meshes: grows the mesh arena
+/// when it runs low, and draws less far when it can't.
+fn fitView(self: *App, camera_pos: @Vector(3, f64)) !void {
+    const view = &self.view_limit;
+    const stats = &self.world.stats;
+    const settled = self.world.settled;
+    // the arena before the last `grow` would count as another program's memory
+    if (!self.arena.growing() and self.frame_counter % memory_poll_frames == 0) {
+        const columns: u64 = @intCast((2 * view.drawn + 1) * (2 * view.drawn + 1));
+        // a few columns say little
+        const measured = settled and stats.range_vertices > 0 and view.drawn >= 4;
+        view.measure(
+            self.machine(self.arenaBytes()),
+            if (measured) stats.range_vertices * @sizeOf(MeshArena.Vertex) / columns else null,
+        );
+    }
+    const waiting = stats.arena_full or self.lod.stats.arena_full;
+    var out_of_room = false;
+    if ((waiting or self.arena.low()) and !self.arena.growing()) {
+        const grown = try self.growArena();
+        out_of_room = waiting and !grown;
+    }
+    const before = view.drawn;
+    const pos = Chunk.Pos.fromWorld(camera_pos);
+    view.update(.{
+        .column = .{ pos.x, pos.z },
+        .out_of_room = out_of_room,
+        .settled = settled,
+        .used = @as(u64, self.arena.used + self.arena.reserve) * @sizeOf(MeshArena.Vertex),
+    });
+    if (view.drawn < before) log.info(
+        "no room for more meshes in {d} MiB: drawing {d} of {d} chunks",
+        .{ self.arenaBytes() >> 20, view.drawn, view.wanted },
+    );
+}
+
+/// Makes the mesh arena half as large again, or as large as the distance drawn needs;
+/// false when the memory for a useful step isn't there.
+fn growArena(self: *App) !bool {
+    const capacity = self.arena.capacity;
+    const most = self.view_limit.machine.mesh_bytes / @sizeOf(MeshArena.Vertex);
+    const larger: u32 = @intCast(@min(
+        @max(@as(u64, capacity) + capacity / 2, self.arenaVertices()),
+        most,
+    ));
+    // not worth copying everything for a few percent
+    if (larger < capacity + capacity / 16) return false;
+    if (!try self.arena.grow(larger, self.frame_counter)) {
+        log.warn("no GPU memory for a {d} MiB mesh buffer", .{
+            @as(u64, larger) * @sizeOf(MeshArena.Vertex) >> 20,
+        });
+        self.mesh_budget = self.arenaBytes();
+        self.view_limit.machine.mesh_bytes = self.arenaBytes();
+        return false;
+    }
+    log.info("mesh buffer grown to {d} MiB", .{self.arenaBytes() >> 20});
+    return true;
 }
 
 /// The loading tier for this machine, from its GPU and cores, or `--load-tier=` (low,

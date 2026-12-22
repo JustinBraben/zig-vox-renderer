@@ -41,6 +41,10 @@ timestamp_valid_bits: u32,
 /// `multiDrawIndirect` and `drawIndirectFirstInstance` are enabled: chunk draws go out as
 /// one indirect draw per pass instead of one draw per chunk
 multi_draw_indirect: bool,
+/// `VK_EXT_memory_budget` is enabled (`memoryBudget`)
+has_memory_budget: bool,
+/// the largest buffer the device takes
+max_buffer_bytes: u64,
 graphics_queue: vk.Queue,
 present_queue: vk.Queue,
 
@@ -82,6 +86,7 @@ pub fn init(allocator: Allocator, window: *c.SDL_Window) !VulkanContext {
         defer allocator.free(families);
         self.timestamp_valid_bits = families[self.graphics_queue_index].timestamp_valid_bits;
     }
+    self.max_buffer_bytes = self.maxBufferBytes();
     log.info("using GPU: {s}", .{std.mem.sliceTo(&self.properties.device_name, 0)});
 
     try self.createLogicalDevice();
@@ -105,6 +110,54 @@ pub fn deviceLocalBytes(self: *const VulkanContext) u64 {
         most = @max(most, heap.size);
     };
     return most;
+}
+
+pub const MemoryBudget = struct {
+    /// what this process can use before the system runs short
+    budget: u64,
+    /// what it uses now; 0 when the driver doesn't tell
+    usage: u64,
+};
+
+/// The budget of the largest device-local heap, as it stands now, with other programs'
+/// use taken off; without `VK_EXT_memory_budget`, half the heap.
+pub fn memoryBudget(self: *const VulkanContext) MemoryBudget {
+    const heaps = self.memory_properties.memory_heaps[0..self.memory_properties.memory_heap_count];
+    var largest: ?usize = null;
+    for (heaps, 0..) |heap, i| if (heap.flags.device_local) {
+        if (largest == null or heap.size > heaps[largest.?].size) largest = i;
+    };
+    const heap = largest orelse return .{ .budget = 0, .usage = 0 };
+    if (!self.has_memory_budget) return .{ .budget = heaps[heap].size / 2, .usage = 0 };
+    var budget: vk.PhysicalDeviceMemoryBudgetPropertiesEXT = .{
+        .heap_budget = @splat(0),
+        .heap_usage = @splat(0),
+    };
+    var properties: vk.PhysicalDeviceMemoryProperties2 = .{
+        .p_next = &budget,
+        .memory_properties = undefined,
+    };
+    self.instance.getPhysicalDeviceMemoryProperties2(self.physical_device, &properties);
+    return .{
+        .budget = @min(budget.heap_budget[heap], heaps[heap].size),
+        .usage = budget.heap_usage[heap],
+    };
+}
+
+/// The largest buffer the device takes, in one allocation.
+fn maxBufferBytes(self: *const VulkanContext) u64 {
+    var buffer: vk.PhysicalDeviceMaintenance4Properties = .{ .max_buffer_size = 0 };
+    var allocation: vk.PhysicalDeviceMaintenance3Properties = .{
+        .p_next = &buffer,
+        .max_per_set_descriptors = 0,
+        .max_memory_allocation_size = 0,
+    };
+    var properties: vk.PhysicalDeviceProperties2 = .{
+        .p_next = &allocation,
+        .properties = undefined,
+    };
+    self.instance.getPhysicalDeviceProperties2(self.physical_device, &properties);
+    return @min(buffer.max_buffer_size, allocation.max_memory_allocation_size);
 }
 
 /// Whether the GPU is Apple's (vendor 0x106B), as it is under MoltenVK on a Mac.
@@ -349,6 +402,14 @@ fn createLogicalDevice(self: *VulkanContext) !void {
         )) {
             try enabled_extensions.append(self.allocator, portability_subset_name);
         }
+    }
+    self.has_memory_budget = false;
+    const budget_name = vk.device_extensions.ext_memory_budget.name;
+    for (extensions) |extension| {
+        if (!std.mem.eql(u8, std.mem.sliceTo(&extension.extension_name, 0), budget_name)) continue;
+        try enabled_extensions.append(self.allocator, budget_name);
+        self.has_memory_budget = true;
+        break;
     }
 
     const priorities = [_]f32{1};

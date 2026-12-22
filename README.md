@@ -53,6 +53,8 @@ The pause menu has: back to the game, Peaceful, the difficulty (each click moves
 
 **Graphics**, on the title screen and in the pause menu, holds the settings a player would change: render scale, VSync, field of view, render distance, distant terrain and its reach, fast leaves, fog, ambient occlusion, the sky gradient and ink outlines. Changes show at once and are saved in `saves/graphics.zon` when the screen is left (and on exit). The rest of the rendering settings (lighting colours, the sun, budgets, culling) are developer tools, in the debug window.
 
+**Render distance** is limited by memory: every chunk column in range keeps its meshes on the GPU (about half a megabyte each) and its blocks in system memory, so the cost grows with the square of the distance. The line under the slider says about how far this machine fits, from the GPU memory it may use, the system memory and what the terrain around you really takes. You can ask for more: the note turns orange, the game draws as far as fits, nearest first, and distant terrain (when it's on) covers the rest. The setting itself isn't changed. The debug window's Stats show the distance drawn and the memory behind it, and `--bench=limit` (see Benchmark) also checks the frame rate.
+
 **Render scale** draws the world at a fraction of the window's resolution (50–100%) and upscales it, while the HUD, the menus and the debug windows stay sharp. It lowers the GPU's work roughly with the pixel count, for GPUs that struggle at full size. At 100% nothing extra is drawn or copied.
 
 ## Game modes
@@ -248,11 +250,15 @@ While loading it also prints how long a player would wait: until the columns aro
 
 `--bench=fly[,render_distance]` also flies fast (60 blocks/s, weaving) for 10 s after that, and reports the stutters that loading new terrain on the way causes: the average, 99th percentile and worst frame times, and for the slowest frames where their time went (world update, light, meshing, distant terrain, GPU). Without a render distance it uses the game's own. Build with `-Doptimize=ReleaseFast` for numbers worth comparing.
 
+`--bench=limit` finds how far this machine can reasonably draw. It raises the render distance from 4 in steps of 4, turns the camera once around at each, and prints the loading time, the mesh memory and the frame and GPU times. It stops when a distance doesn't fit in memory, when frames miss the target, or at the slider's end, then recommends a distance and lists the farthest that held 60, 120 and 250 FPS. A distance holds a frame rate when 19 frames of 20 are fast enough, standing still; loading new terrain while moving costs more. The target is 120 FPS on a machine in the high loading tier and 60 on others, Macs included; `--target-fps=250` (for example) sets it.
+
+`--mesh-budget=<MiB>` (64 or more) caps the memory for meshes, in the game or any of these benchmarks, to see what a smaller GPU would do.
+
 The benchmarks live in `src/benchmarks/` (`Bench.zig` is `--bench`); add new ones there, under `src/benchmarks.zig`.
 
 ### CPU benchmark and CI
 
-`zig build bench-cpu -Doptimize=ReleaseFast [-- --runs=N --json=path]` measures the world's loading work without a window or a GPU (`src/benchmarks/cpu.zig`): the real `World` and `Lod` load fixed scenarios (render distance 4 on one thread, render distance 8 and a 600-block flight on two workers, the distant terrain) into a headless `MeshArena`, and the median and range of each measurement are printed. `zig build test-bench` runs its tests.
+`zig build bench-cpu -Doptimize=ReleaseFast [-- --runs=N --json=path]` measures the world's loading work without a window or a GPU (`src/benchmarks/cpu.zig`): the real `World` and `Lod` load fixed scenarios (render distance 4 on one thread, render distance 8 and a 600-block flight on two workers, the distant terrain) into a headless `MeshArena`, and the median and range of each measurement are printed. It also prints the mesh and chunk memory at render distances 4, 8 and 12, which the figures in `src/world/ViewLimit.zig` come from. `zig build test-bench` runs its tests.
 
 CI runs it on every push and pull request (the `CPU benchmark` job). On a pull request it also builds the base branch and runs both on the same runner, alternating, and `tools/bench_compare.py` puts a table in the job's summary. A measurement more than 15% slower whose runs don't overlap the base's gets a warning, but the job never fails on it: shared runners are noisy, the measurements with workers most of all (±25% between runs even on a quiet machine), while the single-thread ones stay within a few percent. Pushes to main keep their results as an artifact.
 
@@ -309,6 +315,8 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | Chat between players on the command line | |
 | [ ] | Texture packs: pick a cel-shaded default, and tune the ink lines in game | |
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
+| [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
+| [x] | ~~Render distance that fits the machine: a mesh buffer that grows, no holes when it is full, and `--bench=limit`~~ | |
 | [x] | ~~Render scale: draw the world at less than full resolution, the UI kept sharp~~ | |
 | [x] | ~~Graphics screen in the menus, saved in `graphics.zon`~~ | |
 | [x] | ~~CPU benchmark (`zig build bench-cpu`) in CI, compared against the base branch; game benchmark smoke test~~ | |

@@ -21,8 +21,15 @@ const button_height = 40;
 pub const Result = enum { none, back };
 
 /// Lays out (and draws, unless `ui.dry`) the screen down `col`. `window` is the window's
-/// size in pixels, for the resolution the render scale gives.
-pub fn draw(ui: *Ui, settings: *Settings, window: [2]u32, col: *Column) Result {
+/// size in pixels, for the resolution the render scale gives; `distance_limit` is the
+/// largest render distance that fits this machine.
+pub fn draw(
+    ui: *Ui,
+    settings: *Settings,
+    window: [2]u32,
+    distance_limit: i32,
+    col: *Column,
+) Result {
     const row = ui.px(row_height);
     const gap = ui.px(6);
     ui.textCentered(col.take(ui.px(44)), 32, theme.text, "Graphics");
@@ -76,6 +83,14 @@ pub fn draw(ui: *Ui, settings: *Settings, window: [2]u32, col: *Column) Result {
         Settings.render_distance_range[1],
         distance,
     );
+    // always takes its line, so the slider doesn't move while it's dragged
+    var limit_buf: [96]u8 = undefined;
+    const over = settings.render_distance > distance_limit;
+    ui.label(
+        col.take(ui.px(22)),
+        if (over) theme.warning else theme.text_dim,
+        distanceNote(&limit_buf, settings, distance_limit),
+    );
     col.skip(gap);
     checkbox(ui, col, id("lod"), &settings.lod_enabled, "Distant terrain");
     if (settings.lod_enabled) {
@@ -106,6 +121,31 @@ pub fn draw(ui: *Ui, settings: *Settings, window: [2]u32, col: *Column) Result {
     if (ui.button(id("graphics_back"), back, "Back", .primary)) return .back;
     if (!ui.dry and ui.input.escape) return .back;
     return .none;
+}
+
+/// What this machine makes of the render distance chosen.
+fn distanceNote(buf: []u8, settings: *const Settings, limit: i32) []const u8 {
+    if (limit >= Settings.render_distance_range[1]) return "This machine fits all of it";
+    const note = if (settings.render_distance <= limit)
+        std.fmt.bufPrint(buf, "This machine fits about {d}", .{limit})
+    else if (settings.lod_enabled)
+        std.fmt.bufPrint(buf, "This machine fits about {d}: distant terrain past that", .{limit})
+    else
+        std.fmt.bufPrint(buf, "This machine fits about {d}: nothing drawn past that", .{limit});
+    return note catch "";
+}
+
+test "the render distance's note warns only past the limit" {
+    const testing = std.testing;
+    var buf: [96]u8 = undefined;
+    var settings: Settings = .{ .render_distance = 12 };
+    try testing.expectEqualStrings("This machine fits all of it", distanceNote(&buf, &settings, 40));
+    try testing.expectEqualStrings("This machine fits about 16", distanceNote(&buf, &settings, 16));
+    settings.render_distance = 20;
+    try testing.expectEqualStrings(
+        "This machine fits about 16: distant terrain past that",
+        distanceNote(&buf, &settings, 16),
+    );
 }
 
 fn checkbox(ui: *Ui, col: *Column, widget: u32, value: *bool, label: []const u8) void {

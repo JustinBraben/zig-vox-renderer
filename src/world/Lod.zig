@@ -51,6 +51,7 @@ pub const Stats = struct {
     /// tiles being built, at most `Config.build_budget`
     in_flight: u32 = 0,
     built_this_frame: u32 = 0,
+    /// tiles are waiting for room in the arena
     arena_full: bool = false,
     update_ms: f32 = 0,
     draw_ms: f32 = 0,
@@ -64,7 +65,7 @@ pub const Key = struct {
 };
 
 const Tile = struct {
-    /// null when the arena was full
+    /// null when there is nothing to draw
     mesh: ?MeshArena.Range,
     extent: Extent,
     /// selection pass that last reached the tile; unreached tiles are freed
@@ -269,6 +270,7 @@ pub fn update(
         .cz = center.z,
     };
     self.pass += 1;
+    self.stats.arena_full = false;
     // tiles built since the last frame, before the selection so it can use them
     var built = try self.collect(arena, frame);
     self.leaves.clearRetainingCapacity();
@@ -382,9 +384,10 @@ fn submit(self: *Lod, terrain: Terrain, key: Key) !void {
     self.in_flight.putAssumeCapacity(key, {});
 }
 
-/// Uploads the tiles the workers finished, as far as this frame's staging has room,
-/// and returns how many. They count as used this pass, and go with the next one unless
-/// the selection reaches them.
+/// Uploads the tiles the workers finished, as far as the arena and this frame's staging
+/// have room, and returns how many; the rest wait (their parents are drawn meanwhile).
+/// They count as used this pass, and go with the next one unless the selection reaches
+/// them.
 fn collect(self: *Lod, arena: *MeshArena, frame: u64) !u32 {
     // appended to the tiles the last frame had no room to upload
     try self.pool.poll(&self.finished);
@@ -394,10 +397,15 @@ fn collect(self: *Lod, arena: *MeshArena, frame: u64) !u32 {
     defer self.finished.shrinkRetainingCapacity(waiting);
     for (finished) |pool_job| {
         const job: *LodJob = @fieldParentPtr("job", pool_job);
-        if (job.epoch == self.epoch and !arena.canStage(job.vertices.items.len)) {
-            finished[waiting] = pool_job;
-            waiting += 1;
-            continue;
+        const vertices = job.vertices.items.len;
+        if (job.epoch == self.epoch and job.err == null) {
+            const room = arena.fits(vertices, 0, 0);
+            if (!room) self.stats.arena_full = true;
+            if (!room or !arena.canStage(vertices)) {
+                finished[waiting] = pool_job;
+                waiting += 1;
+                continue;
+            }
         }
         // the list has room for every job
         defer self.free_jobs.appendAssumeCapacity(job);
@@ -410,10 +418,8 @@ fn collect(self: *Lod, arena: *MeshArena, frame: u64) !u32 {
             .extent = job.extent,
             .used = self.pass,
         };
-        if (job.vertices.items.len > 0) {
-            tile.mesh = try arena.upload(job.vertices.items);
-            if (tile.mesh == null) self.stats.arena_full = true;
-        }
+        // `fits` made sure of the room
+        if (vertices > 0) tile.mesh = (try arena.upload(job.vertices.items)).?;
         const entry = try self.tiles.getOrPut(self.allocator, job.key);
         // built twice: keep the first
         if (entry.found_existing) {

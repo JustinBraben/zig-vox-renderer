@@ -171,6 +171,8 @@ pub const Context = struct {
     settings: *Settings,
     /// the window's size in pixels
     window: [2]u32 = .{ 0, 0 },
+    /// the largest render distance that fits this machine (`ViewLimit.limit`)
+    distance_limit: i32 = Settings.render_distance_range[1],
     /// seeds the Random button
     now_ns: i128,
     net: Net = .offline,
@@ -233,7 +235,7 @@ fn body(ui: *Ui, state: *State, screen: Screen, col: Column, ctx: Context, actio
             .changed => action.* = .controls_changed,
             .back => state.screen = state.controls_from,
         },
-        .graphics => switch (graphics_screen.draw(ui, ctx.settings, ctx.window, &c)) {
+        .graphics => switch (graphics_screen.draw(ui, ctx.settings, ctx.window, ctx.distance_limit, &c)) {
             .none => {},
             .back => {
                 state.screen = state.graphics_from;

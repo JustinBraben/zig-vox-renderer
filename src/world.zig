@@ -6,6 +6,7 @@ pub const Chunk = @import("world/Chunk.zig");
 pub const Terrain = @import("world/Terrain.zig");
 pub const Lod = @import("world/Lod.zig");
 pub const LoadSpeed = @import("world/LoadSpeed.zig");
+pub const ViewLimit = @import("world/ViewLimit.zig");
 pub const Save = @import("world/Save.zig");
 pub const Pool = @import("world/Pool.zig");
 

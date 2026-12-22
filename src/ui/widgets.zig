@@ -114,6 +114,7 @@ fn nonzero(h: u32) u32 {
 pub const theme = struct {
     pub const text = rgba(232, 236, 244, 255);
     pub const text_dim = rgba(150, 160, 180, 255);
+    pub const warning = rgba(255, 186, 92, 255);
     pub const accent = rgba(92, 152, 255, 255);
 
     pub const panel_top = rgba(36, 41, 54, 238);

@@ -23,6 +23,7 @@ test {
     _ = @import("ui.zig").CommandLine;
     _ = @import("ui.zig").menu;
     _ = @import("ui/controls_screen.zig");
+    _ = @import("ui/graphics_screen.zig");
     _ = @import("ui/Font.zig");
     _ = @import("ui/widgets.zig");
     _ = @import("gfx/ui_batch.zig");

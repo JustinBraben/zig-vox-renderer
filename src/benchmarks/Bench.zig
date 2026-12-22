@@ -4,6 +4,11 @@
 //! then also flies fast for `fly_seconds`, weaving, and reports the frame-time spikes
 //! that loading new terrain on the way causes.
 //!
+//! `--bench=limit` finds how far this machine can reasonably draw: it raises the render
+//! distance step by step, turns the camera once around at each, and stops when the
+//! distance doesn't fit in memory or frames miss the target (`--target-fps=`, or by the
+//! machine's `LoadSpeed` tier).
+//!
 //! While loading it also times how long the player would wait: until the columns
 //! around the camera are ready (what the loading screen waits for), and until the
 //! distant terrain has nothing left to build.
@@ -13,6 +18,8 @@ const World = @import("../world.zig").World;
 const Lod = @import("../world.zig").Lod;
 const CullPipeline = @import("../gfx.zig").CullPipeline;
 const GpuTimer = @import("../gfx.zig").GpuTimer;
+const LoadSpeed = @import("../world.zig").LoadSpeed;
+const ViewLimit = @import("../world.zig").ViewLimit;
 const MeshArena = @import("../gfx.zig").MeshArena;
 const Settings = @import("../Settings.zig");
 const debug_ui = @import("../ui.zig").debug_ui;
@@ -29,6 +36,60 @@ const max_samples = 8192;
 /// the slowest frames printed with their breakdown
 const worst_shown = 6;
 
+/// `--bench=limit`: the first distance, and how much farther each next one is
+const limit_first = 4;
+const limit_step = 4;
+/// frames to turn once around in, after some for the last loading to pass
+const turn_frames = 720;
+const settle_frames = 60;
+/// frame rates the summary lists the farthest distance for
+const listed_fps = [_]f32{ 60, 120, 250 };
+
+/// The state of `--bench=limit`.
+const Limit = struct {
+    target_fps: f32 = 60,
+    distance: i32 = limit_first,
+    load_start_ns: ?i128 = null,
+    load_ms: f64 = 0,
+    /// since loading ended; the turn starts at `settle_frames`
+    frames: u32 = 0,
+    frame_ms: [turn_frames]f32 = undefined,
+    gpu_ms: f64 = 0,
+    gpu_frames: u32 = 0,
+    /// the farthest distance measured, and those that held `target_fps` and `listed_fps`
+    farthest: i32 = 0,
+    held_target: ?i32 = null,
+    held: [listed_fps.len]?i32 = @splat(null),
+
+    const Stop = enum { memory, slow, farthest };
+
+    fn printSummary(l: *const Limit, why: Stop) void {
+        switch (why) {
+            .memory => std.debug.print("bench: stopped: {d} doesn't fit in memory\n", .{l.distance}),
+            .slow => std.debug.print("bench: stopped: too slow for {d:.0} FPS\n", .{l.target_fps}),
+            .farthest => std.debug.print(
+                "bench: stopped: {d} is the farthest the game offers\n",
+                .{l.distance},
+            ),
+        }
+        for (l.held, listed_fps) |held, fps| {
+            if (held) |r| {
+                std.debug.print("bench: {d:.0} FPS: {s}{d}\n", .{
+                    fps,
+                    if (r == l.farthest) "at least " else "",
+                    r,
+                });
+            } else std.debug.print("bench: {d:.0} FPS: less than {d}\n", .{ fps, limit_first });
+        }
+        if (l.held_target) |r| {
+            std.debug.print("bench: recommended render distance: {d}\n", .{r});
+        } else std.debug.print(
+            "bench: recommended render distance: less than {d}; try a lower render scale too\n",
+            .{limit_first},
+        );
+    }
+};
+
 const Sample = struct {
     frame_ms: f32,
     world_ms: f32,
@@ -43,6 +104,7 @@ const Sample = struct {
 };
 
 fly: bool = false,
+limit: ?Limit = null,
 /// when the flight started, once the steady frames are done
 fly_start_ns: ?i128 = null,
 samples: [max_samples]Sample = undefined,
@@ -62,7 +124,7 @@ draw_ms: f64 = 0,
 gpu_ms: [GpuTimer.section_count]f64 = @splat(0),
 gpu_frames: u32 = 0,
 
-/// A benchmark for a `--bench[=fly][,render_distance]` argument, setting up the
+/// A benchmark for a `--bench[=fly][,render_distance]` or `--bench=limit` argument, setting up the
 /// settings it measures with; null for any other argument.
 pub fn parseArg(arg: []const u8, settings: *Settings) !?Bench {
     if (!std.mem.startsWith(u8, arg, "--bench")) return null;
@@ -70,6 +132,11 @@ pub fn parseArg(arg: []const u8, settings: *Settings) !?Bench {
     settings.vsync = false;
     const prefix = "--bench=";
     var rest: []const u8 = if (std.mem.startsWith(u8, arg, prefix)) arg[prefix.len..] else "";
+    if (std.mem.eql(u8, rest, "limit")) {
+        bench.limit = .{};
+        settings.render_distance = limit_first;
+        return bench;
+    }
     // fly: the game's own render distance, unless given
     if (std.mem.startsWith(u8, rest, "fly")) {
         bench.fly = true;
@@ -79,6 +146,111 @@ pub fn parseArg(arg: []const u8, settings: *Settings) !?Bench {
     }
     if (rest.len > 0) settings.render_distance = try std.fmt.parseInt(i32, rest, 10);
     return bench;
+}
+
+/// The frame rate `--bench=limit` asks for: `--target-fps=`, or 120 on a fast machine
+/// and 60 on others (a Mac is always in the low tier).
+pub fn setTarget(self: *Bench, args: []const [:0]const u8, tier: LoadSpeed.Tier) !void {
+    const l = &(self.limit orelse return);
+    l.target_fps = if (tier == .high) 120 else 60;
+    for (args) |arg| if (std.mem.startsWith(u8, arg, "--target-fps=")) {
+        l.target_fps = try std.fmt.parseFloat(f32, arg["--target-fps=".len..]);
+        if (!(l.target_fps > 0)) return error.BadArgument;
+    };
+}
+
+/// Before a frame: the render distance being tried.
+pub fn step(self: *const Bench, settings: *Settings) void {
+    if (self.limit) |*l| settings.render_distance = l.distance;
+}
+
+/// While `--bench=limit` measures: where the camera looks, once around per distance.
+pub fn turnYaw(self: *const Bench) ?f32 {
+    const l = &(self.limit orelse return null);
+    if (l.frames == 0) return null;
+    return @as(f32, @floatFromInt(l.frames -| settle_frames)) * 360 / turn_frames;
+}
+
+fn isLoading(stats: *const World.Stats, lod: *const Lod.Stats) bool {
+    return stats.pending > 0 or stats.gen_jobs > 0 or stats.mesh_jobs > 0 or
+        stats.generated_this_frame > 0 or stats.meshed_this_frame > 0 or
+        lod.pending > 0 or lod.built_this_frame > 0;
+}
+
+/// A frame of `--bench=limit`; returns true once it's over.
+fn limitFrame(
+    self: *Bench,
+    stats: *const World.Stats,
+    lod: *const Lod.Stats,
+    gpu: ?GpuTimer.Times,
+    view: *const ViewLimit,
+    dt_ms: f32,
+    now_ns: i128,
+) bool {
+    const l = &self.limit.?;
+    const start = l.load_start_ns orelse {
+        l.load_start_ns = now_ns;
+        if (l.distance == limit_first) std.debug.print(
+            "bench: finding the render distance that holds {d:.0} FPS, 19 frames of 20, looking all around; about {d} should fit in memory\n",
+            .{ l.target_fps, view.fits },
+        );
+        return false;
+    };
+    if (l.frames == 0) {
+        if (isLoading(stats, lod)) return false;
+        // no farther than what was measured already
+        if (view.reduced() and view.drawn <= l.farthest) {
+            l.printSummary(.memory);
+            return true;
+        }
+        l.load_ms = @as(f64, @floatFromInt(now_ns - start)) / std.time.ns_per_ms;
+        l.frames = 1;
+        return false;
+    }
+    if (l.frames >= settle_frames) {
+        l.frame_ms[l.frames - settle_frames] = dt_ms;
+        if (gpu) |times| {
+            for (times) |t| l.gpu_ms += t;
+            l.gpu_frames += 1;
+        }
+    }
+    l.frames += 1;
+    if (l.frames < settle_frames + turn_frames) return false;
+
+    std.mem.sort(f32, &l.frame_ms, {}, std.sort.asc(f32));
+    var total: f64 = 0;
+    for (l.frame_ms) |ms| total += ms;
+    const slow_ms = l.frame_ms[turn_frames * 95 / 100];
+    std.debug.print(
+        "bench: distance {d}: loaded in {d:.0} ms more, {d:.0} MiB of chunk meshes, {d} chunks; frame {d:.2} ms on average, {d:.2} ms or less for 95%, gpu {d:.2} ms\n",
+        .{
+            view.drawn,
+            l.load_ms,
+            @as(f64, @floatFromInt(stats.range_vertices)) * @sizeOf(MeshArena.Vertex) / (1 << 20),
+            stats.loaded,
+            total / turn_frames,
+            slow_ms,
+            if (l.gpu_frames > 0) l.gpu_ms / @as(f64, @floatFromInt(l.gpu_frames)) else 0,
+        },
+    );
+    l.farthest = view.drawn;
+    const held_target = slow_ms <= 1000 / l.target_fps;
+    if (held_target) l.held_target = view.drawn;
+    for (&l.held, listed_fps) |*held, fps| if (slow_ms <= 1000 / fps) {
+        held.* = view.drawn;
+    };
+
+    const last = l.distance >= Settings.render_distance_range[1];
+    if (held_target and !view.reduced() and !last) {
+        l.distance = @min(l.distance + limit_step, Settings.render_distance_range[1]);
+        l.load_start_ns = null;
+        l.frames = 0;
+        l.gpu_ms = 0;
+        l.gpu_frames = 0;
+        return false;
+    }
+    l.printSummary(if (!held_target) .slow else if (view.reduced()) .memory else .farthest);
+    return true;
 }
 
 pub fn flying(self: *const Bench) bool {
@@ -179,9 +351,11 @@ pub fn frame(
     cull: ?CullPipeline.Stats,
     gpu: ?GpuTimer.Times,
     arena_used: u32,
+    view: *const ViewLimit,
     dt_ms: f32,
     now_ns: i128,
 ) bool {
+    if (self.limit != null) return self.limitFrame(stats, lod, gpu, view, dt_ms, now_ns);
     if (self.flying()) return self.flyFrame(stats, lod, gpu, dt_ms, now_ns);
     const start = self.load_start_ns orelse {
         self.load_start_ns = now_ns;
@@ -193,8 +367,7 @@ pub fn frame(
         if (self.lod_ms == null and lod.pending == 0 and lod.in_flight == 0 and lod.tiles > 0) {
             self.lod_ms = since_ms;
         }
-        const loading = stats.pending > 0 or stats.gen_jobs > 0 or stats.mesh_jobs > 0 or stats.generated_this_frame > 0 or stats.meshed_this_frame > 0 or lod.pending > 0 or lod.built_this_frame > 0;
-        if (loading) return false;
+        if (isLoading(stats, lod)) return false;
         self.load_ms = @as(f64, @floatFromInt(now_ns - start)) / std.time.ns_per_ms;
         return false;
     }
@@ -212,6 +385,10 @@ pub fn frame(
     std.debug.print("bench: loaded {d} chunks ({d} meshed, {d} drawn, {d:.2} M vertices, {d:.0} MiB of meshes) in {d:.0} ms\n", .{
         stats.loaded, stats.meshed, stats.drawn, @as(f64, @floatFromInt(stats.drawn_vertices)) / 1e6, @as(f64, @floatFromInt(arena_used)) * @sizeOf(MeshArena.Vertex) / (1 << 20), self.load_ms,
     });
+    if (view.reduced()) std.debug.print(
+        "bench: only {d} of {d} chunks of render distance fit in memory\n",
+        .{ view.drawn, view.wanted },
+    );
     std.debug.print(
         "bench: the {d} columns around the camera ready in {d:.0} ms, distant terrain built in {d:.0} ms\n",
         .{

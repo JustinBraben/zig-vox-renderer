@@ -31,6 +31,9 @@ pub const Config = struct {
     gen_budget: u32,
     /// mesh jobs started per frame
     mesh_budget: u32,
+    /// the mesh arena has no room to spare: chunks outside the render distance give up
+    /// their meshes at once, instead of keeping them in case the camera turns back
+    tight: bool = false,
 };
 
 /// A set of chunk columns (x, z).
@@ -46,6 +49,9 @@ pub const Stats = struct {
     pending: u32 = 0,
     generated_this_frame: u32 = 0,
     meshed_this_frame: u32 = 0,
+    /// vertices of every mesh within the render distance, drawn or not
+    range_vertices: u64 = 0,
+    /// meshes are waiting for room in the arena
     arena_full: bool = false,
     workers: u32 = 0,
     /// columns being generated (or waiting to be added) and chunks being meshed
@@ -562,6 +568,7 @@ pub fn update(
     self.stats.loaded = self.chunks.count();
     self.stats.generated_this_frame = 0;
     self.stats.meshed_this_frame = 0;
+    self.stats.arena_full = false;
 
     // finished jobs
     {
@@ -765,7 +772,8 @@ fn submitMesh(self: *World, arena: *MeshArena, c: *Chunk, frame: u64, urgent: bo
 }
 
 /// Takes in the jobs the workers finished: uploads meshes, and queues generated
-/// columns in `ready_columns`.
+/// columns in `ready_columns`. A mesh the arena has no room for waits, its chunk still
+/// `meshing` (so distant terrain covers a new one, and an old mesh stays), until there is.
 fn collect(self: *World, arena: *MeshArena, frame: u64) !void {
     // appended to the meshes the last frame had no room to upload
     try self.pool.poll(&self.finished_jobs);
@@ -781,10 +789,17 @@ fn collect(self: *World, arena: *MeshArena, frame: u64) !void {
             try self.takeColumn(@fieldParentPtr("job", job));
         } else {
             const mesh: *MeshJob = @fieldParentPtr("job", job);
-            if (!arena.canStage(mesh.out.solid.items.len + mesh.out.translucent.items.len)) {
-                finished[waiting] = job;
-                waiting += 1;
-                continue;
+            const solid = mesh.out.solid.items.len;
+            const translucent = mesh.out.translucent.items.len;
+            const wanted = self.wantsMesh(mesh);
+            if (wanted and mesh.err == null) {
+                const room = arena.fits(solid, translucent, arena.reserve);
+                if (!room) self.stats.arena_full = true;
+                if (!room or !arena.canStage(solid + translucent)) {
+                    finished[waiting] = job;
+                    waiting += 1;
+                    continue;
+                }
             }
             self.mesh_in_flight -= 1;
             // the list has room for every job
@@ -792,20 +807,29 @@ fn collect(self: *World, arena: *MeshArena, frame: u64) !void {
             self.stats.mesh_total += 1;
             self.stats.mesh_total_ns += mesh.ns;
             if (mesh.err) |err| return err;
-            // dropped, or meshed again since
-            const c = self.chunks.get(mesh.pos) orelse continue;
-            if (c.mesh_job != mesh.id) continue;
+            if (!wanted) continue;
+            const c = self.chunks.get(mesh.pos).?;
             c.mesh_job = 0;
             try freeMeshes(arena, c, frame);
             // an edit since the job started leaves it `generated`, to be meshed again
             if (c.state == .meshing) c.state = .meshed;
-            c.mesh = try self.upload(arena, mesh.out.solid.items);
-            c.translucent_mesh = try self.upload(arena, mesh.out.translucent.items);
+            // `fits` made sure of the room
+            if (solid > 0) c.mesh = (try arena.upload(mesh.out.solid.items)).?;
+            if (translucent > 0) {
+                c.translucent_mesh = (try arena.upload(mesh.out.translucent.items)).?;
+            }
         }
     }
     self.finished_jobs.shrinkRetainingCapacity(waiting);
     self.stats.gen_jobs = self.gen_in_flight + @as(u32, @intCast(self.ready_columns.items.len));
     self.stats.mesh_jobs = self.mesh_in_flight;
+}
+
+/// Whether the chunk of a finished mesh job is still there and hasn't been meshed again,
+/// or given up its mesh, since.
+fn wantsMesh(self: *const World, mesh: *const MeshJob) bool {
+    const c = self.chunks.get(mesh.pos) orelse return false;
+    return c.mesh_job == mesh.id;
 }
 
 /// Queues a generated column for `addColumn`, unless it was generated before a
@@ -937,6 +961,7 @@ pub fn draw(
     var drawn: u32 = 0;
     var meshed: u32 = 0;
     var vertices: u64 = 0;
+    var range_vertices: u64 = 0;
     self.translucent_draws.clearRetainingCapacity();
 
     var it = self.chunks.valueIterator();
@@ -946,6 +971,8 @@ pub fn draw(
         meshed += 1;
         if (@abs(c.pos.x - center.x) > r or @abs(c.pos.z - center.z) > r) continue;
         if (c.pos.y < config.min_y or c.pos.y > config.max_y) continue;
+        if (c.mesh) |range| range_vertices += range.count;
+        if (c.translucent_mesh) |range| range_vertices += range.count;
         if (columns) |set| if (!set.contains(.{ c.pos.x, c.pos.z })) continue;
 
         const origin: math.Vec3 = @floatCast(c.pos.origin() - camera_pos);
@@ -981,6 +1008,7 @@ pub fn draw(
 
     self.stats.meshed = meshed;
     self.stats.drawn = drawn;
+    self.stats.range_vertices = range_vertices;
     self.stats.drawn_vertices = vertices;
     self.stats.draw_ms = toMs(self.since(start));
 }
@@ -1049,6 +1077,17 @@ fn unloadFar(
         }
         _ = self.chunks.remove(pos);
         self.destroyChunk(c);
+    }
+    if (config.tight) {
+        var kept = self.chunks.valueIterator();
+        while (kept.next()) |entry| {
+            const c = entry.*;
+            if (@abs(c.pos.x - center.x) <= r and @abs(c.pos.z - center.z) <= r) continue;
+            try freeMeshes(arena, c, frame);
+            // a job still running for it is dropped (`wantsMesh`)
+            c.mesh_job = 0;
+            c.state = .generated;
+        }
     }
 
     self.scratch_columns.clearRetainingCapacity();
@@ -1192,20 +1231,6 @@ fn buried(self: *const World, c: *const Chunk) bool {
         if (n.solid_sides & (@as(u6, 1) << @intCast(side ^ 1)) == 0) return false;
     }
     return true;
-}
-
-/// Null when there is nothing to upload or the arena is full.
-fn upload(self: *World, arena: *MeshArena, vertices: []const mesher.Vertex) !?Chunk.MeshRange {
-    if (vertices.len == 0) return null;
-    const range = try arena.upload(vertices);
-    if (range == null and !self.stats.arena_full) {
-        log.warn(
-            "mesh arena is full ({d} vertices); increase its capacity or lower the render distance",
-            .{arena.capacity},
-        );
-        self.stats.arena_full = true;
-    }
-    return range;
 }
 
 /// Copies the blocks and light of the chunk and a one-block border of its 26 neighbors
