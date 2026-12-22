@@ -2,7 +2,10 @@
 //! seed and its edited chunks), block edits both ways, and where everyone is.
 //!
 //! One player hosts: their game's `World` is the one that counts, and a `Server` beside
-//! it lets others join. Each player moves themselves and says where they are; the host
+//! it lets others join. A joined player sends the input of each physics step
+//! (`TickInput`, numbered), and the host moves a body for them with it: where everyone
+//! else sees them. They still move themselves too, without waiting for the host's answer
+//! (no prediction yet), and the host takes their word where the two part. The host
 //! orders block edits and passes them on. Everyone's skin (a PNG) is passed round too.
 //! A joined player's commands (`/locate`, `/tp`; game/commands.zig) are run by the host,
 //! which answers that player alone.
@@ -62,9 +65,25 @@ pub const CommandResult = struct {
     teleport: ?[3]f64,
 };
 
+/// The newest physics steps of a joined player, for the host to move them with.
+pub const Inputs = struct {
+    /// the number of the last step in `steps`; the first step is 1
+    last: u32,
+    /// the steps the host hasn't said it has (`PlayerPose.step`), oldest first: each a
+    /// u8 kind (`game/input.zig` `Step.Kind`) and the `TickInput` as `TickInput.write`
+    /// writes it. At most `max_inputs_len` bytes; older steps that don't fit are left out
+    steps: []const u8,
+    /// where the player is after the last step, by their own reckoning
+    pos: [3]f64,
+    flying: bool,
+};
+
+/// as many bytes of steps as fit one packet, beside the rest of `Inputs`
+pub const max_inputs_len = 1000;
+
 pub const ClientMsg = union(enum(u8)) {
-    /// where the player is now; sequenced
-    moved: Pose = 0,
+    /// the player's newest steps; sequenced, and every one holds all the host lacks
+    inputs: Inputs = 0,
     /// the player dug or placed a block; the host applies it and passes it on to
     /// everyone, the sender too, so edits to the same block end the same everywhere
     set_block: Edit = 1,
@@ -105,6 +124,8 @@ pub const Skin = struct {
 pub const PlayerPose = struct {
     id: ClientId,
     pose: Pose,
+    /// the last of their steps the host has moved them by (0 for none, and the host)
+    step: u32 = 0,
 };
 
 pub const Players = struct {
@@ -138,7 +159,7 @@ pub const ServerMsg = union(enum(u8)) {
 
 pub const Net = cs.Protocol(.{
     .id = "VOX1".*,
-    .version = 3,
+    .version = 4,
     .Join = Join,
     .ClientMsg = ClientMsg,
     .ServerMsg = ServerMsg,
@@ -212,10 +233,10 @@ fn roundTrip(comptime T: type, value: T) !T {
 }
 
 test "messages survive encoding" {
-    _ = try roundTrip(ClientMsg, .{ .moved = .{
+    _ = try roundTrip(ClientMsg, .{ .inputs = .{
+        .last = 12,
+        .steps = "\x00\x01\x02",
         .pos = .{ 1.5, 70, -3.25 },
-        .yaw = 90,
-        .pitch = -10,
         .flying = true,
     } });
     _ = try roundTrip(ClientMsg, .{ .set_block = .{ .at = .{ -5, 12, 40 }, .id = .planks } });
@@ -245,12 +266,16 @@ test "messages survive encoding" {
             .pitch = 5,
             .flying = false,
         } },
-        .{ .id = .{ .index = 0, .generation = 1 }, .pose = .{
-            .pos = .{ 6, 7, 8 },
-            .yaw = 9,
-            .pitch = 0,
-            .flying = true,
-        } },
+        .{
+            .id = .{ .index = 0, .generation = 1 },
+            .pose = .{
+                .pos = .{ 6, 7, 8 },
+                .yaw = 9,
+                .pitch = 0,
+                .flying = true,
+            },
+            .step = 77,
+        },
     };
     _ = try roundTrip(ServerMsg, .{ .players = .{
         .time = 99,
@@ -264,11 +289,25 @@ test "everyone's poses fit one packet" {
     for (&poses) |*p| p.* = .{
         .id = host_id,
         .pose = .{ .pos = .{ 0, 0, 0 }, .yaw = 0, .pitch = 0, .flying = false },
+        .step = std.math.maxInt(u32),
     };
     const msg: Net.ToClient = .{ .game = .{ .players = .{
         .time = 0,
         .time_of_day = 0,
         .poses = &poses,
+    } } };
+    const bytes = try codec.encodeAlloc(testing.allocator, msg);
+    defer testing.allocator.free(bytes);
+    try testing.expect(bytes.len <= cs.packet.max_entry_data);
+}
+
+test "a full set of inputs fits one packet" {
+    const steps: [max_inputs_len]u8 = @splat(0xff);
+    const msg: Net.ToServer = .{ .game = .{ .inputs = .{
+        .last = std.math.maxInt(u32),
+        .steps = &steps,
+        .pos = .{ 1e300, 1e300, 1e300 },
+        .flying = true,
     } } };
     const bytes = try codec.encodeAlloc(testing.allocator, msg);
     defer testing.allocator.free(bytes);

@@ -144,7 +144,7 @@ One player hosts and others join, over UDP with [client_server](https://github.c
 - **Join:** on the title screen pick **Join a game**, type a name and the host's IP address (with `:port` if it isn't 7777), and press **Join**. The host's edited chunks load first, then you're in. **Disconnect** in the pause menu leaves. Nothing of a joined world is saved on your side.
 - **From the command line:** `zig build run -- --host` opens the world played last (or a new creative one) to LAN, and `zig build run -- --join=127.0.0.1 --name=alex` joins it, handy for trying it with two windows on one machine.
 
-Everyone builds in the same world and sees each other; the host's world is the one that counts and is saved. Each player moves themselves and sends where they are 20 times a second; others are drawn smoothly a moment in the past. The time of day follows the host's. Inventories, health, hunger, shades, dropped items and chests are still each player's own.
+Everyone builds in the same world and sees each other; the host's world is the one that counts and is saved. Each joined player sends the input of every physics step to the host, which moves a body for them with it: that's where the others see them, drawn smoothly a moment in the past. A joined player still moves themselves at once, without waiting for the host; there's no prediction yet, so where the host's body and theirs part by more than a block (a respawn, a lost step), the host takes their word. A host and a player on different versions of the game refuse each other. The time of day follows the host's. Inventories, health, hunger, shades, dropped items and chests are still each player's own.
 
 Windows asks whether to let the game through the firewall the first time a world is opened to LAN; allow it on private networks so others can join.
 
@@ -258,5 +258,5 @@ Done items stay for ten commits after the one that finished them, then come off 
 | [x] | Inventory-screen clicks as `click_slot` commands through the action queue | 8210fbc |
 | [x] | Chat commands (teleport, give, ...) through the action queue, so replays have them | 8210fbc |
 | [x] | Deterministic chunk streaming, so replays don't depend on what has loaded | 02771cc |
-| [ ] | Multiplayer: send each tick's `TickInput` to the host, for prediction | |
+| [x] | Multiplayer: send each tick's `TickInput` to the host, for prediction | 5c1215e |
 | [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |
