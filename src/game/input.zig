@@ -20,6 +20,9 @@ const std = @import("std");
 const Player = @import("../Player.zig");
 const Mode = @import("Game.zig").Mode;
 const Difficulty = @import("Game.zig").Difficulty;
+const SlotRef = @import("Game.zig").SlotRef;
+const Inventory = @import("Inventory.zig");
+const ItemId = @import("item.zig").ItemId;
 
 /// A one-off action, done on the step it lands on.
 pub const Command = union(enum) {
@@ -42,34 +45,126 @@ pub const Command = union(enum) {
     toggle_fly,
     set_mode: Mode,
     set_peaceful: bool,
+    /// a click in the open screen, on the slot under the mouse (`Game.clickSlot`)
+    click_slot: Click,
+    /// closes the open screen (`Game.closeScreen`)
+    close_screen,
+    /// moves the player's feet there, flying or not as before (a chat command's `/tp`)
+    teleport: [3]f64,
+    set_difficulty: Difficulty,
+    /// creative only; survival ignores it
+    set_flying: bool,
+    /// the debug window's: one of `item` in hotbar slot `slot`
+    set_slot: struct { slot: u8, item: ItemId },
 
     pub const Tag = std.meta.Tag(Command);
 
-    fn payload(self: Command) u8 {
-        return switch (self) {
-            .select_slot => |slot| slot,
-            .scroll => |dir| @bitCast(dir),
-            .set_mode => |mode| @backingInt(mode),
-            .set_peaceful => |on| @intFromBool(on),
-            else => 0,
-        };
+    pub const Click = struct {
+        slot: SlotRef,
+        button: Inventory.Button,
+        shift: bool,
+    };
+
+    /// The most bytes `write` writes: the tag and the largest payload, `teleport`'s.
+    pub const max_size = 1 + 3 * 8;
+
+    fn write(self: Command, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        try out.writeByte(@backingInt(@as(Tag, self)));
+        switch (self) {
+            .break_start,
+            .break_stop,
+            .place,
+            .pick,
+            .throw,
+            .open_inventory,
+            .toggle_fly,
+            .close_screen,
+            => {},
+            .select_slot => |slot| try out.writeByte(slot),
+            .scroll => |dir| try out.writeByte(@bitCast(dir)),
+            .set_mode => |mode| try out.writeByte(@backingInt(mode)),
+            .set_peaceful, .set_flying => |on| try out.writeByte(@intFromBool(on)),
+            .set_difficulty => |difficulty| try out.writeByte(@backingInt(difficulty)),
+            .click_slot => |click| {
+                try out.writeByte(@backingInt(@as(std.meta.Tag(SlotRef), click.slot)));
+                const value: u16 = switch (click.slot) {
+                    .result => 0,
+                    .palette => |id| @backingInt(id),
+                    .inventory, .craft, .container, .armor => |i| @intCast(i),
+                };
+                try out.writeInt(u16, value, .little);
+                try out.writeByte(@backingInt(click.button));
+                try out.writeByte(@intFromBool(click.shift));
+            },
+            .teleport => |to| for (to) |v| try out.writeInt(u64, @bitCast(v), .little),
+            .set_slot => |set| {
+                try out.writeByte(set.slot);
+                try out.writeInt(u16, @backingInt(set.item), .little);
+            },
+        }
     }
 
-    fn fromParts(tag: u8, value: u8) error{BadCommand}!Command {
-        const t = std.enums.fromInt(Tag, tag) orelse return error.BadCommand;
-        return switch (t) {
+    fn read(in: *std.Io.Reader) error{ ReadFailed, BadCommand, EndOfStream }!Command {
+        const tag = std.enums.fromInt(Tag, try in.takeByte()) orelse return error.BadCommand;
+        return switch (tag) {
             .break_start => .break_start,
             .break_stop => .break_stop,
             .place => .place,
             .pick => .pick,
             .throw => .throw,
-            .select_slot => .{ .select_slot = value },
-            .scroll => .{ .scroll = @bitCast(value) },
             .open_inventory => .open_inventory,
             .toggle_fly => .toggle_fly,
-            .set_mode => .{ .set_mode = std.enums.fromInt(Mode, value) orelse return error.BadCommand },
-            .set_peaceful => .{ .set_peaceful = value != 0 },
+            .close_screen => .close_screen,
+            .select_slot => .{ .select_slot = try in.takeByte() },
+            .scroll => .{ .scroll = @bitCast(try in.takeByte()) },
+            .set_mode => .{ .set_mode = try readEnum(Mode, try in.takeByte()) },
+            .set_peaceful => .{ .set_peaceful = try in.takeByte() != 0 },
+            .set_flying => .{ .set_flying = try in.takeByte() != 0 },
+            .set_difficulty => .{ .set_difficulty = try readEnum(Difficulty, try in.takeByte()) },
+            .click_slot => blk: {
+                const slot_tag = try readEnum(std.meta.Tag(SlotRef), try in.takeByte());
+                const value = try in.takeInt(u16, .little);
+                const slot: SlotRef = switch (slot_tag) {
+                    .result => .result,
+                    .palette => .{ .palette = try readEnum(ItemId, value) },
+                    .inventory => .{ .inventory = try below(value, Inventory.size) },
+                    .craft => .{ .craft = try below(value, 9) },
+                    .armor => .{ .armor = try below(value, @as(Inventory, .{}).armor.len) },
+                    // checked against the open container's slots when clicked
+                    .container => .{ .container = value },
+                };
+                break :blk .{ .click_slot = .{
+                    .slot = slot,
+                    .button = try readEnum(Inventory.Button, try in.takeByte()),
+                    .shift = try in.takeByte() != 0,
+                } };
+            },
+            .teleport => blk: {
+                var to: [3]f64 = undefined;
+                for (&to) |*v| {
+                    v.* = @bitCast(try in.takeInt(u64, .little));
+                    if (!std.math.isFinite(v.*)) return error.BadCommand;
+                }
+                break :blk .{ .teleport = to };
+            },
+            .set_slot => blk: {
+                const slot = try in.takeByte();
+                if (slot >= Inventory.hotbar) return error.BadCommand;
+                break :blk .{ .set_slot = .{
+                    .slot = slot,
+                    .item = try readEnum(ItemId, try in.takeInt(u16, .little)),
+                } };
+            },
         };
+    }
+
+    fn readEnum(comptime E: type, value: anytype) error{BadCommand}!E {
+        return std.enums.fromInt(E, value) orelse error.BadCommand;
+    }
+
+    fn below(value: u16, limit: usize) error{BadCommand}!usize {
+        if (value >= limit) return error.BadCommand;
+        return value;
     }
 };
 
@@ -106,7 +201,7 @@ pub const TickInput = struct {
     }
 
     /// The most bytes `write` writes.
-    pub const max_size = 6 * 4 + 1 + 1 + 2 * max_commands;
+    pub const max_size = 6 * 4 + 1 + 1 + Command.max_size * max_commands;
 
     pub fn write(self: *const TickInput, out: *std.Io.Writer) std.Io.Writer.Error!void {
         for ([_]f32{
@@ -120,10 +215,7 @@ pub const TickInput = struct {
         const flags = @as(u8, @intFromBool(self.move.jump)) | @as(u8, @intFromBool(self.move.sprint)) << 1;
         try out.writeByte(flags);
         try out.writeByte(self.command_count);
-        for (self.commands()) |command| {
-            try out.writeByte(@backingInt(@as(Command.Tag, command)));
-            try out.writeByte(command.payload());
-        }
+        for (self.commands()) |command| try command.write(out);
     }
 
     /// The next step from `in`, or null at the end of the input.
@@ -152,11 +244,7 @@ pub const TickInput = struct {
             .yaw = floats[4],
             .pitch = floats[5],
         };
-        for (0..count) |_| {
-            const tag = try in.takeByte();
-            const value = try in.takeByte();
-            _ = tick.add(try Command.fromParts(tag, value));
-        }
+        for (0..count) |_| _ = tick.add(try Command.read(in));
         return tick;
     }
 };
@@ -211,7 +299,8 @@ pub const ActionQueue = struct {
 /// player starts in it.
 pub const Recording = struct {
     pub const magic = "VOXI";
-    pub const version = 1;
+    /// version 1 had a byte for every command's payload, and no step kinds
+    pub const version = 2;
 
     /// the world the input was played in
     seed: u64,
@@ -257,25 +346,39 @@ pub const Recording = struct {
     }
 };
 
-/// One recorded physics step: the player's input, and the daylight the shades saw.
+/// One recorded step: the player's input, and the daylight the shades saw.
 pub const Step = struct {
+    pub const Kind = enum(u8) {
+        /// a physics step: `Game.tick`
+        tick,
+        /// only the commands, while the game is paused: `Game.applyCommands`
+        commands_only,
+    };
+
+    kind: Kind = .tick,
     daylight: f32,
     tick: TickInput,
 
     pub fn write(self: *const Step, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        try out.writeByte(@backingInt(self.kind));
         try out.writeInt(u32, @bitCast(self.daylight), .little);
         try self.tick.write(out);
     }
 
     /// The next step from `in`, or null at the end of the input.
     pub fn read(in: *std.Io.Reader) error{ ReadFailed, BadCommand, EndOfStream }!?Step {
-        const bits = in.takeInt(u32, .little) catch |err| switch (err) {
+        const kind = in.takeByte() catch |err| switch (err) {
             // a file cut off between steps ends there
             error.EndOfStream => return null,
             error.ReadFailed => return error.ReadFailed,
         };
-        const tick = try TickInput.read(in) orelse return error.EndOfStream;
-        return .{ .daylight = @bitCast(bits), .tick = tick };
+        const bits = try in.takeInt(u32, .little);
+        const tick = (try TickInput.read(in)) orelse return error.EndOfStream;
+        return .{
+            .kind = std.enums.fromInt(Kind, kind) orelse return error.BadCommand,
+            .daylight = @bitCast(bits),
+            .tick = tick,
+        };
     }
 };
 
@@ -319,8 +422,6 @@ test "each step takes at most max_commands, the rest wait for the next" {
 }
 
 test "recorded steps read back the same" {
-    var buf: [256]u8 = undefined;
-    var out: std.Io.Writer = .fixed(&buf);
     const header: Recording = .{
         .seed = 0xfeed,
         .position = .{ 1.5, 70, -2.5 },
@@ -330,7 +431,6 @@ test "recorded steps read back the same" {
         .peaceful = true,
         .difficulty = .hard,
     };
-    try header.writeHeader(&out);
     var a: TickInput = .{
         .move = .{ .forward = 1, .right = -1, .jump = true, .sprint = true, .fly_speed = 10 },
         .yaw = 123.5,
@@ -340,16 +440,29 @@ test "recorded steps read back the same" {
     _ = a.add(.{ .scroll = -1 });
     _ = a.add(.{ .set_mode = .creative });
     _ = a.add(.{ .set_peaceful = true });
-    const b: TickInput = .{ .yaw = 1, .pitch = 2 };
+    var b: TickInput = .{ .yaw = 1, .pitch = 2 };
+    _ = b.add(.{ .click_slot = .{ .slot = .{ .palette = .iron_pickaxe }, .button = .right, .shift = true } });
+    _ = b.add(.close_screen);
+    _ = b.add(.{ .teleport = .{ -1e6, 80.25, 3.5 } });
+    _ = b.add(.{ .set_difficulty = .easy });
+    _ = b.add(.{ .set_flying = true });
+    _ = b.add(.{ .set_slot = .{ .slot = 8, .item = .coal } });
+    _ = b.add(.{ .click_slot = .{ .slot = .{ .armor = 3 }, .button = .left, .shift = false } });
+    _ = b.add(.{ .click_slot = .{ .slot = .result, .button = .left, .shift = true } });
+    var buf: [4 * TickInput.max_size]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try header.writeHeader(&out);
     try (Step{ .daylight = 0.25, .tick = a }).write(&out);
-    try (Step{ .daylight = 1, .tick = b }).write(&out);
+    try (Step{ .kind = .commands_only, .daylight = 1, .tick = b }).write(&out);
 
     var in: std.Io.Reader = .fixed(out.buffered());
     try testing.expectEqual(header, try Recording.readHeader(&in));
     const first = (try Step.read(&in)).?;
     try testing.expectEqual(0.25, first.daylight);
     try testing.expect(first.tick.eql(a));
-    try testing.expect((try Step.read(&in)).?.tick.eql(b));
+    const second = (try Step.read(&in)).?;
+    try testing.expectEqual(Step.Kind.commands_only, second.kind);
+    try testing.expect(second.tick.eql(b));
     try testing.expectEqual(null, try Step.read(&in));
 }
 
@@ -362,10 +475,21 @@ test "a damaged recording is an error" {
     _ = tick.add(.place);
     try tick.write(&out);
     // an unknown command
-    buf[out.end - 2] = 0xff;
+    buf[out.end - 1] = 0xff;
     var in: std.Io.Reader = .fixed(out.buffered());
     try testing.expectError(error.BadCommand, TickInput.read(&in));
     // cut off in the middle of a step
     var cut: std.Io.Reader = .fixed(buf[0..5]);
     try testing.expectError(error.EndOfStream, TickInput.read(&cut));
+    // a slot that isn't there
+    out = .fixed(&buf);
+    tick = .{};
+    _ = tick.add(.{ .click_slot = .{ .slot = .{ .inventory = 0 }, .button = .left, .shift = false } });
+    try tick.write(&out);
+    buf[out.end - 4] = 200;
+    in = .fixed(out.buffered());
+    try testing.expectError(error.BadCommand, TickInput.read(&in));
+    // an old version
+    var old: std.Io.Reader = .fixed("VOXI\x01\x00\x00\x00");
+    try testing.expectError(error.UnsupportedVersion, Recording.readHeader(&old));
 }

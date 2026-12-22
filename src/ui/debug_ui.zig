@@ -4,6 +4,8 @@ const std = @import("std");
 const dvui = @import("dvui");
 
 const Settings = @import("../Settings.zig");
+const ActionQueue = @import("../game.zig").input.ActionQueue;
+const Command = @import("../game.zig").input.Command;
 const Camera = @import("../Camera.zig");
 const World = @import("../world.zig").World;
 const Lod = @import("../world.zig").Lod;
@@ -56,7 +58,14 @@ const biome_entries = blk: {
 /// the biome picked for Travel; starts over after a hot reload
 var travel_choice: usize = 0;
 
-pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
+/// `queue` gets what the window changes in the game, for its next step
+/// (game/input.zig); the settings change at once.
+pub fn draw(
+    settings: *Settings,
+    game: *Game,
+    queue: *ActionQueue,
+    stats: Stats,
+) Actions {
     var actions: Actions = .{};
 
     var float = dvui.floatingWindow(@src(), .{ .open_flag = &settings.show_debug }, .{
@@ -202,13 +211,13 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
                 game.mode == .survival,
                 "Survival",
                 .{},
-            )) game.setMode(.survival);
+            )) push(queue, .{ .set_mode = .survival });
             if (dvui.radio(
                 @src(),
                 game.mode == .creative,
                 "Creative",
                 .{},
-            )) game.setMode(.creative);
+            )) push(queue, .{ .set_mode = .creative });
         }
         {
             var peaceful = game.peaceful;
@@ -217,7 +226,7 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
                 &peaceful,
                 "Peaceful: no shades (P)",
                 .{},
-            )) game.setPeaceful(peaceful);
+            )) push(queue, .{ .set_peaceful = peaceful });
         }
         {
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
@@ -226,7 +235,7 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
             const names = [_][]const u8{ "Easy", "Medium", "Hard" };
             var choice: usize = @backingInt(game.difficulty);
             if (dvui.dropdown(@src(), &names, .{ .choice = &choice }, .{}, .{})) {
-                game.setDifficulty(@fromBackingInt(@intCast(choice)));
+                push(queue, .{ .set_difficulty = @fromBackingInt(@intCast(choice)) });
             }
         }
         if (game.mode == .survival) dvui.label(
@@ -281,13 +290,13 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         );
         if (game.mode == .creative) {
             var flying = game.body().flying;
-            if (dvui.checkbox(@src(), &flying, "Fly (F)", .{})) game.body().setFlying(flying);
+            if (dvui.checkbox(@src(), &flying, "Fly (F)", .{})) push(queue, .{ .set_flying = flying });
             dvui.labelNoFmt(@src(), "Put in the selected slot:", .{}, .{});
             var grid = dvui.flexbox(@src(), .{}, .{ .expand = .horizontal });
             defer grid.deinit();
             for (ItemId.all, 0..) |id, i| {
                 if (dvui.button(@src(), @tagName(id), .{}, .{ .id_extra = i, .margin = .all(1) })) {
-                    game.inventory.slots[game.inventory.selected] = .of(id, 1);
+                    push(queue, .{ .set_slot = .{ .slot = @intCast(game.inventory.selected), .item = id } });
                 }
             }
         }
@@ -545,6 +554,10 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
     settings.show_demo = dvui.Examples.show_demo_window;
 
     return actions;
+}
+
+fn push(queue: *ActionQueue, command: Command) void {
+    if (!queue.push(command)) std.log.warn("too many presses waiting; {t} is dropped", .{command});
 }
 
 fn heading(src: std.builtin.SourceLocation, text: []const u8) void {

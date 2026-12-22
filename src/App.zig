@@ -1083,7 +1083,11 @@ pub fn iterate(self: *App) !bool {
                             game.mode == .creative,
                         );
                         const shift = c.SDL_GetModState() & c.SDL_KMOD_SHIFT != 0;
-                        inventory_screen.click(game, layout, self.mouse[0], self.mouse[1], b, shift);
+                        if (layout.hitTest(self.mouse[0], self.mouse[1])) |slot| self.queue(.{ .click_slot = .{
+                            .slot = slot,
+                            .button = b,
+                            .shift = shift,
+                        } });
                     }
                 } else if (!self.captured) {
                     if (!over_ui and menu.screen == null) self.captured = setCaptured(window, true);
@@ -1113,10 +1117,8 @@ pub fn iterate(self: *App) !bool {
             c.SDL_EVENT_KEY_DOWN => if (in_screen and !event.key.repeat) {
                 const sc = event.key.scancode;
                 const action = self.bindings.actionFor(keyInput(sc));
-                if (sc == c.SDL_SCANCODE_ESCAPE or action == .inventory) {
-                    try game.closeScreen(camera.forward());
-                    self.captured = setCaptured(window, true);
-                }
+                // the mouse is captured again once a step has closed it
+                if (sc == c.SDL_SCANCODE_ESCAPE or action == .inventory) self.queue(.close_screen);
             } else if (self.captured and !event.key.repeat) {
                 const sc = event.key.scancode;
                 if (sc == c.SDL_SCANCODE_ESCAPE) {
@@ -1277,6 +1279,21 @@ pub fn iterate(self: *App) !bool {
     if (events.dug) self.sounds.playDig();
     if (events.placed) self.sounds.play(.place);
     if (events.ate) self.sounds.play(.eat);
+    // while paused, no step runs, but what the menus and the debug window queued still
+    // happens now (recorded as a step of commands only)
+    if (!running and self.actions.len > 0) {
+        var tick: game_input.TickInput = .{ .yaw = camera.yaw, .pitch = camera.pitch };
+        self.actions.drainInto(&tick);
+        if (self.input_log) |*input_log| input_log.add(world.terrain.seed, game, .{
+            .kind = .commands_only,
+            .daylight = settings.daylight(),
+            .tick = tick,
+        });
+        events.closed_screen = (try game.applyCommands(tick)).closed_screen;
+    }
+    if (events.closed_screen and game.screen == null and menu.screen == null) {
+        self.captured = setCaptured(window, true);
+    }
     camera.position = game.body().eye(self.physics_time / physics_dt);
     {
         const feet = game.bodyConst().motion.interpolated(self.physics_time / physics_dt);
@@ -1737,7 +1754,7 @@ pub fn iterate(self: *App) !bool {
     try self.win.begin(self.backend.nanoTime());
     // the debug windows are hidden behind the menus
     var actions: debug_ui.Actions = .{};
-    if (menu.screen == null and settings.show_debug) actions = debug_ui.draw(settings, game, .{
+    if (menu.screen == null and settings.show_debug) actions = debug_ui.draw(settings, game, &self.actions, .{
         .frame_ms = self.frame_ms,
         .camera = camera,
         .biome = world.terrain.biomeName(
@@ -1885,8 +1902,8 @@ pub fn iterate(self: *App) !bool {
             settings.show_debug = true;
             menu.screen = null;
         },
-        .toggle_peaceful => game.setPeaceful(!game.peaceful),
-        .cycle_difficulty => game.setDifficulty(game.difficulty.next()),
+        .toggle_peaceful => self.queue(.{ .set_peaceful = !game.peaceful }),
+        .cycle_difficulty => self.queue(.{ .set_difficulty = game.difficulty.next() }),
         .skin_changed => {
             saveSkinChoice(self.io, self.saves_dir, menu.skinName());
             self.applySkin();
@@ -2499,12 +2516,7 @@ fn applyCommandResult(self: *App, text: []const u8, found: ?[3]f64, teleport: ?[
         self.travel_pending = false;
         if (found) |f| to = f;
     }
-    const p = to orelse return;
-    const body = self.game.body();
-    const flying = body.flying;
-    body.* = .init(p);
-    body.setFlying(flying);
-    self.camera.position = body.eye(1);
+    self.queue(.{ .teleport = to orelse return });
 }
 
 /// Starts the loading screen when the player arrived somewhere whose terrain isn't

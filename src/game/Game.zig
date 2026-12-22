@@ -376,6 +376,8 @@ pub const TickEvents = struct {
     placed: bool = false,
     /// food was eaten
     ate: bool = false,
+    /// the open screen was closed (`close_screen`)
+    closed_screen: bool = false,
 
     /// Adds what also happened in `other`, for the steps of one frame.
     pub fn add(self: *TickEvents, other: TickEvents) void {
@@ -386,6 +388,7 @@ pub const TickEvents = struct {
         self.dug = self.dug or other.dug;
         self.placed = self.placed or other.placed;
         self.ate = self.ate or other.ate;
+        self.closed_screen = self.closed_screen or other.closed_screen;
     }
 };
 
@@ -394,8 +397,65 @@ pub const block_reach = 5;
 /// How close a shade must be to be hit.
 pub const attack_reach = 3.5;
 
-/// One fixed step of the whole game with the player's `in`put: the commands that change
-/// settings and the hotbar, the player's movement, `step`, `stepMobs`, then breaking,
+/// The presses among a step's commands, which `tick` acts on once the player has moved.
+pub const Presses = struct {
+    /// the break button went down: creative breaks, a shade in front is hit
+    clicked: bool = false,
+    use: bool = false,
+    pick: bool = false,
+    throw: bool = false,
+    /// the open screen was closed
+    closed_screen: bool = false,
+};
+
+/// Does `in`'s commands, in order, all but the presses at the world (breaking, placing,
+/// picking, throwing), which it returns for `tick`. On its own, while the game is
+/// paused (a menu open), it changes settings, the inventory and where the player is,
+/// and those presses are dropped.
+pub fn applyCommands(self: *Game, in: input.TickInput) !Presses {
+    var presses: Presses = .{};
+    for (in.commands()) |command| switch (command) {
+        .break_start => {
+            presses.clicked = true;
+            self.break_held = true;
+        },
+        .break_stop => self.break_held = false,
+        .place => presses.use = true,
+        .pick => presses.pick = true,
+        .throw => presses.throw = true,
+        .select_slot => |slot| if (slot < Inventory.hotbar) {
+            self.inventory.selected = slot;
+        },
+        .scroll => |dir| self.inventory.scroll(dir),
+        .open_inventory => if (self.screen == null) self.openScreen(.inventory),
+        .toggle_fly => if (self.mode == .creative) self.body().setFlying(!self.body().flying),
+        .set_mode => |mode| self.setMode(mode),
+        .set_peaceful => |on| self.setPeaceful(on),
+        .set_difficulty => |difficulty| self.setDifficulty(difficulty),
+        .set_flying => |on| if (self.mode == .creative) self.body().setFlying(on),
+        .set_slot => |set| if (set.slot < Inventory.hotbar) {
+            self.inventory.slots[set.slot] = .of(set.item, 1);
+        },
+        .click_slot => |click| if (self.screen != null) {
+            self.clickSlot(click.slot, click.button, click.shift);
+        },
+        .close_screen => if (self.screen != null) {
+            try self.closeScreen(math.fromDirection(in.yaw, in.pitch));
+            presses.closed_screen = true;
+        },
+        .teleport => |to| {
+            const player = self.body();
+            const flying = player.flying;
+            player.* = .init(to);
+            player.setFlying(flying);
+            self.mining = null;
+        },
+    };
+    return presses;
+}
+
+/// One fixed step of the whole game with the player's `in`put: its commands
+/// (`applyCommands`), the player's movement, `step`, `stepMobs`, then breaking,
 /// placing, picking and throwing at what the player looks at after moving. Everything
 /// the game does while played goes through here, so the same `TickInput`s give the same
 /// game. `world` as for `step`, `stepMobs` and `dig`; `daylight` as for `stepMobs`.
@@ -407,28 +467,12 @@ pub fn tick(
     dt: f64,
 ) !TickEvents {
     var events: TickEvents = .{};
-    var clicked = false;
-    var use_held = false;
-    var pick_target = false;
-    var throw_held = false;
-    for (in.commands()) |command| switch (command) {
-        .break_start => {
-            clicked = true;
-            self.break_held = true;
-        },
-        .break_stop => self.break_held = false,
-        .place => use_held = true,
-        .pick => pick_target = true,
-        .throw => throw_held = true,
-        .select_slot => |slot| if (slot < Inventory.hotbar) {
-            self.inventory.selected = slot;
-        },
-        .scroll => |dir| self.inventory.scroll(dir),
-        .open_inventory => if (self.screen == null) self.openScreen(.inventory),
-        .toggle_fly => if (self.mode == .creative) self.body().setFlying(!self.body().flying),
-        .set_mode => |mode| self.setMode(mode),
-        .set_peaceful => |on| self.setPeaceful(on),
-    };
+    const presses = try self.applyCommands(in);
+    events.closed_screen = presses.closed_screen;
+    const clicked = presses.clicked;
+    const use_held = presses.use;
+    const pick_target = presses.pick;
+    const throw_held = presses.throw;
 
     var move = in.move;
     move.sprint = move.sprint and self.canSprint();
@@ -1778,4 +1822,92 @@ test "the random state comes back as saved" {
     // another world's seed is another state
     game.seedRandom(8);
     try testing.expect(!std.meta.eql(saved, game.randomState()));
+}
+
+fn clickCommand(slot: SlotRef, button: Inventory.Button, shift: bool) input.Command {
+    return .{ .click_slot = .{ .slot = slot, .button = button, .shift = shift } };
+}
+
+test "tick: clicks in a screen and closing it are commands too" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.setPeaceful(true);
+    game.inventory.slots[0] = .of(.log, 3);
+    game.inventory.slots[1] = .of(.dirt, 5);
+
+    // no screen open: a click does nothing
+    _ = try tickWith(&game, &world, .{}, 0, 0, &.{clickCommand(.{ .inventory = 0 }, .left, false)}, 1);
+    try testing.expectEqual(Stack{}, game.cursor);
+
+    // logs into the crafting grid, dirt shift-clicked into the backpack, in one step
+    var events = try tickWith(&game, &world, .{}, 0, 0, &.{
+        .open_inventory,
+        clickCommand(.{ .inventory = 0 }, .left, false),
+        clickCommand(.{ .craft = 3 }, .left, false),
+        clickCommand(.{ .inventory = 1 }, .left, true),
+    }, 1);
+    try testing.expect(!events.closed_screen);
+    try testing.expectEqual(Stack.of(.log, 3), game.craft[3]);
+    try testing.expectEqual(Stack{}, game.inventory.slots[1]);
+    try testing.expectEqual(Stack.of(.dirt, 5), game.inventory.slots[Inventory.hotbar]);
+
+    // closing gives the grid back to the inventory
+    events = try tickWith(&game, &world, .{}, 0, 0, &.{.close_screen}, 1);
+    try testing.expect(events.closed_screen);
+    try testing.expectEqual(null, game.screen);
+    try testing.expectEqual(Stack{}, game.craft[3]);
+    try testing.expectEqual(Stack.of(.log, 3), game.inventory.slots[0]);
+    // and again does nothing
+    events = try tickWith(&game, &world, .{}, 0, 0, &.{.close_screen}, 1);
+    try testing.expect(!events.closed_screen);
+}
+
+test "tick: a teleport moves the player and keeps flying as it was" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.setPeaceful(true);
+    game.setMode(.creative);
+    game.body().setFlying(true);
+    _ = try game.applyCommands(blk: {
+        var in: input.TickInput = .{};
+        _ = in.add(.{ .teleport = .{ 100.5, 50, -20.5 } });
+        break :blk in;
+    });
+    try testing.expectEqual(Pos{ 100.5, 50, -20.5 }, game.bodyConst().motion.position);
+    try testing.expect(game.bodyConst().flying);
+    // nothing to interpolate from: the camera doesn't sweep there
+    try testing.expectEqual(Pos{ 100.5, 50, -20.5 }, game.bodyConst().motion.interpolated(0));
+
+    game.setMode(.survival);
+    _ = try tickWith(&game, &world, .{}, 0, 0, &.{.{ .teleport = .{ 0.5, 0, 0.5 } }}, 1);
+    try testing.expect(!game.bodyConst().flying);
+    try testing.expectEqual(0.5, game.bodyConst().motion.position[0]);
+}
+
+test "commands alone, while paused: settings and the hotbar change, nothing moves" {
+    var game = try Game.init(testing.allocator, .{ 0.5, 10, 0.5 });
+    defer game.deinit();
+    var in: input.TickInput = .{};
+    for ([_]input.Command{
+        .{ .set_peaceful = true },
+        .{ .set_difficulty = .hard },
+        .{ .set_mode = .creative },
+        .{ .set_flying = true },
+        .{ .set_slot = .{ .slot = 2, .item = .coal } },
+        // dropped: there is no step to act on them
+        .place,
+        .throw,
+    }) |command| try testing.expect(in.add(command));
+    const presses = try game.applyCommands(in);
+    try testing.expect(presses.use and presses.throw);
+    try testing.expect(game.peaceful);
+    try testing.expectEqual(Difficulty.hard, game.difficulty);
+    try testing.expect(game.bodyConst().flying);
+    try testing.expectEqual(Stack.of(.coal, 1), game.inventory.slots[2]);
+    try testing.expectEqual(Pos{ 0.5, 10, 0.5 }, game.bodyConst().motion.position);
+    try testing.expectEqual(0, Items.count(&game.registry));
 }

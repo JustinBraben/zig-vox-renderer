@@ -31,7 +31,16 @@ pub fn main(init: std.process.Init) !void {
     const data = try std.Io.Dir.cwd().readFileAlloc(io, args[1], gpa, .limited(1 << 30));
     defer gpa.free(data);
 
-    const first = try play(gpa, io, data);
+    const first = play(gpa, io, data) catch |err| switch (err) {
+        error.UnsupportedVersion => {
+            std.debug.print(
+                "{s} was recorded by another version of the game (this one reads version {d}); record it again\n",
+                .{ args[1], input.Recording.version },
+            );
+            return err;
+        },
+        else => return err,
+    };
     const second = try play(gpa, io, data);
     first.print();
     if (std.meta.eql(first, second)) {
@@ -103,7 +112,11 @@ fn play(gpa: std.mem.Allocator, io: std.Io, data: []const u8) !Outcome {
             try loadAround(&world, at);
             loaded_around = at;
         }
-        _ = try game.tick(&world, step.tick, step.daylight, physics_dt);
+        switch (step.kind) {
+            .tick => _ = try game.tick(&world, step.tick, step.daylight, physics_dt),
+            // the game paused (a menu open), with only settings changing
+            .commands_only => _ = try game.applyCommands(step.tick),
+        }
     }
 
     var hash: std.hash.Wyhash = .init(0);

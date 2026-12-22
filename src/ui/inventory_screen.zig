@@ -203,18 +203,6 @@ pub const Layout = struct {
 };
 
 /// A mouse button pressed at (x, y) pixels.
-pub fn click(
-    game: *Game,
-    layout: Layout,
-    x: f32,
-    y: f32,
-    button: Inventory.Button,
-    shift: bool,
-) void {
-    const ref = layout.hitTest(x, y) orelse return;
-    game.clickSlot(ref, button, shift);
-}
-
 /// A rectangle in window pixels.
 pub const Rect = struct { x: f32, y: f32, w: f32, h: f32 };
 
@@ -380,7 +368,7 @@ test "clicking moves stacks" {
     const backpack_first = for (all) |e| {
         if (std.meta.eql(e.ref, SlotRef{ .inventory = Inventory.hotbar })) break e;
     } else unreachable;
-    click(&game, layout, backpack_first.x + 2, backpack_first.y + 2, .left, false);
+    game.clickSlot(layout.hitTest(backpack_first.x + 2, backpack_first.y + 2).?, .left, false);
     try testing.expectEqual(Stack.of(.log, 2), game.cursor);
 }
 

@@ -137,10 +137,9 @@ The game only changes through `Game.tick`, once per physics step (1/60 s). Each 
 
 `zig build run -- --record-input=<file>` plays a fresh world that isn't saved, like the benchmark, and writes every step's input to `<file>` on exit. `zig build replay -- <file>` plays the steps again without a window or a GPU, twice, then prints where the player ends up and a digest of the inventory, the randomness and the entities, and fails if the two runs differ.
 
-What a replay doesn't cover yet (see the TODO list in the README):
+Everything that changes the game goes through the queue: keys and buttons while playing, clicks in the inventory and other screens and closing them, where `/tp` (or Travel) takes the player, and the pause menu's and the debug window's game settings. While a menu is open the game is paused and no physics step runs, so the commands queued then are applied on their own (`Game.applyCommands`) and recorded as commands-only steps.
 
-- The live game loads chunks on worker threads, and the replay loads them on one thread around the player. Near terrain that wasn't loaded yet, the replay can differ from what was played, though it always matches itself.
-- Clicks in the inventory and other screens, chat commands, and changes from the pause menu or the debug window go straight to the game, not through the queue, so they aren't recorded.
+What a replay doesn't cover yet (see the TODO list in the README): the live game loads chunks on worker threads, and the replay loads them on one thread around the player. Near terrain that wasn't loaded yet, the replay can differ from what was played, though it always matches itself.
 
 ## Recording the GIFs
 
