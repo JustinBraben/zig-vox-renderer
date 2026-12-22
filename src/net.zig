@@ -4,3 +4,4 @@
 pub const protocol = @import("net/protocol.zig");
 pub const Session = @import("net/Session.zig");
 pub const figures = @import("net/figures.zig");
+pub const steps = @import("net/steps.zig");

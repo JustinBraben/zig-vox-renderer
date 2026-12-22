@@ -80,6 +80,10 @@ const arena_reserve_vertices = 2 * 1024 * 1024;
 const memory_poll_frames = 60;
 /// player physics rate
 const physics_dt = 1.0 / 60.0;
+comptime {
+    // the host moves joined players by their steps, as long as these
+    std.debug.assert(physics_dt == net.steps.dt);
+}
 /// how far away blocks can be broken or placed
 const reach = Game.block_reach;
 /// chunk columns around the player's that a physics step sees (world/Area.zig): past
@@ -1288,8 +1292,10 @@ pub fn iterate(self: *App) !bool {
             size.max_y,
         );
         const wait = !area.loaded(world) and (self.bench == null or self.input_log != null);
+        const kind: game_input.Step.Kind = if (wait) .commands_only else .tick;
+        if (self.session) |session| session.addStep(kind, tick);
         if (self.input_log) |*input_log| input_log.add(world.terrain.seed, game, .{
-            .kind = if (wait) .commands_only else .tick,
+            .kind = kind,
             .daylight = daylight,
             .area = size,
             .tick = tick,
@@ -1312,6 +1318,7 @@ pub fn iterate(self: *App) !bool {
     if (!running and self.actions.len > 0) {
         var tick: game_input.TickInput = .{ .yaw = camera.yaw, .pitch = camera.pitch };
         self.actions.drainInto(&tick);
+        if (self.session) |session| session.addStep(.commands_only, tick);
         if (self.input_log) |*input_log| input_log.add(world.terrain.seed, game, .{
             .kind = .commands_only,
             .daylight = settings.daylight(),

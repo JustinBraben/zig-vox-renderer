@@ -22,6 +22,9 @@ const ClientId = protocol.ClientId;
 const Pose = protocol.Pose;
 const Edit = protocol.Edit;
 const figures = @import("figures.zig");
+const steps = @import("steps.zig");
+const game_input = @import("../game/input.zig");
+const Player = @import("../Player.zig");
 const World = @import("../world.zig").World;
 const commands = @import("../game/commands.zig");
 const Chunk = @import("../world.zig").Chunk;
@@ -87,6 +90,8 @@ const Sync = struct {
 const Client = struct {
     client: *Net.Client,
     address: std.Io.net.IpAddress,
+    /// the player's steps the host hasn't had yet (`addStep`)
+    outbox: steps.Outbox = .{},
     /// our own id, once welcomed
     you: ?ClientId = null,
     chunks_total: u32 = 0,
@@ -114,6 +119,8 @@ pub const Remote = struct {
     walk: figures.Walk = .{},
     drawn_at: ?[3]f64 = null,
     drawn_time: i64 = 0,
+    /// on the host, a joined player's body, moved by their steps
+    body: ?steps.Body = null,
 
     const history = 16;
 
@@ -301,6 +308,16 @@ pub fn sendCommand(self: *Session, line: []const u8, creative: bool) void {
     };
 }
 
+/// A joined player took a physics step (`kind` as recorded); the host moves them by
+/// it. Only for a client playing: the host moves itself, and steps before `ready` are
+/// left out (the host starts their body where they say they are).
+pub fn addStep(self: *Session, kind: game_input.Step.Kind, tick: game_input.TickInput) void {
+    switch (self.role) {
+        .client => |*c| if (c.ready) c.outbox.add(kind, tick),
+        .host => {},
+    }
+}
+
 fn ownerKey(id: ClientId) u32 {
     return @as(u32, id.index) << 16 | id.generation;
 }
@@ -351,7 +368,7 @@ pub const Outcome = enum { ok, ended };
 ///
 /// - `world: *World`
 /// - `edits: []const Edit`, the blocks the player set this frame (already set here)
-/// - `pose: Pose`, the player's
+/// - `pose: Pose`, the player's, after their last step (`addStep`)
 /// - `creative: bool` and `spawn: [3]f64`, the host's, for players who join
 /// - `time_of_day: f32`, the host's, sent to players
 /// - `fn setTimeOfDay(ctx, f32) void`: a client takes the host's
@@ -389,7 +406,18 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
             }
         },
         .message => |msg| switch (msg) {
-            .moved => |pose| if (self.remote(event.client)) |r| r.push(server.time(), pose),
+            .inputs => |inputs| {
+                const r = self.remote(event.client) orelse continue;
+                if (r.body == null) r.body = .init(ctx.creative);
+                const body = &r.body.?;
+                const moved = body.apply(ctx.world, inputs, steps.dt) catch {
+                    log.warn("{s} sent steps that don't read", .{r.name()});
+                    continue;
+                };
+                if (moved == .stale) continue;
+                if (moved == .resynced) log.debug("{s}'s body put where they say", .{r.name()});
+                r.push(server.time(), body.pose());
+            },
             .set_block => |edit| {
                 try ctx.world.setBlockAnywhere(edit.at[0], edit.at[1], edit.at[2], edit.id);
                 try self.passOn(h, edit);
@@ -458,7 +486,11 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
         try poses.append(arena, .{ .id = protocol.host_id, .pose = ctx.pose });
         for (self.players.items) |*r| {
             if (r.count == 0) continue;
-            try poses.append(arena, .{ .id = r.id, .pose = r.poses[r.count - 1].pose });
+            try poses.append(arena, .{
+                .id = r.id,
+                .pose = r.poses[r.count - 1].pose,
+                .step = if (r.body) |body| body.applied orelse 0 else 0,
+            });
         }
         server.broadcast(.sequenced, .{ .players = .{
             .time = now,
@@ -593,7 +625,10 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
             .players => |players| {
                 ctx.setTimeOfDay(players.time_of_day);
                 for (players.poses) |p| {
-                    if (c.you != null and p.id.eql(c.you.?)) continue;
+                    if (c.you != null and p.id.eql(c.you.?)) {
+                        c.outbox.ack(p.step);
+                        continue;
+                    }
                     (try self.remoteOrAdd(p.id)).push(players.time, p.pose);
                 }
             },
@@ -616,12 +651,14 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
                 log.warn("sending the skin failed: {t}", .{err});
             };
         }
-        const now = client.serverTime() orelse 0;
-        if (now - self.last_pose_ns >= pose_interval or now < self.last_pose_ns) {
-            self.last_pose_ns = now;
-            client.send(.sequenced, .{ .moved = ctx.pose }) catch |err| {
-                log.warn("sending the pose failed: {t}", .{err});
-            };
+        // every step the host lacks, each frame, so a lost one goes again with the next
+        if (c.outbox.pending().len > 0) {
+            client.send(.sequenced, .{ .inputs = .{
+                .last = c.outbox.last,
+                .steps = c.outbox.pending(),
+                .pos = ctx.pose.pos,
+                .flying = ctx.pose.flying,
+            } }) catch |err| log.warn("sending the steps failed: {t}", .{err});
         }
     }
     client.flush();
@@ -1013,4 +1050,53 @@ test "a joined player's commands are run by the host" {
     try runUntil(host_session, &host_side, client_session, &client_side, answered);
     try testing.expectEqualStrings("Commands need creative mode.", client_side.answer());
     try testing.expectEqual(null, client_side.answer_found);
+}
+
+test "the host moves a joined player by their steps, and says which it has" {
+    var host_side: TestSide = try .init(7);
+    defer host_side.deinit();
+    const host_session = try Session.host(testing.allocator, testing.io, 0);
+    defer host_session.destroy();
+    const port = host_session.status().hosting.port;
+    var client_side: TestSide = try .init(1);
+    defer client_side.deinit();
+    const client_session = try Session.join(testing.allocator, testing.io, localhost(port), "alex");
+    defer client_session.destroy();
+    try runUntil(host_session, &host_side, client_session, &client_side, struct {
+        side: *TestSide,
+        fn check(d: @This()) bool {
+            return d.side.is_ready;
+        }
+    }{ .side = &client_side });
+
+    // the player flies along, a step at a time; the first steps place their body
+    var own = Player.init(.{ 0.5, 200, 0.5 });
+    own.setFlying(true);
+    const fly: game_input.TickInput = .{ .move = .{ .forward = 1, .up = 0.5 }, .yaw = 30 };
+    for (0..2) |batch| {
+        for (0..10) |_| {
+            own.step(client_side.world, fly.move, fly.yaw, fly.pitch, steps.dt);
+            client_session.addStep(.tick, fly);
+        }
+        client_side.pose = .{
+            .pos = own.motion.position,
+            .yaw = fly.yaw,
+            .pitch = 0,
+            .flying = true,
+        };
+        // after that, a little off by their own reckoning: the host keeps its own
+        if (batch == 1) client_side.pose.pos[0] += 0.5;
+        try runUntil(host_session, &host_side, client_session, &client_side, struct {
+            session: *Session,
+            fn check(d: @This()) bool {
+                const c = &d.session.role.client;
+                return c.outbox.acked == c.outbox.last;
+            }
+        }{ .session = client_session });
+    }
+    const body = host_session.players.items[0].body.?;
+    try testing.expectEqual(20, body.applied.?);
+    try testing.expectEqual(own.motion.position, body.player.motion.position);
+    try testing.expect(body.player.flying);
+    try testing.expectEqual(0, client_session.role.client.outbox.pending().len);
 }
