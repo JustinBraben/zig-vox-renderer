@@ -184,6 +184,23 @@ pub fn build(b: *std.Build) !void {
     const run_step = b.step("run", "Run the app");
     run_step.dependOn(&run_cmd.step);
 
+    // `zig build replay -- <file>`: plays input recorded with `--record-input=<file>`
+    // again without a window (src/replay.zig), twice, and checks both come out the same
+    const replay = b.addExecutable(.{
+        .name = "replay",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/replay.zig"),
+            .target = target,
+            .optimize = optimize,
+            // as for bench_cpu below: the world names Vulkan types, nothing calls Vulkan
+            .imports = game_imports,
+        }),
+    });
+    const replay_run = b.addRunArtifact(replay);
+    replay_run.addPassthruArgs();
+    const replay_step = b.step("replay", "Play recorded input again without a window, and check it plays the same");
+    replay_step.dependOn(&replay_run.step);
+
     // `zig build bench-cpu [-- --runs=N --json=path]`: the world's loading work without a
     // window or a GPU (src/benchmarks/cpu.zig), for CI. Build with -Doptimize=ReleaseFast.
     const bench_cpu = b.addExecutable(.{

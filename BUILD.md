@@ -39,6 +39,7 @@ Add `-Doptimize=ReleaseFast` for an optimized build. The other build steps:
 | `zig build game -Dhot` | Rebuild only the game library, shaders and textures, for a running game (see [Hot reloading](#hot-reloading)) |
 | `zig build bench-cpu` | Measure the world's loading work without a window or a GPU (see [CPU benchmark and CI](#cpu-benchmark-and-ci)) |
 | `zig build test-bench` | Run the CPU benchmark's tests |
+| `zig build replay -- <file>` | Play input recorded with `--record-input` again without a window (see [Recording and replaying input](#recording-and-replaying-input)) |
 | `zig build docs` | Generate the API docs into `zig-out/docs` (see [API docs](#api-docs)) |
 
 ## Assets
@@ -129,6 +130,17 @@ CI runs it on every push and pull request (the `CPU benchmark` job). On a pull r
 What CI can't tell: GPU and frame times. Runners have no GPU, so the `Game benchmark smoke test` job only checks that `--bench=4` still starts, loads and draws with software Vulkan (lavapipe) under Xvfb; its times mean nothing. `--load-tier=low|mid|high` fixes the loading tier there, and anywhere numbers from different machines should be compared. Frame times, fly stutters and VSync still need a real machine: `--bench=fly --vsync` before and after a change.
 
 On macOS with VSync off, the GPU times include waiting for the display to take the frame (about 12 ms on a Retina screen), whatever is drawn; they only show the GPU's real work with `--vsync`, or in a small window. On an M3 Pro the game holds 120 fps at full Retina resolution with VSync on.
+
+## Recording and replaying input
+
+The game only changes through `Game.tick`, once per physics step (1/60 s). Each step gets a `TickInput`: the keys held, where the player looks, and the presses (`Command`s) queued since the last step (`src/game/input.zig`). So the same world and steps give the same game, whatever the frame rate.
+
+`zig build run -- --record-input=<file>` plays a fresh world that isn't saved, like the benchmark, and writes every step's input to `<file>` on exit. `zig build replay -- <file>` plays the steps again without a window or a GPU, twice, then prints where the player ends up and a digest of the inventory, the randomness and the entities, and fails if the two runs differ.
+
+What a replay doesn't cover yet (see the TODO list in the README):
+
+- The live game loads chunks on worker threads, and the replay loads them on one thread around the player. Near terrain that wasn't loaded yet, the replay can differ from what was played, though it always matches itself.
+- Clicks in the inventory and other screens, chat commands, and changes from the pause menu or the debug window go straight to the game, not through the queue, so they aren't recorded.
 
 ## Recording the GIFs
 

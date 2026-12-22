@@ -23,6 +23,7 @@ const Player = @import("../Player.zig");
 const Inventory = @import("Inventory.zig");
 const Items = @import("Items.zig");
 const Mobs = @import("Mobs.zig");
+const input = @import("input.zig");
 const entities = @import("entities.zig");
 const Entity = entities.Entity;
 const Registry = entities.Registry;
@@ -174,6 +175,8 @@ containers: Containers = .{},
 /// position of the chest or furnace whose screen is open
 container: ?[3]i32 = null,
 mining: ?Mining = null,
+/// the break button is down (`tick`'s `break_start` until `break_stop`): survival digs
+break_held: bool = false,
 /// where the player comes back after dying
 spawn: Pos,
 screen: ?Screen = null,
@@ -198,6 +201,28 @@ pub fn init(allocator: Allocator, spawn: Pos) !Game {
         .spawn = spawn,
         .rng = .init(0x5eed),
     };
+}
+
+/// The random state of the game and the shades, as saved with the world.
+pub const RandomState = struct {
+    game: [4]u64,
+    mobs: [4]u64,
+};
+
+/// Starts the drops' and the shades' randomness over from the world's `seed`, so a new
+/// world (or one saved before the state was) plays the same every time.
+pub fn seedRandom(self: *Game, seed: u64) void {
+    self.rng = .init(seed ^ 0x5eed);
+    self.mobs.rng = .init(seed ^ 0x5ade);
+}
+
+pub fn randomState(self: *const Game) RandomState {
+    return .{ .game = self.rng.s, .mobs = self.mobs.rng.s };
+}
+
+pub fn setRandomState(self: *Game, state: RandomState) void {
+    self.rng.s = state.game;
+    self.mobs.rng.s = state.mobs;
 }
 
 pub fn deinit(self: *Game) void {
@@ -334,6 +359,115 @@ pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
     const player = self.body();
     player.motion.velocity += ev.knock;
     player.on_ground = false;
+}
+
+/// What happened in a `tick`, for the sounds.
+pub const TickEvents = struct {
+    /// items picked up
+    picked: bool = false,
+    /// health went down, or the player died
+    hurt: bool = false,
+    died: bool = false,
+    /// a shade was hit
+    hit: bool = false,
+    /// a block was broken
+    dug: bool = false,
+    /// a block was placed
+    placed: bool = false,
+    /// food was eaten
+    ate: bool = false,
+
+    /// Adds what also happened in `other`, for the steps of one frame.
+    pub fn add(self: *TickEvents, other: TickEvents) void {
+        self.picked = self.picked or other.picked;
+        self.hurt = self.hurt or other.hurt;
+        self.died = self.died or other.died;
+        self.hit = self.hit or other.hit;
+        self.dug = self.dug or other.dug;
+        self.placed = self.placed or other.placed;
+        self.ate = self.ate or other.ate;
+    }
+};
+
+/// How far the player reaches blocks, and shades to look at.
+pub const block_reach = 5;
+/// How close a shade must be to be hit.
+pub const attack_reach = 3.5;
+
+/// One fixed step of the whole game with the player's `in`put: the commands that change
+/// settings and the hotbar, the player's movement, `step`, `stepMobs`, then breaking,
+/// placing, picking and throwing at what the player looks at after moving. Everything
+/// the game does while played goes through here, so the same `TickInput`s give the same
+/// game. `world` as for `step`, `stepMobs` and `dig`; `daylight` as for `stepMobs`.
+pub fn tick(
+    self: *Game,
+    world: anytype,
+    in: input.TickInput,
+    daylight: f32,
+    dt: f64,
+) !TickEvents {
+    var events: TickEvents = .{};
+    var clicked = false;
+    var use_held = false;
+    var pick_target = false;
+    var throw_held = false;
+    for (in.commands()) |command| switch (command) {
+        .break_start => {
+            clicked = true;
+            self.break_held = true;
+        },
+        .break_stop => self.break_held = false,
+        .place => use_held = true,
+        .pick => pick_target = true,
+        .throw => throw_held = true,
+        .select_slot => |slot| if (slot < Inventory.hotbar) {
+            self.inventory.selected = slot;
+        },
+        .scroll => |dir| self.inventory.scroll(dir),
+        .open_inventory => if (self.screen == null) self.openScreen(.inventory),
+        .toggle_fly => if (self.mode == .creative) self.body().setFlying(!self.body().flying),
+        .set_mode => |mode| self.setMode(mode),
+        .set_peaceful => |on| self.setPeaceful(on),
+    };
+
+    var move = in.move;
+    move.sprint = move.sprint and self.canSprint();
+    const health_before = self.health().points;
+    self.body().step(world, move, in.yaw, in.pitch, dt);
+    const stepped = self.step(world, dt);
+    events.picked = stepped.picked > 0;
+    events.died = stepped.died;
+    try self.stepMobs(world, daylight, dt);
+    events.hurt = events.died or self.health().points < health_before;
+
+    // what the player looks at once moved; a screen open stops them doing anything there
+    if (self.screen != null) {
+        self.break_held = false;
+        _ = try self.dig(world, null, false, false, @floatCast(dt));
+        return events;
+    }
+    const eye = self.body().eye(1);
+    const forward = math.fromDirection(in.yaw, in.pitch);
+    var target = raycast.cast(world, eye, forward, block_reach);
+    // a shade in front of the block is hit instead, and keeps the block from being dug
+    if (self.mobAt(eye, forward, block_reach)) |mob| {
+        if (target == null or mob.distance < target.?.distance) {
+            target = null;
+            if (clicked and mob.distance <= attack_reach and self.attack_timer == 0) {
+                try self.attack(mob.entity, forward);
+                events.hit = true;
+            }
+        }
+    }
+    events.dug = try self.dig(world, target, self.break_held, clicked, @floatCast(dt));
+    if (use_held and !events.dug) {
+        const fed = .{ self.hunger().points, self.health().points };
+        events.placed = try self.use(world, target);
+        events.ate = self.hunger().points > fed[0] or self.health().points > fed[1];
+    }
+    if (pick_target) if (target) |hit| self.pick(hit);
+    if (throw_held) try self.throwHeld(forward);
+    return events;
 }
 
 /// The shade the player looks at from `origin` along `dir` (unit length), within `reach`.
@@ -637,6 +771,7 @@ fn throwStack(self: *Game, forward: math.Vec3, stack: Stack) !void {
 pub fn openScreen(self: *Game, screen: Screen) void {
     self.screen = screen;
     self.mining = null;
+    self.break_held = false;
 }
 
 /// Closes the open screen, putting what's in the crafting grid and on the cursor back
@@ -1493,4 +1628,154 @@ test "shades and dropped items vanish when their time is up, the player doesn't"
     try testing.expect(!game.registry.valid(drop));
     try testing.expect(game.registry.valid(game.player));
     try testing.expectEqual(1, game.registry.alive());
+}
+
+/// One step of `in` with `commands`, looking at `yaw`, `pitch`.
+fn tickWith(
+    game: *Game,
+    world: *TestWorld,
+    move: Player.Input,
+    yaw: f32,
+    pitch: f32,
+    commands: []const input.Command,
+    daylight: f32,
+) !TickEvents {
+    var in: input.TickInput = .{ .move = move, .yaw = yaw, .pitch = pitch };
+    for (commands) |command| try testing.expect(in.add(command));
+    return game.tick(world, in, daylight, test_dt);
+}
+
+test "tick: survival digs the block looked at while the button is held, by steps" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.setPeaceful(true);
+    try world.setBlock(0, -1, 0, .dirt);
+    const down = -90;
+    const steps: usize = @intFromFloat(@ceil(breakTime(.dirt, null) / test_dt));
+
+    // let go halfway: it starts over
+    _ = try tickWith(&game, &world, .{}, 0, down, &.{.break_start}, 1);
+    for (0..steps / 2) |_| _ = try tickWith(&game, &world, .{}, 0, down, &.{}, 1);
+    _ = try tickWith(&game, &world, .{}, 0, down, &.{.break_stop}, 1);
+    try testing.expectEqual(null, game.mining);
+    try testing.expectEqual(BlockId.dirt, world.getBlock(0, -1, 0).?);
+
+    // held: broken on the step its time is up, not before
+    var events = try tickWith(&game, &world, .{}, 0, down, &.{.break_start}, 1);
+    for (1..steps - 1) |_| {
+        try testing.expect(!events.dug);
+        events = try tickWith(&game, &world, .{}, 0, down, &.{}, 1);
+    }
+    try testing.expect(!events.dug);
+    events = try tickWith(&game, &world, .{}, 0, down, &.{}, 1);
+    try testing.expect(events.dug);
+    try testing.expectEqual(BlockId.air, world.getBlock(0, -1, 0).?);
+}
+
+test "tick: commands change the hotbar, the mode and peaceful, and open the inventory" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    _ = try tickWith(&game, &world, .{}, 0, 0, &.{
+        .{ .select_slot = 4 },
+        .{ .scroll = 1 },
+        .{ .select_slot = 200 },
+        .{ .set_mode = .creative },
+        .toggle_fly,
+        .{ .set_peaceful = true },
+    }, 1);
+    try testing.expectEqual(5, game.inventory.selected);
+    try testing.expectEqual(Mode.creative, game.mode);
+    try testing.expect(game.bodyConst().flying);
+    try testing.expect(game.peaceful);
+    // back to survival, which can't fly
+    _ = try tickWith(&game, &world, .{}, 0, -90, &.{ .{ .set_mode = .survival }, .open_inventory }, 1);
+    try testing.expect(!game.bodyConst().flying);
+    try testing.expectEqual(Screen.inventory, game.screen.?);
+    // a screen open: presses do nothing to the world
+    _ = try tickWith(&game, &world, .{}, 0, -90, &.{.break_start}, 1);
+    try testing.expect(!game.break_held);
+    try testing.expectEqual(null, game.mining);
+}
+
+test "tick: creative breaks on the press and places on the next" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.setPeaceful(true);
+    game.setMode(.creative);
+    // a block in front of the eye, one away
+    try world.setBlock(0, 1, -2, .dirt);
+    var events = try tickWith(&game, &world, .{}, 0, 0, &.{ .break_start, .break_stop }, 1);
+    try testing.expect(events.dug);
+    try testing.expectEqual(BlockId.air, world.getBlock(0, 1, -2).?);
+    // the stone below, looked at from above: a block goes on top of it
+    game.inventory.selected = 0;
+    game.inventory.slots[0] = .of(.planks, 1);
+    events = try tickWith(&game, &world, .{}, 0, -60, &.{.place}, 1);
+    try testing.expect(events.placed);
+}
+
+test "tick: the same steps give the same game" {
+    var worlds: [2]TestWorld = .{ .{}, .{} };
+    defer for (&worlds) |*w| w.deinit();
+    var games: [2]Game = undefined;
+    for (&games, 0..) |*g, i| {
+        g.* = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+        g.seedRandom(42);
+        try worlds[i].setBlock(0, -1, -3, .leaves);
+        try worlds[i].setBlock(0, -1, -4, .dirt);
+    }
+    defer for (&games) |*g| g.deinit();
+
+    for (&games, &worlds) |*game, *world| {
+        // at night, so shades come; walk, jump, dig and throw on fixed steps
+        for (0..600) |i| {
+            const move: Player.Input = .{
+                .forward = if (i < 60) 1 else 0,
+                .jump = i % 90 == 0,
+                .sprint = i < 30,
+            };
+            var commands: [2]input.Command = undefined;
+            var n: usize = 0;
+            if (i == 100) {
+                commands[n] = .break_start;
+                n += 1;
+            }
+            if (i == 400) {
+                commands[n] = .break_stop;
+                n += 1;
+                commands[n] = .throw;
+                n += 1;
+            }
+            _ = try tickWith(game, world, move, @floatFromInt(i % 360), -45, commands[0..n], 0);
+        }
+    }
+    try testing.expectEqual(games[0].bodyConst().motion.position, games[1].bodyConst().motion.position);
+    try testing.expectEqual(games[0].healthConst().points, games[1].healthConst().points);
+    try testing.expectEqual(games[0].hungerConst().*, games[1].hungerConst().*);
+    try testing.expectEqual(games[0].inventory, games[1].inventory);
+    try testing.expectEqual(games[0].randomState(), games[1].randomState());
+    try testing.expectEqual(Mobs.count(&games[0].registry), Mobs.count(&games[1].registry));
+    try testing.expectEqual(Items.count(&games[0].registry), Items.count(&games[1].registry));
+    try testing.expectEqual(worlds[0].blocks.count(), worlds[1].blocks.count());
+}
+
+test "the random state comes back as saved" {
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.seedRandom(7);
+    const saved = game.randomState();
+    const first = game.rng.random().int(u64);
+    const shade_first = game.mobs.rng.random().int(u64);
+    game.setRandomState(saved);
+    try testing.expectEqual(first, game.rng.random().int(u64));
+    try testing.expectEqual(shade_first, game.mobs.rng.random().int(u64));
+    // another world's seed is another state
+    game.seedRandom(8);
+    try testing.expect(!std.meta.eql(saved, game.randomState()));
 }
