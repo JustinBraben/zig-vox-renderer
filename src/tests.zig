@@ -10,6 +10,7 @@ test {
     _ = @import("Player.zig");
     _ = @import("Settings.zig");
     _ = @import("synth.zig");
+    _ = @import("time.zig");
     _ = @import("world.zig");
     _ = @import("game.zig");
     _ = @import("net/protocol.zig");

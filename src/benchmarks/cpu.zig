@@ -13,6 +13,7 @@ const World = @import("../world.zig").World;
 const Lod = @import("../world.zig").Lod;
 const Chunk = @import("../world.zig").Chunk;
 const MeshArena = @import("../gfx.zig").MeshArena;
+const time = @import("../time.zig");
 
 const seed = 1337;
 /// enough for every scenario's meshes
@@ -71,20 +72,6 @@ const Metrics = struct {
         };
         try self.list.append(self.gpa, .{ .name = name, .unit = unit });
         try self.list.items[self.list.items.len - 1].values.append(self.gpa, value);
-    }
-};
-
-const Clock = struct {
-    io: std.Io,
-    start: std.Io.Timestamp,
-
-    fn begin(io: std.Io) Clock {
-        return .{ .io = io, .start = .now(io, .awake) };
-    }
-
-    fn ms(self: Clock) f64 {
-        const ns = @max(self.start.untilNow(self.io, .awake).nanoseconds, 0);
-        return @as(f64, @floatFromInt(ns)) / std.time.ns_per_ms;
     }
 };
 
@@ -175,7 +162,7 @@ fn settle(
     pos: @Vector(3, f64),
     config: World.Config,
     frame: *u64,
-    clock: Clock,
+    watch: time.Stopwatch,
 ) !?f64 {
     var near_ms: ?f64 = null;
     while (true) {
@@ -183,10 +170,10 @@ fn settle(
         try world.update(arena, pos, config, frame.*);
         frame.* += 1;
         if (near_ms == null and world.nearProgress(pos, near_radius, config).done()) {
-            near_ms = clock.ms();
+            near_ms = watch.ms();
         }
         if (world.settled) return near_ms;
-        if (clock.ms() > timeout_s * std.time.ms_per_s) return error.Timeout;
+        if (watch.ms() > timeout_s * std.time.ms_per_s) return error.Timeout;
     }
 }
 
@@ -198,18 +185,18 @@ fn loadSingleThread(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void
     var world = try World.init(gpa, io, seed);
     defer world.deinit();
     var frame: u64 = 0;
-    const clock: Clock = .begin(io);
-    _ = try settle(&world, &arena, start_pos, worldConfig(4), &frame, clock);
-    try metrics.add("load rd4, no workers", "ms", clock.ms());
+    const watch: time.Stopwatch = .start(io);
+    _ = try settle(&world, &arena, start_pos, worldConfig(4), &frame, watch);
+    try metrics.add("load rd4, no workers", "ms", watch.ms());
     try metrics.add(
         "gen per chunk, no workers",
         "us",
-        perChunkUs(world.stats.gen_total_ns, world.stats.gen_total),
+        time.perItemUs(world.stats.gen_total_ns, world.stats.gen_total),
     );
     try metrics.add(
         "mesh per chunk, no workers",
         "us",
-        perChunkUs(world.stats.mesh_total_ns, world.stats.mesh_total),
+        time.perItemUs(world.stats.mesh_total_ns, world.stats.mesh_total),
     );
     try addMemory(metrics, &world, &arena, 4);
 }
@@ -244,7 +231,7 @@ fn memoryFarther(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
     defer world.deinit();
     world.startWorkers(workers);
     var frame: u64 = 0;
-    _ = try settle(&world, &arena, start_pos, worldConfig(12), &frame, .begin(io));
+    _ = try settle(&world, &arena, start_pos, worldConfig(12), &frame, .start(io));
     try addMemory(metrics, &world, &arena, 12);
 }
 
@@ -256,10 +243,10 @@ fn loadOnWorkers(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
     defer world.deinit();
     world.startWorkers(workers);
     var frame: u64 = 0;
-    const clock: Clock = .begin(io);
-    const near_ms = try settle(&world, &arena, start_pos, worldConfig(8), &frame, clock);
-    try metrics.add("load rd8, 2 workers", "ms", clock.ms());
-    try metrics.add("near columns ready rd8, 2 workers", "ms", near_ms orelse clock.ms());
+    const watch: time.Stopwatch = .start(io);
+    const near_ms = try settle(&world, &arena, start_pos, worldConfig(8), &frame, watch);
+    try metrics.add("load rd8, 2 workers", "ms", watch.ms());
+    try metrics.add("near columns ready rd8, 2 workers", "ms", near_ms orelse watch.ms());
     try addMemory(metrics, &world, &arena, 8);
 }
 
@@ -274,11 +261,11 @@ fn flyOnWorkers(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
     world.startWorkers(workers);
     const config = worldConfig(6);
     var frame: u64 = 0;
-    _ = try settle(&world, &arena, start_pos, config, &frame, .begin(io));
+    _ = try settle(&world, &arena, start_pos, config, &frame, .start(io));
 
     var pos = start_pos;
     var worst_ms: f64 = 0;
-    const clock: Clock = .begin(io);
+    const watch: time.Stopwatch = .start(io);
     for (0..fly_frames) |_| {
         pos[0] += fly_step;
         try arena.retire(frame);
@@ -286,8 +273,8 @@ fn flyOnWorkers(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
         frame += 1;
         worst_ms = @max(worst_ms, world.stats.update_ms);
     }
-    _ = try settle(&world, &arena, pos, config, &frame, clock);
-    try metrics.add("fly 600 blocks rd6, 2 workers", "ms", clock.ms());
+    _ = try settle(&world, &arena, pos, config, &frame, watch);
+    try metrics.add("fly 600 blocks rd6, 2 workers", "ms", watch.ms());
     try metrics.add("fly worst update, 2 workers", "ms", worst_ms);
 }
 
@@ -308,20 +295,15 @@ fn distantTerrain(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
         .build_budget = lod_budget,
     };
     var frame: u64 = 0;
-    const clock: Clock = .begin(io);
+    const watch: time.Stopwatch = .start(io);
     while (true) {
         try arena.retire(frame);
         try lod.update(&arena, &world, start_pos, worldConfig(0), config, frame);
         frame += 1;
         if (lod.stats.pending == 0 and lod.stats.in_flight == 0 and lod.stats.tiles > 0) break;
-        if (clock.ms() > timeout_s * std.time.ms_per_s) return error.Timeout;
+        if (watch.ms() > timeout_s * std.time.ms_per_s) return error.Timeout;
     }
-    try metrics.add("distant terrain built, 2 workers", "ms", clock.ms());
-}
-
-fn perChunkUs(total_ns: u64, chunks: u64) f64 {
-    if (chunks == 0) return 0;
-    return @as(f64, @floatFromInt(total_ns)) / @as(f64, @floatFromInt(chunks)) / std.time.ns_per_us;
+    try metrics.add("distant terrain built, 2 workers", "ms", watch.ms());
 }
 
 test "median of an odd and an even number of runs" {

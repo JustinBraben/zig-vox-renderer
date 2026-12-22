@@ -13,6 +13,7 @@ const Save = @import("Save.zig");
 const Terrain = @import("Terrain.zig");
 const worms = @import("worms.zig");
 const math = @import("../math.zig");
+const time = @import("../time.zig");
 const MeshArena = @import("../gfx.zig").MeshArena;
 const VoxelPipeline = @import("../gfx.zig").VoxelPipeline;
 const vk = @import("../gfx.zig").vk;
@@ -156,12 +157,12 @@ const GenJob = struct {
 
     fn run(job: *Pool.Job, ctx: *Pool.Context) void {
         const self: *GenJob = @fieldParentPtr("job", job);
-        const start: std.Io.Timestamp = .now(ctx.io, .awake);
+        const watch: time.Stopwatch = .start(ctx.io);
         self.generate(ctx) catch |err| {
             self.err = err;
             ctx.light_queues.clear();
         };
-        self.ns = @intCast(@max(start.untilNow(ctx.io, .awake).nanoseconds, 0));
+        self.ns = watch.ns();
     }
 
     fn generate(self: *GenJob, ctx: *Pool.Context) !void {
@@ -212,7 +213,7 @@ const MeshJob = struct {
 
     fn run(job: *Pool.Job, ctx: *Pool.Context) void {
         const self: *MeshJob = @fieldParentPtr("job", job);
-        const start: std.Io.Timestamp = .now(ctx.io, .awake);
+        const watch: time.Stopwatch = .start(ctx.io);
         self.out.clear();
         mesher.meshChunk(
             ctx.allocator,
@@ -223,7 +224,7 @@ const MeshJob = struct {
         ) catch |err| {
             self.err = err;
         };
-        self.ns = @intCast(@max(start.untilNow(ctx.io, .awake).nanoseconds, 0));
+        self.ns = watch.ns();
     }
 };
 
@@ -545,15 +546,15 @@ pub fn update(
     config: Config,
     frame: u64,
 ) !void {
-    const start = self.now();
+    const update_watch: time.Stopwatch = .start(self.io);
     var gen_ns: u64 = 0;
     var mesh_ns: u64 = 0;
     self.light_ns = 0;
     defer {
-        self.stats.gen_ms = toMs(gen_ns);
-        self.stats.light_ms = toMs(self.light_ns);
-        self.stats.mesh_ms = toMs(mesh_ns);
-        self.stats.update_ms = toMs(self.since(start));
+        self.stats.gen_ms = time.toMs(f32, gen_ns);
+        self.stats.light_ms = time.toMs(f32, self.light_ns);
+        self.stats.mesh_ms = time.toMs(f32, mesh_ns);
+        self.stats.update_ms = @floatCast(update_watch.ms());
     }
 
     const center = Chunk.Pos.fromWorld(camera_pos);
@@ -572,14 +573,14 @@ pub fn update(
 
     // finished jobs
     {
-        const t = self.now();
+        const watch: time.Stopwatch = .start(self.io);
         try self.collect(arena, frame);
-        mesh_ns += self.since(t);
+        mesh_ns += watch.ns();
     }
 
     // edits first and unbudgeted, waited for so they show up this frame
     if (self.dirty.items.len > 0) {
-        const t = self.now();
+        const watch: time.Stopwatch = .start(self.io);
         var i: usize = 0;
         while (i < self.dirty.items.len) {
             const pos = self.dirty.items[i];
@@ -599,7 +600,7 @@ pub fn update(
         }
         self.pool.help(&self.main_context, false);
         try self.collect(arena, frame);
-        mesh_ns += self.since(t);
+        mesh_ns += watch.ns();
     }
 
     if (self.settled) return;
@@ -607,11 +608,11 @@ pub fn update(
     // add generated columns, up to the budget
     var generated: u32 = 0;
     {
-        const t = self.now();
+        const watch: time.Stopwatch = .start(self.io);
         while (generated < config.gen_budget and self.ready_columns.items.len > 0) {
             generated += try self.addColumn(self.ready_columns.orderedRemove(0), center, r, config);
         }
-        gen_ns += self.since(t);
+        gen_ns += watch.ns();
     }
 
     // generate one ring beyond the view distance so edge chunks have neighbors to mesh
@@ -629,9 +630,9 @@ pub fn update(
             columns_left = true;
             break;
         }
-        const t = self.now();
+        const watch: time.Stopwatch = .start(self.io);
         try self.submitColumn(column, config);
-        gen_ns += self.since(t);
+        gen_ns += watch.ns();
     }
 
     var meshed: u32 = 0;
@@ -657,9 +658,9 @@ pub fn update(
                 pending += 1;
                 continue;
             }
-            const t = self.now();
+            const watch: time.Stopwatch = .start(self.io);
             try self.submitMesh(arena, c, frame, false);
-            mesh_ns += self.since(t);
+            mesh_ns += watch.ns();
             meshed += 1;
             if (c.state == .meshing) pending += 1;
         }
@@ -668,9 +669,9 @@ pub fn update(
     // without workers, the jobs run here
     if (self.pool.workers == 0) {
         self.pool.runQueued(&self.main_context, std.math.maxInt(usize));
-        const t = self.now();
+        const watch: time.Stopwatch = .start(self.io);
         try self.collect(arena, frame);
-        mesh_ns += self.since(t);
+        mesh_ns += watch.ns();
     }
 
     self.settled = pending == 0 and !columns_left and self.gen_in_flight == 0 and
@@ -886,8 +887,8 @@ fn addColumn(self: *World, job: *GenJob, center: Chunk.Pos, r: i32, config: Conf
             return err;
         };
         added += 1;
-        const t = self.now();
-        defer self.light_ns += self.since(t);
+        const watch: time.Stopwatch = .start(self.io);
+        defer self.light_ns += watch.ns();
         if (relight) {
             if (c.light) |l| self.allocator.destroy(l);
             c.light = null;
@@ -955,7 +956,7 @@ pub fn draw(
     config: Config,
     columns: ?*const ColumnSet,
 ) void {
-    const start = self.now();
+    const watch: time.Stopwatch = .start(self.io);
     const center = Chunk.Pos.fromWorld(camera_pos);
     const r = @max(config.render_distance, 0);
     var drawn: u32 = 0;
@@ -1010,7 +1011,7 @@ pub fn draw(
     self.stats.drawn = drawn;
     self.stats.range_vertices = range_vertices;
     self.stats.drawn_vertices = vertices;
-    self.stats.draw_ms = toMs(self.since(start));
+    self.stats.draw_ms = @floatCast(watch.ms());
 }
 
 /// Queues the translucent meshes collected by the last `draw`, farthest first, into the
@@ -1022,18 +1023,6 @@ pub fn drawTranslucent(
     for (self.translucent_draws.items) |d| {
         _ = pipeline.queue(d.origin, @splat(Chunk.size), d.range, 1);
     }
-}
-
-fn now(self: *const World) std.Io.Timestamp {
-    return .now(self.io, .awake);
-}
-
-fn since(self: *const World, start: std.Io.Timestamp) u64 {
-    return @intCast(@max(start.untilNow(self.io, .awake).nanoseconds, 0));
-}
-
-fn toMs(ns: u64) f32 {
-    return @floatCast(@as(f64, @floatFromInt(ns)) / std.time.ns_per_ms);
 }
 
 fn buildOffsets(self: *World, r: i32) !void {

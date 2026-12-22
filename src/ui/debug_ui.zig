@@ -17,6 +17,7 @@ const raycast = @import("../world.zig").raycast;
 const Game = @import("../game.zig").Game;
 const Items = @import("../game.zig").Items;
 const Mobs = @import("../game.zig").Mobs;
+const time = @import("../time.zig");
 
 pub const Stats = struct {
     frame_ms: f32,
@@ -132,7 +133,10 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
         dvui.label(
             @src(),
             "avg: gen {d:.0} us/chunk, mesh {d:.0} us/chunk",
-            .{ perChunkUs(w.gen_total_ns, w.gen_total), perChunkUs(w.mesh_total_ns, w.mesh_total) },
+            .{
+                time.perItemUs(w.gen_total_ns, w.gen_total),
+                time.perItemUs(w.mesh_total_ns, w.mesh_total),
+            },
             .{},
         );
         const used_mib = @as(f64, @floatFromInt(stats.arena_used)) * 8 / (1 << 20);
@@ -541,11 +545,6 @@ pub fn draw(settings: *Settings, game: *Game, stats: Stats) Actions {
     settings.show_demo = dvui.Examples.show_demo_window;
 
     return actions;
-}
-
-pub fn perChunkUs(total_ns: u64, count: u64) f64 {
-    if (count == 0) return 0;
-    return @as(f64, @floatFromInt(total_ns)) / @as(f64, @floatFromInt(count)) / std.time.ns_per_us;
 }
 
 fn heading(src: std.builtin.SourceLocation, text: []const u8) void {

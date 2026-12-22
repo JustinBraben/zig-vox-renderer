@@ -22,7 +22,7 @@ const LoadSpeed = @import("../world.zig").LoadSpeed;
 const ViewLimit = @import("../world.zig").ViewLimit;
 const MeshArena = @import("../gfx.zig").MeshArena;
 const Settings = @import("../Settings.zig");
-const debug_ui = @import("../ui.zig").debug_ui;
+const time = @import("../time.zig");
 
 const Bench = @This();
 
@@ -203,7 +203,7 @@ fn limitFrame(
             l.printSummary(.memory);
             return true;
         }
-        l.load_ms = @as(f64, @floatFromInt(now_ns - start)) / std.time.ns_per_ms;
+        l.load_ms = time.toMs(f64, now_ns - start);
         l.frames = 1;
         return false;
     }
@@ -367,13 +367,13 @@ pub fn frame(
         return false;
     };
     if (self.frames == 0 and self.load_ms == 0) {
-        const since_ms = @as(f64, @floatFromInt(now_ns - start)) / std.time.ns_per_ms;
+        const since_ms = time.toMs(f64, now_ns - start);
         if (self.near_ms == null and near.done()) self.near_ms = since_ms;
         if (self.lod_ms == null and lod.pending == 0 and lod.in_flight == 0 and lod.tiles > 0) {
             self.lod_ms = since_ms;
         }
         if (isLoading(stats, lod)) return false;
-        self.load_ms = @as(f64, @floatFromInt(now_ns - start)) / std.time.ns_per_ms;
+        self.load_ms = time.toMs(f64, now_ns - start);
         return false;
     }
     self.frames += 1;
@@ -414,10 +414,10 @@ pub fn frame(
             counts.occluded,
         },
     );
-    const gen_us = debug_ui.perChunkUs(stats.gen_total_ns, stats.gen_total);
-    const mesh_us = debug_ui.perChunkUs(stats.mesh_total_ns, stats.mesh_total);
-    const gen_ms = @as(f64, @floatFromInt(stats.gen_total_ns)) / std.time.ns_per_ms;
-    const mesh_ms = @as(f64, @floatFromInt(stats.mesh_total_ns)) / std.time.ns_per_ms;
+    const gen_us = time.perItemUs(stats.gen_total_ns, stats.gen_total);
+    const mesh_us = time.perItemUs(stats.mesh_total_ns, stats.mesh_total);
+    const gen_ms = time.toMs(f64, stats.gen_total_ns);
+    const mesh_ms = time.toMs(f64, stats.mesh_total_ns);
     std.debug.print(
         "bench: gen {d} chunks, {d:.1} us/chunk ({d:.0} ms total)\n",
         .{ stats.gen_total, gen_us, gen_ms },

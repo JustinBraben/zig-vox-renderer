@@ -2,6 +2,7 @@
 //! phase and GPU section times in a ring buffer. Free of dvui and Vulkan, so tested.
 
 const std = @import("std");
+const time = @import("../time.zig");
 
 /// GPU sections timed by gfx/GpuTimer.zig: uploads, cull, world, scene, ui, pyramid.
 pub const gpu_sections = 6;
@@ -48,7 +49,7 @@ pub const PhaseTimer = struct {
     }
 
     pub fn lap(self: *PhaseTimer, phase: Phase, now_ns: i128) void {
-        self.cpu[@backingInt(phase)] += @floatCast(@as(f64, @floatFromInt(now_ns - self.last_ns)) / std.time.ns_per_ms);
+        self.cpu[@backingInt(phase)] += time.toMs(f32, now_ns - self.last_ns);
         self.last_ns = now_ns;
     }
 

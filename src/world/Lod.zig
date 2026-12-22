@@ -19,6 +19,7 @@ const Terrain = @import("Terrain.zig");
 const World = @import("World.zig");
 const Pool = @import("Pool.zig");
 const math = @import("../math.zig");
+const time = @import("../time.zig");
 const MeshArena = @import("../gfx.zig").MeshArena;
 const VoxelPipeline = @import("../gfx.zig").VoxelPipeline;
 const vk = @import("../gfx.zig").vk;
@@ -257,8 +258,8 @@ pub fn update(
     config: Config,
     frame: u64,
 ) !void {
-    const start = self.now();
-    defer self.stats.update_ms = toMs(self.since(start));
+    const watch: time.Stopwatch = .start(self.io);
+    defer self.stats.update_ms = @floatCast(watch.ms());
     std.debug.assert(config.max_level >= 1);
 
     const center = Chunk.Pos.fromWorld(camera_pos);
@@ -440,7 +441,7 @@ pub fn draw(
     camera_pos: @Vector(3, f64),
     frustum: ?math.Frustum,
 ) void {
-    const start = self.now();
+    const watch: time.Stopwatch = .start(self.io);
     var drawn: u32 = 0;
     var vertices: u64 = 0;
     for (self.leaves.items) |key| {
@@ -466,19 +467,7 @@ pub fn draw(
     }
     self.stats.drawn = drawn;
     self.stats.drawn_vertices = vertices;
-    self.stats.draw_ms = toMs(self.since(start));
-}
-
-fn now(self: *const Lod) std.Io.Timestamp {
-    return .now(self.io, .awake);
-}
-
-fn since(self: *const Lod, start: std.Io.Timestamp) u64 {
-    return @intCast(@max(start.untilNow(self.io, .awake).nanoseconds, 0));
-}
-
-fn toMs(ns: u64) f32 {
-    return @floatCast(@as(f64, @floatFromInt(ns)) / std.time.ns_per_ms);
+    self.stats.draw_ms = @floatCast(watch.ms());
 }
 
 // Tile meshing

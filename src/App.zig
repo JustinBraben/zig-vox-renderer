@@ -46,6 +46,7 @@ const raycast = @import("world.zig").raycast;
 const Player = @import("Player.zig");
 const Camera = @import("Camera.zig");
 const Settings = @import("Settings.zig");
+const time = @import("time.zig");
 const Bench = @import("benchmarks.zig").Bench;
 const Record = @import("benchmarks.zig").Record;
 const controls = @import("controls.zig");
@@ -1212,7 +1213,7 @@ pub fn iterate(self: *App) !bool {
     const dt_ms: f32 = if (self.record) |*record|
         record.takeStep()
     else
-        @floatCast(@as(f64, @floatFromInt(now_ns - self.last_frame_ns)) / std.time.ns_per_ms);
+        time.toMs(f32, now_ns - self.last_frame_ns);
     self.frame_ms = if (self.frame_ms == 0) dt_ms else self.frame_ms * 0.95 + dt_ms * 0.05;
     self.last_frame_ns = now_ns;
     self.phases.lap(.wait, now_ns);
