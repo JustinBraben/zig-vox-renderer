@@ -12,9 +12,11 @@
 //!
 //! Recorded input file (`--record-input`, played back by `zig build replay`), little
 //! endian: "VOXI", u32 version, u64 world seed, the player's start: f64 x, y, z, the
-//! spawn point's f64 x, y, z, u8 creative, flying, peaceful, difficulty; then per step: f32
-//! daylight, then the `TickInput`: f32 forward, right, up, fly speed, yaw, pitch, u8
-//! flags (1 jump, 2 sprint), u8 command count, then per command u8 tag, u8 payload.
+//! spawn point's f64 x, y, z, u8 creative, flying, peaceful, difficulty. Then per step:
+//! u8 kind (0 a physics step, 1 commands only), f32 daylight, the area seen: u8 radius,
+//! i8 lowest and highest chunk layer; then the `TickInput`: f32 forward, right, up, fly
+//! speed, yaw, pitch, u8 flags (1 jump, 2 sprint), u8 command count, then per command a
+//! u8 tag and its payload (`Command.write`).
 
 const std = @import("std");
 const Player = @import("../Player.zig");
@@ -299,8 +301,9 @@ pub const ActionQueue = struct {
 /// player starts in it.
 pub const Recording = struct {
     pub const magic = "VOXI";
-    /// version 1 had a byte for every command's payload, and no step kinds
-    pub const version = 2;
+    /// version 1 had a byte for every command's payload, and no step kinds; version 2 no
+    /// step areas
+    pub const version = 3;
 
     /// the world the input was played in
     seed: u64,
@@ -346,22 +349,37 @@ pub const Recording = struct {
     }
 };
 
-/// One recorded step: the player's input, and the daylight the shades saw.
+/// One recorded step: the player's input, the daylight the shades saw, and how much of
+/// the world the step saw (world/Area.zig).
 pub const Step = struct {
     pub const Kind = enum(u8) {
-        /// a physics step: `Game.tick`
+        /// a physics step: `Game.tick`, its area all loaded
         tick,
-        /// only the commands, while the game is paused: `Game.applyCommands`
+        /// only the commands (`Game.applyCommands`): the game paused, or its area not
+        /// all loaded yet
         commands_only,
+    };
+
+    /// The size of the area around the player's chunk column that a step sees.
+    pub const AreaSize = struct {
+        /// in chunk columns
+        radius: u8 = 3,
+        /// the chunk layers, inclusive
+        min_y: i8 = -2,
+        max_y: i8 = 7,
     };
 
     kind: Kind = .tick,
     daylight: f32,
+    area: AreaSize = .{},
     tick: TickInput,
 
     pub fn write(self: *const Step, out: *std.Io.Writer) std.Io.Writer.Error!void {
         try out.writeByte(@backingInt(self.kind));
         try out.writeInt(u32, @bitCast(self.daylight), .little);
+        try out.writeByte(self.area.radius);
+        try out.writeByte(@bitCast(self.area.min_y));
+        try out.writeByte(@bitCast(self.area.max_y));
         try self.tick.write(out);
     }
 
@@ -373,10 +391,17 @@ pub const Step = struct {
             error.ReadFailed => return error.ReadFailed,
         };
         const bits = try in.takeInt(u32, .little);
+        const area: AreaSize = .{
+            .radius = try in.takeByte(),
+            .min_y = @bitCast(try in.takeByte()),
+            .max_y = @bitCast(try in.takeByte()),
+        };
+        if (area.min_y > area.max_y) return error.BadCommand;
         const tick = (try TickInput.read(in)) orelse return error.EndOfStream;
         return .{
             .kind = std.enums.fromInt(Kind, kind) orelse return error.BadCommand,
             .daylight = @bitCast(bits),
+            .area = area,
             .tick = tick,
         };
     }
@@ -453,7 +478,12 @@ test "recorded steps read back the same" {
     var out: std.Io.Writer = .fixed(&buf);
     try header.writeHeader(&out);
     try (Step{ .daylight = 0.25, .tick = a }).write(&out);
-    try (Step{ .kind = .commands_only, .daylight = 1, .tick = b }).write(&out);
+    try (Step{
+        .kind = .commands_only,
+        .daylight = 1,
+        .area = .{ .radius = 1, .min_y = -4, .max_y = 0 },
+        .tick = b,
+    }).write(&out);
 
     var in: std.Io.Reader = .fixed(out.buffered());
     try testing.expectEqual(header, try Recording.readHeader(&in));
@@ -462,6 +492,7 @@ test "recorded steps read back the same" {
     try testing.expect(first.tick.eql(a));
     const second = (try Step.read(&in)).?;
     try testing.expectEqual(Step.Kind.commands_only, second.kind);
+    try testing.expectEqual(Step.AreaSize{ .radius = 1, .min_y = -4, .max_y = 0 }, second.area);
     try testing.expect(second.tick.eql(b));
     try testing.expectEqual(null, try Step.read(&in));
 }
@@ -490,6 +521,6 @@ test "a damaged recording is an error" {
     in = .fixed(out.buffered());
     try testing.expectError(error.BadCommand, TickInput.read(&in));
     // an old version
-    var old: std.Io.Reader = .fixed("VOXI\x01\x00\x00\x00");
+    var old: std.Io.Reader = .fixed("VOXI\x02\x00\x00\x00");
     try testing.expectError(error.UnsupportedVersion, Recording.readHeader(&old));
 }

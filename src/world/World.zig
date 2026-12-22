@@ -428,6 +428,11 @@ pub fn isWater(self: *const World, x: i32, y: i32, z: i32) bool {
     return self.blockOrTerrain(x, y, z) == .water;
 }
 
+/// The block the terrain generates at (x, y, z), loaded or not, edits aside.
+pub fn generatedBlock(self: *const World, x: i32, y: i32, z: i32) BlockId {
+    return self.terrain.block(x, y, z);
+}
+
 fn blockOrTerrain(self: *const World, x: i32, y: i32, z: i32) BlockId {
     return self.getBlock(x, y, z) orelse self.terrain.block(x, y, z);
 }

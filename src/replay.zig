@@ -3,22 +3,19 @@
 //! and says whether both came out the same, which they should: the game only changes
 //! through `Game.tick` (game/input.zig).
 //!
-//! The world is generated from the recording's seed on this thread, the chunks around
-//! the player before each step, always in the same order. The game played live loaded
-//! its chunks on worker threads instead, so where the player went near terrain that
-//! wasn't loaded yet, the replay can differ from what was played (see the README TODO).
+//! The world is generated from the recording's seed on this thread, before each step
+//! the area around the player it saw (world/Area.zig), always in the same order. The
+//! game played live loaded its chunks on worker threads, but each of its steps saw only
+//! that area, all of it loaded, and waited where it wasn't (recorded as commands-only
+//! steps), so the replay sees the same blocks.
 
 const std = @import("std");
 const World = @import("world.zig").World;
-const Chunk = @import("world.zig").Chunk;
+const Area = @import("world.zig").Area;
 const Game = @import("game.zig").Game;
 const input = @import("game.zig").input;
 
 const physics_dt = 1.0 / 60.0;
-/// chunks loaded around the player's, sideways
-const load_radius = 2;
-/// and up and down
-const load_height = 1;
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
@@ -60,7 +57,7 @@ const Outcome = struct {
     hunger: u32,
     creative: bool,
     selected: usize,
-    /// a hash of the inventory, the random state, and the shades and items about
+    /// `Game.digest`
     digest: u64,
 
     fn print(self: Outcome) void {
@@ -100,36 +97,28 @@ fn play(gpa: std.mem.Allocator, io: std.Io, data: []const u8) !Outcome {
     game.seedRandom(header.seed);
 
     var steps: u64 = 0;
-    var loaded_around: ?Chunk.Pos = null;
+    var loaded: ?Area = null;
     while (try input.Step.read(&in)) |step| : (steps += 1) {
-        const p = game.bodyConst().motion.position;
-        const at = Chunk.Pos.fromBlock(
-            @intFromFloat(@floor(p[0])),
-            @intFromFloat(@floor(p[1])),
-            @intFromFloat(@floor(p[2])),
-        );
-        if (loaded_around == null or !std.meta.eql(loaded_around.?, at)) {
-            try loadAround(&world, at);
-            loaded_around = at;
-        }
         switch (step.kind) {
-            .tick => _ = try game.tick(&world, step.tick, step.daylight, physics_dt),
+            .tick => {
+                const area = Area.around(
+                    game.bodyConst().motion.position,
+                    step.area.radius,
+                    step.area.min_y,
+                    step.area.max_y,
+                );
+                if (loaded == null or !std.meta.eql(loaded.?, area)) {
+                    try area.load(&world);
+                    loaded = area;
+                }
+                const view: Area.View(*World) = .{ .inner = &world, .area = area };
+                _ = try game.tick(view, step.tick, step.daylight, physics_dt);
+            },
             // the game paused (a menu open), with only settings changing
             .commands_only => _ = try game.applyCommands(step.tick),
         }
     }
 
-    var hash: std.hash.Wyhash = .init(0);
-    for (game.inventory.slots ++ game.inventory.armor) |slot| {
-        hash.update(std.mem.asBytes(&@backingInt(slot.item)));
-        hash.update(std.mem.asBytes(&slot.count));
-        hash.update(std.mem.asBytes(&slot.durability));
-    }
-    const random = game.randomState();
-    hash.update(std.mem.sliceAsBytes(&random.game));
-    hash.update(std.mem.sliceAsBytes(&random.mobs));
-    const alive: u64 = game.registry.alive();
-    hash.update(std.mem.asBytes(&alive));
     const player = game.bodyConst();
     return .{
         .steps = steps,
@@ -138,22 +127,6 @@ fn play(gpa: std.mem.Allocator, io: std.Io, data: []const u8) !Outcome {
         .hunger = @intCast(game.hungerConst().points),
         .creative = game.mode == .creative,
         .selected = game.inventory.selected,
-        .digest = hash.final(),
+        .digest = game.digest(),
     };
-}
-
-/// Generates the chunks around `center` that aren't yet, in a fixed order.
-fn loadAround(world: *World, center: Chunk.Pos) !void {
-    var dy: i32 = -load_height;
-    while (dy <= load_height) : (dy += 1) {
-        var dz: i32 = -load_radius;
-        while (dz <= load_radius) : (dz += 1) {
-            var dx: i32 = -load_radius;
-            while (dx <= load_radius) : (dx += 1) {
-                const pos = center.offset(dx, dy, dz);
-                if (world.chunks.contains(pos)) continue;
-                try world.generateChunk(pos);
-            }
-        }
-    }
 }
