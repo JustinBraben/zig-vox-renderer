@@ -171,7 +171,7 @@ pub fn turnYaw(self: *const Bench) ?f32 {
     return @as(f32, @floatFromInt(l.frames -| settle_frames)) * 360 / turn_frames;
 }
 
-fn isLoading(stats: *const World.Stats, lod: *const Lod.Stats) bool {
+pub fn isLoading(stats: *const World.Stats, lod: *const Lod.Stats) bool {
     return stats.pending > 0 or stats.gen_jobs > 0 or stats.mesh_jobs > 0 or
         stats.generated_this_frame > 0 or stats.meshed_this_frame > 0 or
         lod.pending > 0 or lod.built_this_frame > 0;
@@ -257,10 +257,15 @@ pub fn flying(self: *const Bench) bool {
     return self.fly_start_ns != null;
 }
 
-/// Weaves left and right of the start direction, 60° either way every 5 s.
+/// Where the flight looks: weaves left and right of the start direction, 60° either way every 5 s.
 pub fn flyYaw(self: *const Bench, now_ns: i128) f32 {
     const start = self.fly_start_ns orelse return 0;
     const t: f32 = @floatCast(@as(f64, @floatFromInt(now_ns - start)) / std.time.ns_per_s);
+    return weaveYaw(t);
+}
+
+/// `flyYaw`, `t` seconds into the flight.
+pub fn weaveYaw(t: f32) f32 {
     return 60 * @sin(t * 2 * std.math.pi / 5);
 }
 

@@ -2,6 +2,8 @@
 
 Voxel renderer written in Zig, using Vulkan 1.3 (dynamic rendering), SDL3 and dvui for the debug UI. The title and pause menus are drawn by the game's own shaders, with a signed-distance font.
 
+![Snowy mountains and a pine forest at sunrise](docs/media/landscape.png)
+
 ## Build and run
 
 You will need Zig 0.17.1 and `glslc` (from the Vulkan SDK) on your `PATH`. Then:
@@ -13,6 +15,18 @@ zig build run
 See [BUILD.md](BUILD.md) for the macOS setup, the other build steps, hot reloading and benchmarks.
 
 The game starts on a title screen over the world you played last. Pick one of your saved worlds (most recently played first), or make a new one: type a seed or roll a random one, and choose survival or creative.
+
+![The title screen, turning once around over a mountain valley](docs/media/title.gif)
+
+*The title screen looks around slowly behind the menu (sped up here; a full turn takes three minutes).*
+
+The sun, the sky and the light change with the time of day, with stars at night:
+
+![A day and a night passing over the mountains](docs/media/day-night.gif)
+
+![Stars over the mountains after sunset](docs/media/night.png)
+
+[BUILD.md](BUILD.md#recording-the-gifs) tells how to make these again.
 
 ## Controls
 
@@ -240,4 +254,3 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
 | [x] | ~~Render distance that fits the machine: a mesh buffer that grows, no holes when it is full, and `--bench=limit`~~ | eee7ff2 |
-| [x] | ~~CPU benchmark (`zig build bench-cpu`) in CI, compared against the base branch; game benchmark smoke test~~ | b8ce547 |

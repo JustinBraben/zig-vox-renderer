@@ -17,5 +17,8 @@ libs/
 
 imgui.ini
 
+# frames of `--record`, before they are made into GIFs
+recording/
+
 # player skins: other people's work, fetched with `zig build skin`; never committed
 assets/skins/

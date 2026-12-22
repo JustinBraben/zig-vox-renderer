@@ -14,18 +14,26 @@ handle: vk.SwapchainKHR = .null,
 surface_format: vk.SurfaceFormatKHR,
 extent: vk.Extent2D,
 vsync: bool,
+/// the images can be copied from, for `--record`
+readable: bool,
 
 images: []vk.Image = &.{},
 image_views: []vk.ImageView = &.{},
 /// Indexed by swapchain image, signaled by the frame's submit and waited on by present.
 render_finished: []vk.Semaphore = &.{},
 
-pub fn init(ctx: *const VulkanContext, extent: vk.Extent2D, vsync: bool) !Swapchain {
+pub fn init(
+    ctx: *const VulkanContext,
+    extent: vk.Extent2D,
+    vsync: bool,
+    readable: bool,
+) !Swapchain {
     var self: Swapchain = .{
         .ctx = ctx,
         .surface_format = try chooseSurfaceFormat(ctx),
         .extent = extent,
         .vsync = vsync,
+        .readable = readable,
     };
     try self.create(extent);
     return self;
@@ -65,6 +73,9 @@ fn create(self: *Swapchain, requested: vk.Extent2D) !void {
             capabilities.max_image_extent.height,
         ),
     };
+    if (self.readable and !capabilities.supported_usage_flags.transfer_src) {
+        return error.SwapchainNotReadable;
+    }
     // e.g. minimized on Windows; caller should wait and retry
     if (self.extent.width == 0 or self.extent.height == 0) return error.ZeroExtent;
 
@@ -81,7 +92,11 @@ fn create(self: *Swapchain, requested: vk.Extent2D) !void {
         .image_extent = self.extent,
         .image_array_layers = 1,
         // transfer destination: the world is blitted in below 100% render scale
-        .image_usage = .{ .color_attachment = true, .transfer_dst = true },
+        .image_usage = .{
+            .color_attachment = true,
+            .transfer_dst = true,
+            .transfer_src = self.readable,
+        },
         .image_sharing_mode = if (concurrent) .concurrent else .exclusive,
         .queue_family_index_count = if (concurrent) 2 else 0,
         .p_queue_family_indices = &.{ ctx.graphics_queue_index, ctx.present_queue_index },

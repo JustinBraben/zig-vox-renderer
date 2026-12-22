@@ -47,6 +47,7 @@ const Player = @import("Player.zig");
 const Camera = @import("Camera.zig");
 const Settings = @import("Settings.zig");
 const Bench = @import("benchmarks.zig").Bench;
+const Record = @import("benchmarks.zig").Record;
 const controls = @import("controls.zig");
 const debug_ui = @import("ui.zig").debug_ui;
 const perf = @import("ui.zig").perf;
@@ -116,6 +117,8 @@ assets: Assets,
 settings: Settings,
 sounds: Sounds,
 bench: ?Bench,
+/// `--record`: saves the frames of a scene, on its own clock and without input
+record: ?Record,
 
 // Vulkan
 ctx: VulkanContext,
@@ -263,10 +266,12 @@ pub fn init(
     self.assets = try Assets.init(io, gpa);
     errdefer self.assets.deinit();
 
+    self.record = try Record.parseArgs(args);
+    const window_size: [2]c_int = if (self.record != null) Record.window_size else .{ 1600, 900 };
     self.window = c.SDL_CreateWindow(
         "zig-vox-renderer",
-        1600,
-        900,
+        window_size[0],
+        window_size[1],
         c.SDL_WINDOW_VULKAN | c.SDL_WINDOW_RESIZABLE | c.SDL_WINDOW_HIGH_PIXEL_DENSITY,
     ) orelse {
         log.err("SDL_CreateWindow failed: {s}", .{c.SDL_GetError()});
@@ -296,8 +301,10 @@ pub fn init(
     for (args) |arg| {
         if (std.mem.eql(u8, arg, "--vsync")) self.settings.vsync = true;
     }
-    // the benchmark always starts from fresh terrain, and doesn't save
-    self.saves_dir = if (self.bench == null) openSavesDir(io, gpa) else null;
+    // recordings don't run in real time, so they needn't wait for the display
+    if (self.record != null) self.settings.vsync = false;
+    // the benchmark and recordings always start from fresh terrain, and don't save
+    self.saves_dir = if (self.bench == null and self.record == null) openSavesDir(io, gpa) else null;
     errdefer if (self.saves_dir) |dir| dir.close(io);
 
     // Vulkan setup
@@ -310,7 +317,12 @@ pub fn init(
         self.ctx.properties.limits.non_coherent_atom_size,
     ) orelse return error.NoCompatibleMemoryType;
 
-    self.swapchain = try Swapchain.init(&self.ctx, windowExtent(self.window), self.settings.vsync);
+    self.swapchain = try Swapchain.init(
+        &self.ctx,
+        windowExtent(self.window),
+        self.settings.vsync,
+        self.record != null,
+    );
     errdefer self.swapchain.deinit();
 
     self.depth = try DepthBuffer.init(device, memory, self.swapchain.extent);
@@ -482,14 +494,14 @@ pub fn init(
     errdefer self.win.deinit();
 
     // the title screen first (not for the benchmark), over the world played last
-    self.menu.screen = if (self.bench == null) .title else null;
+    self.menu.screen = if (!self.worldOnly()) .title else null;
     self.menu.worlds = listWorlds(io, gpa, self.saves_dir);
     errdefer gpa.free(self.menu.worlds);
     self.menu.new_seed = menu_ui.seedFrom(self.backend.nanoTime());
     self.bindings = loadControls(io, gpa, self.saves_dir);
     // the first frame remakes the swapchain if VSync or the render scale differ; the
-    // benchmark keeps the settings its arguments gave
-    if (self.bench == null) self.settings.applyGraphics(loadGraphics(io, gpa, self.saves_dir));
+    // benchmark and recordings keep the settings their arguments gave
+    if (self.bench == null and self.record == null) self.settings.applyGraphics(loadGraphics(io, gpa, self.saves_dir));
     self.menu.skins = self.assets.listSkins() catch |err| blk: {
         log.err("listing assets/skins failed: {t}", .{err});
         break :blk &.{};
@@ -533,7 +545,7 @@ pub fn init(
     self.game = try Game.init(gpa, spawnPoint(&self.world));
     errdefer self.game.deinit();
     self.camera = .{ .position = self.game.body().eye(1) };
-    if (self.bench != null) {
+    if (self.worldOnly()) {
         self.game.setMode(.creative);
         const player = self.game.body();
         player.* = .init(self.game.spawn + @Vector(3, f64){ 0, 40, 0 });
@@ -542,12 +554,21 @@ pub fn init(
     } else {
         restorePlayer(&self.world, &self.camera, &self.settings, &self.game);
     }
-    self.in_world = self.bench != null;
+    if (self.record) |record| {
+        self.game.setPeaceful(true);
+        if (record.scene == .fly) self.liftOverMountains();
+        if (record.scene == .title) {
+            const player = self.game.body();
+            player.* = .init(self.game.spawn + @Vector(3, f64){ 0, Record.title_height, 0 });
+            self.camera.position = player.eye(1);
+        }
+    }
+    self.in_world = self.worldOnly();
     self.autostart = .none;
     self.view_mode = .first;
     self.own_walk = .{};
     self.own_feet = self.game.bodyConst().motion.position;
-    if (self.bench == null) for (args) |arg| {
+    if (self.bench == null and self.record == null) for (args) |arg| {
         if (std.mem.eql(u8, arg, "--host")) {
             self.autostart = .host_play;
         } else if (std.mem.startsWith(u8, arg, "--join=")) {
@@ -622,6 +643,7 @@ pub fn deinit(self: *App) void {
     const device = self.ctx.device;
     // wait for the GPU before anything is destroyed
     device.deviceWaitIdle() catch {};
+    if (self.record) |*record| record.deinit();
     // saved again on the way out, and every `autosave_interval_ns`
     if (self.in_world and self.savesLocally()) saveGame(
         &self.world,
@@ -985,6 +1007,21 @@ fn destroyFrame(device: vk.DeviceProxy, frame: Frame) void {
     device.destroyFence(frame.in_flight, null);
 }
 
+/// Whether only the world is shown, without the title screen, the menus and the HUD: in
+/// the benchmarks and the recordings of the world.
+fn worldOnly(self: *const App) bool {
+    if (self.record) |record| return record.scene != .title;
+    return self.bench != null;
+}
+
+/// Moves the flying player high enough to clear the mountains.
+fn liftOverMountains(self: *App) void {
+    const body = self.game.body();
+    const p = body.motion.position;
+    body.* = .init(.{ p[0], @max(p[1], 170), p[2] });
+    body.setFlying(true);
+}
+
 /// Runs one frame: input, physics, the world update, drawing and the menus. Returns
 /// false when the game should quit.
 pub fn iterate(self: *App) !bool {
@@ -1001,6 +1038,9 @@ pub fn iterate(self: *App) !bool {
 
     var event: c.SDL_Event = undefined;
     while (c.SDL_PollEvent(&event)) {
+        // a recording can't be disturbed, only closed
+        if (self.record != null and event.type != c.SDL_EVENT_QUIT and
+            event.type != c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) continue;
         // while playing or in the inventory, input belongs to the game rather than dvui;
         // in a menu, to the menu
         const in_screen = game.screen != null;
@@ -1169,7 +1209,10 @@ pub fn iterate(self: *App) !bool {
     try device.resetFences(&.{frame.in_flight});
 
     const now_ns = self.backend.nanoTime();
-    const dt_ms: f32 = @floatCast(@as(f64, @floatFromInt(now_ns - self.last_frame_ns)) / std.time.ns_per_ms);
+    const dt_ms: f32 = if (self.record) |*record|
+        record.takeStep()
+    else
+        @floatCast(@as(f64, @floatFromInt(now_ns - self.last_frame_ns)) / std.time.ns_per_ms);
     self.frame_ms = if (self.frame_ms == 0) dt_ms else self.frame_ms * 0.95 + dt_ms * 0.05;
     self.last_frame_ns = now_ns;
     self.phases.lap(.wait, now_ns);
@@ -1185,10 +1228,16 @@ pub fn iterate(self: *App) !bool {
     } else if (b.turnYaw()) |yaw| {
         camera.yaw = yaw;
     };
+    if (self.record) |*record| {
+        if (record.scene == .fly) input = .{ .forward = 1, .fly_speed = Bench.fly_speed };
+        if (record.scene != .title) camera.pitch = 0;
+        camera.yaw = record.yaw();
+        if (record.timeOfDay()) |hours| settings.time_of_day = hours;
+    }
     // the player waits on the loading screen, so they don't fall into missing terrain
     const running = menu.screen == null and self.loading == null;
     if (running) self.physics_time += @min(dt_ms / 1000, 0.25);
-    if (menu.screen == .title) camera.yaw = @mod(camera.yaw + @min(dt_ms, 250) / 1000 * title_turn_speed, 360);
+    if (menu.screen == .title and self.record == null) camera.yaw = @mod(camera.yaw + @min(dt_ms, 250) / 1000 * title_turn_speed, 360);
     if (settings.day_cycle and running) {
         const hours = @min(dt_ms, 250) / 1000 / (settings.day_minutes * 60) * 24;
         settings.time_of_day = @mod(settings.time_of_day + hours, 24);
@@ -1348,6 +1397,10 @@ pub fn iterate(self: *App) !bool {
         }, self.loading != null);
     }
 
+    const capture = if (self.record) |*record| record.ready(
+        self.loading != null or Bench.isLoading(&world.stats, &self.lod.stats),
+    ) else false;
+
     const swap_extent = self.swapchain.extent;
     const aspect = @as(f32, @floatFromInt(swap_extent.width)) / @as(f32, @floatFromInt(swap_extent.height));
     // seen from the eye, or from behind or in front of the player in third person
@@ -1395,7 +1448,7 @@ pub fn iterate(self: *App) !bool {
     }
     const crack_range = batch.since(crack_first);
     const hud_first = batch.len;
-    if (self.bench == null and menu.screen != .title) hud.build(&batch, @floatFromInt(swap_extent.width), @floatFromInt(swap_extent.height), .{
+    if (!self.worldOnly() and menu.screen != .title) hud.build(&batch, @floatFromInt(swap_extent.width), @floatFromInt(swap_extent.height), .{
         .inventory = &game.inventory,
         .survival = game.mode == .survival,
         .health = game.health().points,
@@ -1412,7 +1465,7 @@ pub fn iterate(self: *App) !bool {
     var cursor_first: u32 = batch.len;
     // names: the block looked at, or the stack under the mouse in a screen
     var ui_vertices = self.ui_pipeline.batch(frame_index);
-    if (self.bench == null) {
+    if (!self.worldOnly()) {
         const width: f32 = @floatFromInt(swap_extent.width);
         const height: f32 = @floatFromInt(swap_extent.height);
         var ui: widgets.Ui = .{
@@ -1483,7 +1536,7 @@ pub fn iterate(self: *App) !bool {
         var mx: f32 = 0;
         var my: f32 = 0;
         _ = c.SDL_GetMouseState(&mx, &my);
-        self.ui_input.mouse = .{ mx * density, my * density };
+        self.ui_input.mouse = if (self.record == null) .{ mx * density, my * density } else .{ -1, -1 };
         menu.peaceful = game.peaceful;
         menu.difficulty = game.difficulty;
         const width: f32 = @floatFromInt(swap_extent.width);
@@ -1725,7 +1778,7 @@ pub fn iterate(self: *App) !bool {
         } else null,
         .load_speed = &self.load_speed,
     });
-    if (self.bench == null and menu.screen == null) perf.draw(&self.perf_history, &settings.show_perf);
+    if (!self.worldOnly() and menu.screen == null) perf.draw(&self.perf_history, &settings.show_perf);
     if (debug_was_open and !settings.show_debug and !settings.show_perf and
         !self.captured and self.in_world and menu.screen == null and game.screen == null and
         !self.command_line.open)
@@ -1744,7 +1797,13 @@ pub fn iterate(self: *App) !bool {
         self.cull_history = .{ .view_proj = view_proj, .camera_pos = view.position };
     } else self.cull_history = null;
     self.gpu_timer.mark(cmd, frame_index, .pyramid);
-    transitionImage(
+    if (capture) try self.record.?.copy(
+        device,
+        self.arena.gpu.?.memory,
+        cmd,
+        self.swapchain.images[image_index],
+        swap_extent,
+    ) else transitionImage(
         device,
         cmd,
         self.swapchain.images[image_index],
@@ -1782,6 +1841,16 @@ pub fn iterate(self: *App) !bool {
             .device_index = 0,
         }},
     }}, frame.in_flight);
+    var recorded_all = false;
+    if (capture) {
+        _ = try device.waitForFences(&.{frame.in_flight}, .true, std.math.maxInt(u64));
+        recorded_all = try self.record.?.save(
+            gpa,
+            self.io,
+            swap_extent,
+            self.swapchain.surface_format.format,
+        );
+    }
 
     const present_result = device.queuePresentKHR(self.ctx.present_queue, &.{
         .wait_semaphore_count = 1,
@@ -1794,6 +1863,7 @@ pub fn iterate(self: *App) !bool {
         else => return err,
     };
     if (present_result != .success) self.needs_recreate = true;
+    if (recorded_all) return false;
 
     // a joined world is the host's to change
     if (actions.regenerate and self.savesLocally()) {
@@ -1919,13 +1989,7 @@ pub fn iterate(self: *App) !bool {
             dt_ms,
             now_ns,
         )) return false;
-        // high enough to clear the mountains
-        if (b.flying() and !was_flying) {
-            const body = game.body();
-            const p = body.motion.position;
-            body.* = .init(.{ p[0], @max(p[1], 170), p[2] });
-            body.setFlying(true);
-        }
+        if (b.flying() and !was_flying) self.liftOverMountains();
     }
     self.phases.lap(.present, self.backend.nanoTime());
     self.perf_history.push(.{

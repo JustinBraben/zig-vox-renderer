@@ -7,6 +7,7 @@ How to build, work on and measure the game. For what it is and how to play it, s
 - [Assets](#assets)
 - [Hot reloading](#hot-reloading)
 - [Benchmark](#benchmark)
+- [Recording the GIFs](#recording-the-gifs)
 
 ## Requirements
 
@@ -107,6 +108,10 @@ While loading it also prints how long a player would wait: until the columns aro
 
 `--bench=fly[,render_distance]` also flies fast (60 blocks/s, weaving) for 10 s after that, and reports the stutters that loading new terrain on the way causes: the average, 99th percentile and worst frame times, and for the slowest frames where their time went (world update, light, meshing, distant terrain, GPU). Without a render distance it uses the game's own. Build with `-Doptimize=ReleaseFast` for numbers worth comparing.
 
+![Flying over mountains and forests, weaving left and right](docs/media/fly.gif)
+
+*The path `--bench=fly` takes. This was recorded frame by frame with `--record=fly`, so it doesn't show real frame rates or loading.*
+
 `--bench=limit` finds how far this machine can reasonably draw. It raises the render distance from 4 in steps of 4, turns the camera once around at each, and prints the loading time, the mesh memory and the frame and GPU times. It stops when a distance doesn't fit in memory, when frames miss the target, or at the slider's end, then recommends a distance and lists the farthest that held 60, 120 and 250 FPS. A distance holds a frame rate when 19 frames of 20 are fast enough, standing still; loading new terrain while moving costs more. The target is 120 FPS on a machine in the high loading tier and 60 on others, Macs included; `--target-fps=250` (for example) sets it.
 
 `--mesh-budget=<MiB>` (64 or more) caps the memory for meshes, in the game or any of these benchmarks, to see what a smaller GPU would do.
@@ -122,3 +127,27 @@ CI runs it on every push and pull request (the `CPU benchmark` job). On a pull r
 What CI can't tell: GPU and frame times. Runners have no GPU, so the `Game benchmark smoke test` job only checks that `--bench=4` still starts, loads and draws with software Vulkan (lavapipe) under Xvfb; its times mean nothing. `--load-tier=low|mid|high` fixes the loading tier there, and anywhere numbers from different machines should be compared. Frame times, fly stutters and VSync still need a real machine: `--bench=fly --vsync` before and after a change.
 
 On macOS with VSync off, the GPU times include waiting for the display to take the frame (about 12 ms on a Retina screen), whatever is drawn; they only show the GPU's real work with `--vsync`, or in a small window. On an M3 Pro the game holds 120 fps at full Retina resolution with VSync on.
+
+## Recording the GIFs
+
+The pictures in `docs/media` come from the game itself. `--record` plays a scene, saves its frames as `.ppm` images and exits:
+
+```
+zig build run -Doptimize=ReleaseFast -- --record=title --record-dir=recording/title
+zig build run -Doptimize=ReleaseFast -- --record=fly --record-dir=recording/fly
+zig build run -Doptimize=ReleaseFast -- --record=day --record-dir=recording/day
+```
+
+Relative folders are under the one the game runs in. Each scene is 75 or 100 frames, 10 for each second of the GIF, up to 155 MB on disk. The game waits for the terrain before saving each one, so the GIF is smooth however long that takes (a few minutes when Windows slows the window down). Like the benchmark, a recording neither loads nor saves your worlds. It ignores the mouse and keyboard; close the window to stop it. The scenes are in `src/benchmarks/Record.zig`.
+
+Then `tools/make_gif.py` turns the frames into a GIF, or one of them into a PNG. It needs Python with Pillow (`pip install pillow`):
+
+```
+python tools/make_gif.py recording/title docs/media/title.gif --colors 64
+python tools/make_gif.py recording/fly docs/media/fly.gif --colors 56
+python tools/make_gif.py recording/day docs/media/day-night.gif --colors 256
+python tools/make_gif.py recording/day docs/media/landscape.png --frame 77
+python tools/make_gif.py recording/day docs/media/night.png --frame 26
+```
+
+Keep each GIF under 3 MB, since everyone who clones the repository downloads them; `--colors` and `--width` make them smaller. The `recording` folder is ignored by git.
