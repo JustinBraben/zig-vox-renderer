@@ -254,3 +254,8 @@ Done items stay for three commits after the one that finished them, then come of
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
 | [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
+| [x] | ~~Action queue: input becomes per-tick commands, for determinism, replays and tests~~ | 4e17408 |
+| [x] | ~~Inventory-screen clicks as `click_slot` commands through the action queue~~ | 8210fbc |
+| [x] | ~~Chat commands (teleport, give, ...) through the action queue, so replays have them~~ | 8210fbc |
+| [ ] | Deterministic chunk streaming, so replays don't depend on what has loaded | |
+| [ ] | Multiplayer: send each tick's `TickInput` to the host, for prediction | |

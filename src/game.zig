@@ -13,6 +13,7 @@ pub const crafting = @import("game/crafting.zig");
 pub const smelting = @import("game/smelting.zig");
 pub const Containers = @import("game/Containers.zig");
 pub const commands = @import("game/commands.zig");
+pub const input = @import("game/input.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

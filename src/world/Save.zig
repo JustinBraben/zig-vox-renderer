@@ -14,7 +14,8 @@
 //! then per slot: in version 2, u8 block, count for the 9 hotbar slots; since version 3,
 //! u16 item, u8 count, u16 durability for every inventory slot; since version 4, u8 hunger;
 //! since version 5, the four armor slots like the inventory's; since version 6, u8 peaceful;
-//! since version 7, u8 difficulty (0 easy, 1 medium, 2 hard).
+//! since version 7, u8 difficulty (0 easy, 1 medium, 2 hard); since version 8, u8 1 if
+//! the random state follows, then the game's and the shades' (4 u64 each).
 //!
 //! `listWorlds` finds the worlds that were played, for the world picker.
 //!
@@ -28,6 +29,7 @@ const Chunk = @import("Chunk.zig");
 const BlockId = @import("block.zig").BlockId;
 const Inventory = @import("../game.zig").Inventory;
 const Difficulty = @import("../game.zig").Game.Difficulty;
+const RandomState = @import("../game.zig").Game.RandomState;
 
 const log = std.log.scoped(.save);
 
@@ -39,7 +41,7 @@ pub const region_size = 16;
 const region_magic = "VOXR";
 const player_magic = "VOXP";
 const region_version = 1;
-const player_version = 7;
+const player_version = 8;
 /// Largest file read.
 const max_file_size = 64 * 1024 * 1024;
 
@@ -67,6 +69,8 @@ pub const Player = struct {
     peaceful: bool = false,
     /// saves from before version 7 load as medium, today's game before there was a choice
     difficulty: Difficulty = .medium,
+    /// saves from before version 8 have none: the game starts it from the world's seed
+    random: ?RandomState = null,
 };
 
 io: Io,
@@ -196,9 +200,9 @@ pub fn flush(self: *Save) !void {
 }
 
 /// magic, version, position, yaw, pitch, time of day, then flying, creative, health and
-/// the selected slot, the inventory, hunger, armor, peaceful and difficulty
+/// the selected slot, the inventory, hunger, armor, peaceful, difficulty and the random state
 const player_size = player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 5 * Inventory.size + 1 +
-    5 * 4 + 1 + 1;
+    5 * 4 + 1 + 1 + 1 + 8 * 8;
 
 pub fn writePlayer(self: *Save, player: Player) !void {
     const dir = self.dir orelse return;
@@ -227,6 +231,9 @@ pub fn writePlayer(self: *Save, player: Player) !void {
     }
     w.int(u8, @intFromBool(player.peaceful));
     w.int(u8, @backingInt(player.difficulty));
+    w.int(u8, @intFromBool(player.random != null));
+    const random = player.random orelse std.mem.zeroes(RandomState);
+    for (random.game ++ random.mobs) |v| w.int(u64, v);
     std.debug.assert(w.at == data.len);
     try writeAtomically(self.io, dir, "player.dat", &data);
 }
@@ -292,6 +299,15 @@ fn readPlayerData(r: *Reader) !Player {
     }
     if (v >= 6) player.peaceful = try r.int(u8) != 0;
     if (v >= 7) player.difficulty = std.enums.fromInt(Difficulty, try r.int(u8)) orelse .medium;
+    if (v >= 8) {
+        const has_random = try r.int(u8) != 0;
+        var random: RandomState = undefined;
+        for (&random.game) |*s| s.* = try r.int(u64);
+        for (&random.mobs) |*s| s.* = try r.int(u64);
+        // an all-zero state would only ever give zeros
+        const zero = std.mem.allEqual(u64, &random.game, 0) or std.mem.allEqual(u64, &random.mobs, 0);
+        if (has_random and !zero) player.random = random;
+    }
     player.inventory.sanitize();
     return player;
 }
@@ -574,6 +590,7 @@ test "saved chunks and the player come back after reopening" {
         .hunger = 11,
         .peaceful = true,
         .difficulty = .hard,
+        .random = .{ .game = .{ 1, 2, 3, 4 }, .mobs = .{ 5, 6, 7, 8 } },
     };
     _ = player.inventory.add(.cobblestone, 70);
     player.inventory.slots[20] = .of(.iron_pickaxe, 1);
@@ -606,10 +623,20 @@ test "saved chunks and the player come back after reopening" {
         var buf: [2 * player_size]u8 = undefined;
         const data = try save.dir.?.readFile(testing.io, "player.dat", &buf);
         std.mem.writeInt(u32, data[player_magic.len..][0..4], 6, .little);
-        var r: Reader = .{ .data = data[0 .. data.len - 1] };
+        var r: Reader = .{ .data = data[0 .. data.len - 1 - 1 - 8 * 8] };
         const old = try readPlayerData(&r);
         try testing.expectEqual(Difficulty.medium, old.difficulty);
         try testing.expect(old.peaceful);
+    }
+    // in version 7, before the random state: none
+    {
+        var buf: [2 * player_size]u8 = undefined;
+        const data = try save.dir.?.readFile(testing.io, "player.dat", &buf);
+        std.mem.writeInt(u32, data[player_magic.len..][0..4], 7, .little);
+        var r: Reader = .{ .data = data[0 .. data.len - 1 - 8 * 8] };
+        const old = try readPlayerData(&r);
+        try testing.expectEqual(Difficulty.hard, old.difficulty);
+        try testing.expectEqual(null, old.random);
     }
 
     // another seed is another world

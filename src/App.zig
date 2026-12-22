@@ -61,6 +61,7 @@ const CommandLine = @import("ui.zig").CommandLine;
 const commands = @import("game.zig").commands;
 const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
+const game_input = @import("game.zig").input;
 const net = @import("net.zig");
 const math = @import("math.zig");
 const vk = VulkanContext.vk;
@@ -79,9 +80,7 @@ const memory_poll_frames = 60;
 /// player physics rate
 const physics_dt = 1.0 / 60.0;
 /// how far away blocks can be broken or placed
-const reach = 5;
-/// how far away shades can be hit
-const attack_reach = 3.5;
+const reach = Game.block_reach;
 /// how far the camera is from the eye in third person
 const third_person_distance = 4.0;
 /// where the skin worn is remembered, in saves/
@@ -120,6 +119,8 @@ sounds: Sounds,
 bench: ?Bench,
 /// `--record`: saves the frames of a scene, on its own clock and without input
 record: ?Record,
+/// `--record-input=<file>`: every physics step's input, for `zig build replay`
+input_log: ?InputLog,
 
 // Vulkan
 ctx: VulkanContext,
@@ -229,12 +230,8 @@ frame_counter: u64,
 needs_recreate: bool,
 /// mouse captured for playing; released for the UI
 captured: bool,
-/// left button: clicked this frame (creative breaks), held (survival digs)
-break_click: bool,
-break_held: bool,
-place_block: bool,
-pick_block: bool,
-throw_block: bool,
+/// the presses waiting for the next physics step (game/input.zig)
+actions: game_input.ActionQueue,
 /// mouse position in window pixels, for the inventory screen
 mouse: [2]f32,
 last_frame_ns: i128,
@@ -268,6 +265,13 @@ pub fn init(
     errdefer self.assets.deinit();
 
     self.record = try Record.parseArgs(args);
+    self.input_log = null;
+    for (args) |arg| {
+        if (std.mem.startsWith(u8, arg, "--record-input=")) {
+            self.input_log = .{ .path = arg["--record-input=".len..], .out = .init(gpa) };
+        }
+    }
+    errdefer if (self.input_log) |*input_log| input_log.out.deinit();
     const window_size: [2]c_int = if (self.record != null) Record.window_size else .{ 1600, 900 };
     self.window = c.SDL_CreateWindow(
         "zig-vox-renderer",
@@ -304,8 +308,12 @@ pub fn init(
     }
     // recordings don't run in real time, so they needn't wait for the display
     if (self.record != null) self.settings.vsync = false;
-    // the benchmark and recordings always start from fresh terrain, and don't save
-    self.saves_dir = if (self.bench == null and self.record == null) openSavesDir(io, gpa) else null;
+    // the benchmark and recordings always start from fresh terrain, and don't save; so
+    // does recording the input, so a replay can start from the same world
+    self.saves_dir = if (self.bench == null and self.record == null and self.input_log == null)
+        openSavesDir(io, gpa)
+    else
+        null;
     errdefer if (self.saves_dir) |dir| dir.close(io);
 
     // Vulkan setup
@@ -593,11 +601,7 @@ pub fn init(
     self.frame_counter = 0;
     self.needs_recreate = false;
     self.captured = false;
-    self.break_click = false;
-    self.break_held = false;
-    self.place_block = false;
-    self.pick_block = false;
-    self.throw_block = false;
+    self.actions = .{};
     self.mouse = .{ 0, 0 };
     self.ui_input = .{};
     self.ui_memory = .{};
@@ -645,6 +649,7 @@ pub fn deinit(self: *App) void {
     // wait for the GPU before anything is destroyed
     device.deviceWaitIdle() catch {};
     if (self.record) |*record| record.deinit();
+    if (self.input_log) |*input_log| input_log.finish(self.io);
     // saved again on the way out, and every `autosave_interval_ns`
     if (self.in_world and self.savesLocally()) saveGame(
         &self.world,
@@ -1078,7 +1083,11 @@ pub fn iterate(self: *App) !bool {
                             game.mode == .creative,
                         );
                         const shift = c.SDL_GetModState() & c.SDL_KMOD_SHIFT != 0;
-                        inventory_screen.click(game, layout, self.mouse[0], self.mouse[1], b, shift);
+                        if (layout.hitTest(self.mouse[0], self.mouse[1])) |slot| self.queue(.{ .click_slot = .{
+                            .slot = slot,
+                            .button = b,
+                            .shift = shift,
+                        } });
                     }
                 } else if (!self.captured) {
                     if (!over_ui and menu.screen == null) self.captured = setCaptured(window, true);
@@ -1088,12 +1097,12 @@ pub fn iterate(self: *App) !bool {
             },
             c.SDL_EVENT_MOUSE_BUTTON_UP => {
                 if (self.bindings.actionFor(mouseInput(event.button.button)) == .break_block) {
-                    self.break_held = false;
+                    self.queue(.break_stop);
                 }
             },
             c.SDL_EVENT_KEY_UP => {
                 if (self.bindings.actionFor(keyInput(event.key.scancode)) == .break_block) {
-                    self.break_held = false;
+                    self.queue(.break_stop);
                 }
             },
             c.SDL_EVENT_MOUSE_MOTION => if (self.captured) {
@@ -1103,15 +1112,13 @@ pub fn iterate(self: *App) !bool {
                 self.mouse = .{ event.motion.x * density, event.motion.y * density };
             },
             c.SDL_EVENT_MOUSE_WHEEL => if (self.captured and event.wheel.y != 0) {
-                game.inventory.scroll(if (event.wheel.y < 0) 1 else -1);
+                self.queue(.{ .scroll = if (event.wheel.y < 0) 1 else -1 });
             },
             c.SDL_EVENT_KEY_DOWN => if (in_screen and !event.key.repeat) {
                 const sc = event.key.scancode;
                 const action = self.bindings.actionFor(keyInput(sc));
-                if (sc == c.SDL_SCANCODE_ESCAPE or action == .inventory) {
-                    try game.closeScreen(camera.forward());
-                    self.captured = setCaptured(window, true);
-                }
+                // the mouse is captured again once a step has closed it
+                if (sc == c.SDL_SCANCODE_ESCAPE or action == .inventory) self.queue(.close_screen);
             } else if (self.captured and !event.key.repeat) {
                 const sc = event.key.scancode;
                 if (sc == c.SDL_SCANCODE_ESCAPE) {
@@ -1120,7 +1127,7 @@ pub fn iterate(self: *App) !bool {
                 } else if (self.bindings.actionFor(keyInput(sc))) |action| {
                     self.actionPressed(action);
                 } else if (sc >= c.SDL_SCANCODE_1 and sc <= c.SDL_SCANCODE_9) {
-                    game.inventory.selected = @intCast(sc - c.SDL_SCANCODE_1);
+                    self.queue(.{ .select_slot = @intCast(sc - c.SDL_SCANCODE_1) });
                 }
             } else if (!self.captured and !event.key.repeat and event.key.scancode == c.SDL_SCANCODE_ESCAPE) {
                 // Esc toggles the pause menu (the title screen stays)
@@ -1221,7 +1228,6 @@ pub fn iterate(self: *App) !bool {
     // player physics at a fixed rate; the camera interpolates between the last two steps.
     // Nothing moves while a menu is open; the title screen slowly looks around.
     var input: Player.Input = if (self.captured) playerInput(settings, &self.bindings) else .{ .fly_speed = settings.move_speed };
-    input.sprint = input.sprint and game.canSprint();
     if (self.bench) |*b| if (b.flying()) {
         input = .{ .forward = 1, .fly_speed = Bench.fly_speed };
         camera.yaw = b.flyYaw(now_ns);
@@ -1243,18 +1249,51 @@ pub fn iterate(self: *App) !bool {
         const hours = @min(dt_ms, 250) / 1000 / (settings.day_minutes * 60) * 24;
         settings.time_of_day = @mod(settings.time_of_day + hours, 24);
     }
-    const health_before = game.health().points;
-    var picked = false;
-    var died = false;
+    // the mouse let go (a screen or window opened, or another app) stops digging; once,
+    // since no step may run for a while (a menu open)
+    if (!self.captured and game.break_held and !self.actions.has(.break_stop)) self.queue(.break_stop);
+    // the blocks the player changes, for the other players
+    var edit_buf: [32]net.protocol.Edit = undefined;
+    var edits: std.ArrayList(net.protocol.Edit) = .initBuffer(&edit_buf);
+    const logged: EditLog = .{ .world = world, .edits = &edits };
+    // the presses queued so far land on the first step; with none this frame, they wait
+    var events: Game.TickEvents = .{};
     while (self.physics_time >= physics_dt) : (self.physics_time -= physics_dt) {
-        game.body().step(world, input, camera.yaw, camera.pitch, physics_dt);
-        const events = game.step(world, physics_dt);
-        picked = picked or events.picked > 0;
-        died = died or events.died;
-        try game.stepMobs(world, settings.daylight(), physics_dt);
+        var tick: game_input.TickInput = .{
+            .move = input,
+            .yaw = camera.yaw,
+            .pitch = camera.pitch,
+        };
+        self.actions.drainInto(&tick);
+        const daylight = settings.daylight();
+        if (self.input_log) |*input_log| input_log.add(world.terrain.seed, game, .{
+            .daylight = daylight,
+            .tick = tick,
+        });
+        const e = try game.tick(logged, tick, daylight, physics_dt);
+        events.add(e);
     }
-    if (picked) self.sounds.play(.pickup);
-    if (died or game.health().points < health_before) self.sounds.play(.hurt);
+    if (events.picked) self.sounds.play(.pickup);
+    if (events.hurt) self.sounds.play(.hurt);
+    if (events.hit) self.sounds.play(.hit);
+    if (events.dug) self.sounds.playDig();
+    if (events.placed) self.sounds.play(.place);
+    if (events.ate) self.sounds.play(.eat);
+    // while paused, no step runs, but what the menus and the debug window queued still
+    // happens now (recorded as a step of commands only)
+    if (!running and self.actions.len > 0) {
+        var tick: game_input.TickInput = .{ .yaw = camera.yaw, .pitch = camera.pitch };
+        self.actions.drainInto(&tick);
+        if (self.input_log) |*input_log| input_log.add(world.terrain.seed, game, .{
+            .kind = .commands_only,
+            .daylight = settings.daylight(),
+            .tick = tick,
+        });
+        events.closed_screen = (try game.applyCommands(tick)).closed_screen;
+    }
+    if (events.closed_screen and game.screen == null and menu.screen == null) {
+        self.captured = setCaptured(window, true);
+    }
     camera.position = game.body().eye(self.physics_time / physics_dt);
     {
         const feet = game.bodyConst().motion.interpolated(self.physics_time / physics_dt);
@@ -1264,49 +1303,15 @@ pub fn iterate(self: *App) !bool {
         if (moved < 2) self.own_walk.update(moved, if (running) @min(dt_ms, 250) / 1000 else 0);
         self.own_feet = feet;
     }
-    if (!self.captured) self.break_held = false;
 
-    // block interaction
+    // the block outline: what the camera looks at, which a shade in front hides
     self.target = raycast.cast(world, camera.position, camera.forward(), reach);
-    // a shade in front of the block is hit instead, and keeps the block from being dug
     if (game.mobAt(camera.position, camera.forward(), reach)) |mob| {
-        if (self.target == null or mob.distance < self.target.?.distance) {
-            self.target = null;
-            if (self.break_click and mob.distance <= attack_reach and game.attack_timer == 0) {
-                try game.attack(mob.entity, camera.forward());
-                self.sounds.play(.hit);
-            }
-        }
+        if (self.target != null and mob.distance < self.target.?.distance) self.target = null;
     }
-    // the blocks the player changes, for the other players
-    var edit_buf: [32]net.protocol.Edit = undefined;
-    var edits: std.ArrayList(net.protocol.Edit) = .initBuffer(&edit_buf);
-    const logged: EditLog = .{ .world = world, .edits = &edits };
-    var changed = false;
-    if (try game.dig(
-        logged,
-        self.target,
-        self.break_held,
-        self.break_click,
-        @min(dt_ms, 250) / 1000,
-    )) {
-        changed = true;
-        self.sounds.playDig();
-    }
-    if (self.place_block and !changed) {
-        const fed = .{ game.hunger().points, game.health().points };
-        changed = try game.use(logged, self.target);
-        if (changed) self.sounds.play(.place);
-        if (game.hunger().points > fed[0] or game.health().points > fed[1]) self.sounds.play(.eat);
-    }
-    if (self.target) |hit| {
-        if (self.pick_block) game.pick(hit);
-    }
-    if (self.throw_block) try game.throwHeld(camera.forward());
     // a screen just opened (E, or right click on a crafting table) frees the mouse
     if (game.screen != null and self.captured) {
         self.captured = setCaptured(window, false);
-        self.break_held = false;
         var w: c_int = 0;
         var h: c_int = 0;
         _ = c.SDL_GetWindowSize(window, &w, &h);
@@ -1318,16 +1323,6 @@ pub fn iterate(self: *App) !bool {
         const density = c.SDL_GetWindowPixelDensity(window);
         self.mouse = .{ @as(f32, @floatFromInt(@divTrunc(w, 2))) * density, @as(f32, @floatFromInt(@divTrunc(h, 2))) * density };
     }
-    if (changed) {
-        self.target = raycast.cast(world, camera.position, camera.forward(), reach);
-        if (game.mobAt(camera.position, camera.forward(), reach)) |mob| {
-            if (self.target != null and mob.distance < self.target.?.distance) self.target = null;
-        }
-    }
-    self.break_click = false;
-    self.place_block = false;
-    self.pick_block = false;
-    self.throw_block = false;
 
     // the other players: what they did, and what this one did
     if (self.session) |session| {
@@ -1759,7 +1754,7 @@ pub fn iterate(self: *App) !bool {
     try self.win.begin(self.backend.nanoTime());
     // the debug windows are hidden behind the menus
     var actions: debug_ui.Actions = .{};
-    if (menu.screen == null and settings.show_debug) actions = debug_ui.draw(settings, game, .{
+    if (menu.screen == null and settings.show_debug) actions = debug_ui.draw(settings, game, &self.actions, .{
         .frame_ms = self.frame_ms,
         .camera = camera,
         .biome = world.terrain.biomeName(
@@ -1907,8 +1902,8 @@ pub fn iterate(self: *App) !bool {
             settings.show_debug = true;
             menu.screen = null;
         },
-        .toggle_peaceful => game.setPeaceful(!game.peaceful),
-        .cycle_difficulty => game.setDifficulty(game.difficulty.next()),
+        .toggle_peaceful => self.queue(.{ .set_peaceful = !game.peaceful }),
+        .cycle_difficulty => self.queue(.{ .set_difficulty = game.difficulty.next() }),
         .skin_changed => {
             saveSkinChoice(self.io, self.saves_dir, menu.skinName());
             self.applySkin();
@@ -2088,6 +2083,59 @@ const NetContext = struct {
     }
 };
 
+/// The input of every physics step, kept in memory and written to `path` on exit
+/// (game/input.zig has the format). The world is fresh from its seed (nothing is
+/// saved), so `zig build replay` can play it again from the same start.
+const InputLog = struct {
+    path: []const u8,
+    out: std.Io.Writer.Allocating,
+    steps: u64 = 0,
+    /// the world of the first step; a recording holds one world
+    seed: u64 = 0,
+    /// writing failed (out of memory), or another world started: the rest isn't kept
+    stopped: bool = false,
+
+    /// Adds `step`; the first one also writes where the player starts, in `game`.
+    fn add(self: *InputLog, seed: u64, game: *const Game, step: game_input.Step) void {
+        if (self.stopped) return;
+        if (self.steps > 0 and seed != self.seed) {
+            log.warn("another world started; the input recorded stops at the first", .{});
+            self.stopped = true;
+            return;
+        }
+        self.seed = seed;
+        self.write(seed, game, step) catch {
+            log.err("recording the input ran out of memory; it stops here", .{});
+            self.stopped = true;
+        };
+    }
+
+    fn write(self: *InputLog, seed: u64, game: *const Game, step: game_input.Step) !void {
+        if (self.steps == 0) try (game_input.Recording{
+            .seed = seed,
+            .position = game.bodyConst().motion.position,
+            .spawn = game.spawn,
+            .creative = game.mode == .creative,
+            .flying = game.bodyConst().flying,
+            .peaceful = game.peaceful,
+            .difficulty = game.difficulty,
+        }).writeHeader(&self.out.writer);
+        try step.write(&self.out.writer);
+        self.steps += 1;
+    }
+
+    /// Writes the file, if any step was played, and frees the input.
+    fn finish(self: *InputLog, io: std.Io) void {
+        defer self.out.deinit();
+        if (self.steps == 0) return log.warn("no steps played; {s} isn't written", .{self.path});
+        std.Io.Dir.cwd().writeFile(io, .{
+            .sub_path = self.path,
+            .data = self.out.written(),
+        }) catch |err| return log.err("writing {s} failed: {t}", .{ self.path, err });
+        log.info("recorded {d} steps of input in {s}", .{ self.steps, self.path });
+    }
+};
+
 /// The world as the game changes it (`Game.dig` and `Game.use`), noting the blocks set
 /// for the other players.
 const EditLog = struct {
@@ -2182,6 +2230,7 @@ fn saveGame(
         .inventory = inventory,
         .peaceful = game.peaceful,
         .difficulty = game.difficulty,
+        .random = game.randomState(),
     }) catch |err| log.err("saving the player failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
     defer entities.deinit(game.allocator);
@@ -2217,6 +2266,7 @@ fn restorePlayer(
     game: *Game,
 ) void {
     game.mining = null;
+    game.break_held = false;
     // shades, dropped items, chests and furnaces; the save brings all but the shades back
     game.clearEntities();
     game.screen = null;
@@ -2236,6 +2286,7 @@ fn restorePlayer(
         game.setMode(game.mode);
         game.setPeaceful(false);
         game.setDifficulty(.medium);
+        game.seedRandom(world.terrain.seed);
         return;
     };
     player.* = .init(saved.position);
@@ -2249,6 +2300,7 @@ fn restorePlayer(
     game.setMode(if (saved.creative) .creative else .survival);
     game.setPeaceful(saved.peaceful);
     game.setDifficulty(saved.difficulty);
+    if (saved.random) |random| game.setRandomState(random) else game.seedRandom(world.terrain.seed);
     if (game.mode == .creative) player.setFlying(saved.flying);
 }
 
@@ -2368,22 +2420,25 @@ fn playerInput(settings: *const Settings, bindings: *const controls.Bindings) Pl
     return input;
 }
 
-/// What a press of an action's input does while playing; held actions (moving,
-/// jumping, sprinting) are read each frame by `playerInput` instead.
+/// Adds `command` for the next physics step; one that doesn't fit is dropped.
+fn queue(self: *App, command: game_input.Command) void {
+    if (!self.actions.push(command)) log.warn("too many presses waiting; {t} is dropped", .{command});
+}
+
+/// What a press of an action's input does while playing: the game's actions are queued
+/// for the next physics step (`Game.tick`), the App's own (views and windows) happen now.
+/// Held actions (moving, jumping, sprinting) are read each frame by `playerInput` instead.
 fn actionPressed(self: *App, action: controls.Action) void {
     const game = &self.game;
     switch (action) {
-        .break_block => {
-            self.break_click = true;
-            self.break_held = true;
-        },
-        .place_block => self.place_block = true,
-        .pick_block => self.pick_block = true,
-        .throw_item => self.throw_block = true,
-        .inventory => game.openScreen(.inventory),
-        .toggle_fly => if (game.mode == .creative) game.body().setFlying(!game.body().flying),
-        .toggle_mode => game.setMode(if (game.mode == .creative) .survival else .creative),
-        .toggle_peaceful => game.setPeaceful(!game.peaceful),
+        .break_block => self.queue(.break_start),
+        .place_block => self.queue(.place),
+        .pick_block => self.queue(.pick),
+        .throw_item => self.queue(.throw),
+        .inventory => self.queue(.open_inventory),
+        .toggle_fly => self.queue(.toggle_fly),
+        .toggle_mode => self.queue(.{ .set_mode = if (game.mode == .creative) .survival else .creative }),
+        .toggle_peaceful => self.queue(.{ .set_peaceful = !game.peaceful }),
         .camera_view => self.view_mode = switch (self.view_mode) {
             .first => .behind,
             .behind => .front,
@@ -2461,12 +2516,7 @@ fn applyCommandResult(self: *App, text: []const u8, found: ?[3]f64, teleport: ?[
         self.travel_pending = false;
         if (found) |f| to = f;
     }
-    const p = to orelse return;
-    const body = self.game.body();
-    const flying = body.flying;
-    body.* = .init(p);
-    body.setFlying(flying);
-    self.camera.position = body.eye(1);
+    self.queue(.{ .teleport = to orelse return });
 }
 
 /// Starts the loading screen when the player arrived somewhere whose terrain isn't
