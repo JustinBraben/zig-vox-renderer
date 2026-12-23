@@ -4,6 +4,7 @@
 
 test {
     _ = @import("Args.zig");
+    _ = @import("camera.zig");
     _ = @import("controls.zig");
     _ = @import("ecs.zig");
     _ = @import("math.zig");

@@ -808,6 +808,16 @@ pub fn place(self: *Game, world: anytype, hit: raycast.Hit) !bool {
     return true;
 }
 
+/// The block to outline for `use` at `hit`: where the held block would go, or `hit`'s
+/// own when it would be opened, or nothing would be placed.
+pub fn useCell(self: *const Game, hit: raycast.Hit) [3]i32 {
+    if (hit.id == .crafting_table or Containers.Kind.of(hit.id) != null) return hit.block;
+    if (hit.id.isPlant()) return hit.block;
+    const stack = self.inventory.slots[self.inventory.selected];
+    if (stack.count == 0 or stack.item.block() == null) return hit.block;
+    return hit.adjacent();
+}
+
 /// Creative's pick block: the targeted block into the hotbar.
 pub fn pick(self: *Game, hit: raycast.Hit) void {
     if (self.mode == .creative) self.inventory.pick(.fromBlock(hit.id));

@@ -45,7 +45,10 @@ const Terrain = @import("world.zig").Terrain;
 const Tile = @import("world.zig").block.Tile;
 const raycast = @import("world.zig").raycast;
 const Player = @import("Player.zig");
-const Camera = @import("Camera.zig");
+const cameras = @import("camera.zig");
+const Camera = cameras.Camera;
+const FirstPerson = cameras.FirstPerson;
+const Orbit = cameras.Orbit;
 const Settings = @import("Settings.zig");
 /// the command line, which `main` (or the hot-reload guest) reads and passes to `init`
 pub const Args = @import("Args.zig");
@@ -64,6 +67,7 @@ const CommandLine = @import("ui.zig").CommandLine;
 const commands = @import("game.zig").commands;
 const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
+const WalkTo = @import("game.zig").WalkTo;
 const game_input = @import("game.zig").input;
 const net = @import("net.zig");
 const math = @import("math.zig");
@@ -91,8 +95,8 @@ const reach = Game.block_reach;
 /// chunk columns around the player's that a physics step sees (world/Area.zig): past
 /// where shades go away (Mobs.zig), so they all see the world the same in a replay
 const step_area_radius = 3;
-/// how far the camera is from the eye in third person
-const third_person_distance = 4.0;
+/// how quickly the player turns to where they walk in the third-person camera (1/s)
+const turn_rate = 14.0;
 /// where the skin worn is remembered, in saves/
 const skin_file = "skin.txt";
 /// The loading screen waits for the columns this many columns around the player's...
@@ -108,9 +112,6 @@ const Loading = struct {
     start_ns: i128,
     progress: World.Progress,
 };
-
-/// Seen from the player's eye, or from behind or in front of them.
-const ViewMode = enum { first, behind, front };
 
 const Frame = struct {
     cmd: vk.CommandBuffer,
@@ -216,11 +217,18 @@ loading: ?Loading,
 /// the camera's chunk column last frame, to notice teleports; null outside a world
 last_column: ?[2]i32,
 game: Game,
+/// at the player's eye, looking where they look, however the world is seen
 camera: Camera,
+/// the third-person camera with the free mouse
+orbit: Orbit,
+/// the walk to the place clicked in it, if any
+walk_to: ?WalkTo,
+/// what the last frame was drawn from: what the mouse points at is in its picture
+view: Camera,
 /// every player skin in use: the built-in one, the player's own, and the others'
 skins: *skin.Library,
-/// first or third person (F5)
-view_mode: ViewMode,
+/// first person, or one of the others (F5)
+view_mode: cameras.View,
 /// the player's walk, for their figure's swing, and where their feet were last frame
 own_walk: figures.Walk,
 own_feet: @Vector(3, f64),
@@ -238,11 +246,12 @@ target: ?raycast.Hit,
 // the frame loop
 frame_counter: u64,
 needs_recreate: bool,
-/// mouse captured for playing; released for the UI
-captured: bool,
+/// keys and buttons go to the game, rather than a screen, a menu or the debug windows.
+/// The mouse is captured then, but stays free in the third-person camera (`setPlaying`)
+playing: bool,
 /// the presses waiting for the next physics step (game/input.zig)
 actions: game_input.ActionQueue,
-/// mouse position in window pixels, for the inventory screen
+/// mouse position in window pixels, for the inventory screen and the third-person camera
 mouse: [2]f32,
 last_frame_ns: i128,
 frame_ms: f32,
@@ -573,6 +582,9 @@ pub fn init(
     self.in_world = self.worldOnly();
     self.autostart = .none;
     self.view_mode = .first;
+    self.orbit = .{};
+    self.walk_to = null;
+    self.view = self.camera;
     self.own_walk = .{};
     self.own_feet = self.game.bodyConst().motion.position;
     if (self.bench == null and self.record == null) {
@@ -597,7 +609,7 @@ pub fn init(
     self.target = null;
     self.frame_counter = 0;
     self.needs_recreate = false;
-    self.captured = false;
+    self.playing = false;
     self.actions = .{};
     self.mouse = .{ 0, 0 };
     self.ui_input = .{};
@@ -949,23 +961,116 @@ fn uploadSkins(self: *App) void {
     };
 }
 
-/// The camera drawn from: `eye` in first person, otherwise `third_person_distance`
-/// behind the player (or in front, looking back at them), closer where a block is in
-/// the way.
-fn viewCamera(self: *const App, eye: Camera, world: *World) Camera {
-    if (self.view_mode == .first) return eye;
-    var view = eye;
-    if (self.view_mode == .front) {
-        view.yaw = @mod(eye.yaw + 180, 360);
-        view.pitch = -eye.pitch;
+/// The camera drawn from: the player's eye in first person.
+fn viewCamera(self: *const App) Camera {
+    return switch (self.view_mode) {
+        .first => self.camera,
+        .behind => FirstPerson.outside(&self.world, self.camera, .behind),
+        .front => FirstPerson.outside(&self.world, self.camera, .front),
+        .orbit => self.orbit.camera(),
+    };
+}
+
+/// Whether the third-person camera and its free mouse steer the player now. The
+/// benchmarks and recordings steer them on their own.
+fn orbiting(self: *const App) bool {
+    return self.view_mode == .orbit and !self.worldOnly() and self.record == null;
+}
+
+/// What the mouse points at in the last frame's picture.
+const Pointed = struct {
+    /// the spot on it, just inside a block; far away in that direction with nothing there
+    point: @Vector(3, f64),
+    /// the block, unless a shade is in front of it
+    hit: ?raycast.Hit,
+};
+
+fn pointed(self: *const App) Pointed {
+    const ext = windowExtent(self.window);
+    const w: f32 = @floatFromInt(@max(ext.width, 1));
+    const h: f32 = @floatFromInt(@max(ext.height, 1));
+    const from = self.view.position;
+    const dir = self.view.ray(
+        2 * self.mouse[0] / w - 1,
+        2 * self.mouse[1] / h - 1,
+        self.settings.fov_deg,
+        w / h,
+    );
+    const hit = raycast.cast(&self.world, from, dir, Orbit.pick_reach);
+    const block_distance = if (hit) |found| found.distance else Orbit.pick_reach;
+    if (self.game.mobAt(from, dir, block_distance)) |mob| return .{
+        .point = from + @as(@Vector(3, f64), @floatCast(math.scale(dir, mob.distance))),
+        .hit = null,
+    };
+    var point = from + @as(@Vector(3, f64), @floatCast(math.scale(dir, block_distance)));
+    // a little inside, so looking at it from elsewhere hits the block
+    if (hit) |found| inline for (0..3) |i| {
+        point[i] -= @as(f64, @floatFromInt(found.normal[i])) * 0.01;
+    };
+    return .{ .point = point, .hit = hit };
+}
+
+/// A right click in the third-person camera: the player walks to the block pointed at.
+fn walkToPointed(self: *App) void {
+    const hit = self.pointed().hit orelse return;
+    self.walk_to = .init(
+        &self.world,
+        self.game.bodyConst(),
+        if (hit.id.isSolid()) hit.adjacent() else hit.block,
+    );
+}
+
+/// The next physics step's movement in the third-person camera, from the keys held
+/// (`input`): walking relative to the view, or to the place clicked. Turns the player
+/// to where they walk, or to what the mouse points at while they break or place there.
+fn steerOrbit(self: *App, input: Player.Input) Player.Input {
+    const body = self.game.bodyConst();
+    var move = input;
+    var wish: math.Vec3 = .{ 0, 0, 0 };
+    if (self.playing) {
+        // unlocked, the keys move the camera instead
+        if (self.orbit.locked) wish = self.orbit.heading(input.forward, input.right);
+        if (math.length(wish) > 0 or self.actions.has(.teleport)) self.walk_to = null;
+        if (self.walk_to) |*walk| {
+            if (walk.step(&self.world, body, physics_dt)) |next| {
+                wish = next.heading;
+                move.jump = move.jump or next.jump;
+            } else self.walk_to = null;
+        }
     }
-    const back = -view.forward();
-    var distance: f32 = third_person_distance;
-    if (raycast.cast(world, eye.position, back, third_person_distance)) |hit| {
-        distance = @max(hit.distance - 0.25, 0);
+    const camera = &self.camera;
+    const aiming = self.game.break_held or self.actions.has(.break_start) or
+        self.actions.has(.place) or self.actions.has(.pick);
+    if (aiming) {
+        // from where the eye will be once the step has moved it
+        const eye = body.eye(1) + body.motion.velocity * @as(@Vector(3, f64), @splat(physics_dt));
+        const look = Orbit.angles(eye, self.pointed().point);
+        camera.yaw = look.yaw;
+        camera.pitch = look.pitch;
+    } else if (math.length(wish) > 0) {
+        const share: f32 = 1 - @exp(-turn_rate * physics_dt);
+        const ahead = std.math.radiansToDegrees(std.math.atan2(wish[0], -wish[2]));
+        camera.yaw = Orbit.turn(camera.yaw, ahead, share);
+        camera.pitch -= camera.pitch * share;
     }
-    view.position = eye.position + @as(@Vector(3, f64), @floatCast(math.scale(back, distance)));
-    return view;
+    Orbit.apply(&move, wish, .{ .yaw = camera.yaw, .pitch = camera.pitch }, body.flying);
+    return move;
+}
+
+/// Changes how the world is seen.
+fn setView(self: *App, view: cameras.View) void {
+    // the button that stops it may be another one in the new view
+    if (self.game.break_held) self.queue(.break_stop);
+    self.view_mode = view;
+    self.resetOrbit();
+    if (self.orbiting()) self.centerMouse();
+}
+
+/// Starts the third-person camera over at the player, in a world just entered.
+fn resetOrbit(self: *App) void {
+    self.walk_to = null;
+    self.orbit.enter(self.camera);
+    self.updateMouse();
 }
 
 /// The player in their skin on the inventory screen, filling `rect` (window pixels),
@@ -1055,7 +1160,10 @@ pub fn iterate(self: *App) !bool {
         const in_screen = game.screen != null;
         const in_menu = menu.screen != null;
         if (self.command_line.open and !in_menu and self.commandLineEvent(event)) continue;
-        const over_ui = if (self.captured or in_screen or in_menu or self.command_line.open)
+        // with the mouse free while playing, it can also use the debug windows
+        const over_windows = self.playing and self.orbiting() and !self.orbit.rotating and
+            (settings.show_debug or settings.show_perf) and isMouse(event.type);
+        const over_ui = if ((self.playing and !over_windows) or in_screen or in_menu or self.command_line.open)
             false
         else
             try self.backend.addEvent(&self.win, event);
@@ -1065,8 +1173,8 @@ pub fn iterate(self: *App) !bool {
             c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => self.needs_recreate = true,
             c.SDL_EVENT_WINDOW_FOCUS_LOST => {
                 // switching to another app pauses the game
-                if (self.captured and self.in_world) menu.screen = .paused;
-                self.captured = setCaptured(window, false);
+                if (self.playing and self.in_world) menu.screen = .paused;
+                self.setPlaying(false);
             },
             c.SDL_EVENT_MOUSE_BUTTON_DOWN => {
                 if (game.screen) |screen| {
@@ -1092,13 +1200,24 @@ pub fn iterate(self: *App) !bool {
                             .shift = shift,
                         } });
                     }
-                } else if (!self.captured) {
-                    if (!over_ui and menu.screen == null) self.captured = setCaptured(window, true);
+                } else if (!self.playing) {
+                    if (!over_ui and menu.screen == null) self.setPlaying(true);
+                } else if (self.orbiting()) {
+                    if (!over_ui) self.orbitPressed(event.button);
                 } else if (self.bindings.actionFor(mouseInput(event.button.button))) |action| {
                     self.actionPressed(action);
                 }
             },
-            c.SDL_EVENT_MOUSE_BUTTON_UP => {
+            c.SDL_EVENT_MOUSE_BUTTON_UP => if (self.orbiting()) {
+                switch (event.button.button) {
+                    c.SDL_BUTTON_LEFT => self.queue(.break_stop),
+                    c.SDL_BUTTON_MIDDLE => {
+                        self.orbit.rotating = false;
+                        self.updateMouse();
+                    },
+                    else => {},
+                }
+            } else {
                 if (self.bindings.actionFor(mouseInput(event.button.button)) == .break_block) {
                     self.queue(.break_stop);
                 }
@@ -1108,13 +1227,22 @@ pub fn iterate(self: *App) !bool {
                     self.queue(.break_stop);
                 }
             },
-            c.SDL_EVENT_MOUSE_MOTION => if (self.captured) {
-                camera.look(event.motion.xrel, event.motion.yrel, settings.mouse_sensitivity);
-            } else if (in_screen) {
+            c.SDL_EVENT_MOUSE_MOTION => if (self.playing and self.orbiting() and self.orbit.rotating) {
+                self.orbit.rotate(event.motion.xrel, event.motion.yrel, settings.mouse_sensitivity);
+            } else if (self.playing and !self.orbiting()) {
+                FirstPerson.look(
+                    camera,
+                    event.motion.xrel,
+                    event.motion.yrel,
+                    settings.mouse_sensitivity,
+                );
+            } else if (in_screen or self.playing) {
                 const density = c.SDL_GetWindowPixelDensity(window);
                 self.mouse = .{ event.motion.x * density, event.motion.y * density };
             },
-            c.SDL_EVENT_MOUSE_WHEEL => if (self.captured and event.wheel.y != 0) {
+            c.SDL_EVENT_MOUSE_WHEEL => if (self.playing and self.orbiting()) {
+                if (!over_ui) self.orbit.zoom(event.wheel.y);
+            } else if (self.playing and event.wheel.y != 0) {
                 self.queue(.{ .scroll = if (event.wheel.y < 0) 1 else -1 });
             },
             c.SDL_EVENT_KEY_DOWN => if (in_screen and !event.key.repeat) {
@@ -1122,25 +1250,27 @@ pub fn iterate(self: *App) !bool {
                 const action = self.bindings.actionFor(keyInput(sc));
                 // the mouse is captured again once a step has closed it
                 if (sc == c.SDL_SCANCODE_ESCAPE or action == .inventory) self.queue(.close_screen);
-            } else if (self.captured and !event.key.repeat) {
+            } else if (self.playing and !event.key.repeat) {
                 const sc = event.key.scancode;
-                if (sc == c.SDL_SCANCODE_ESCAPE) {
-                    self.captured = setCaptured(window, false);
+                if (sc == c.SDL_SCANCODE_ESCAPE and self.orbiting() and self.orbit.building) {
+                    self.orbit.building = false;
+                } else if (sc == c.SDL_SCANCODE_ESCAPE) {
+                    self.setPlaying(false);
                     menu.screen = .paused;
                 } else if (self.bindings.actionFor(keyInput(sc))) |action| {
                     self.actionPressed(action);
                 } else if (sc >= c.SDL_SCANCODE_1 and sc <= c.SDL_SCANCODE_9) {
                     self.queue(.{ .select_slot = @intCast(sc - c.SDL_SCANCODE_1) });
                 }
-            } else if (!self.captured and !event.key.repeat and event.key.scancode == c.SDL_SCANCODE_ESCAPE) {
+            } else if (!self.playing and !event.key.repeat and event.key.scancode == c.SDL_SCANCODE_ESCAPE) {
                 // Esc toggles the pause menu (the title screen stays)
                 if (menu.screen == .paused) {
                     menu.screen = null;
-                    self.captured = setCaptured(window, true);
+                    self.setPlaying(true);
                 } else if (menu.screen == null and self.in_world) {
                     menu.screen = .paused;
                 }
-            } else if (!self.captured and !event.key.repeat and
+            } else if (!self.playing and !event.key.repeat and
                 self.bindings.actionFor(keyInput(event.key.scancode)) == .debug_window)
             {
                 if (menu.screen == null and self.in_world) settings.show_debug = !settings.show_debug;
@@ -1230,7 +1360,7 @@ pub fn iterate(self: *App) !bool {
 
     // player physics at a fixed rate; the camera interpolates between the last two steps.
     // Nothing moves while a menu is open; the title screen slowly looks around.
-    var input: Player.Input = if (self.captured) playerInput(settings, &self.bindings) else .{ .fly_speed = settings.move_speed };
+    var input: Player.Input = if (self.playing) playerInput(settings, &self.bindings) else .{ .fly_speed = settings.move_speed };
     if (self.bench) |*b| if (b.flying()) {
         input = .{ .forward = 1, .fly_speed = Bench.fly_speed };
         camera.yaw = b.flyYaw(now_ns);
@@ -1254,7 +1384,7 @@ pub fn iterate(self: *App) !bool {
     }
     // the mouse let go (a screen or window opened, or another app) stops digging; once,
     // since no step may run for a while (a menu open)
-    if (!self.captured and game.break_held and !self.actions.has(.break_stop)) self.queue(.break_stop);
+    if (!self.playing and game.break_held and !self.actions.has(.break_stop)) self.queue(.break_stop);
     // the blocks the player changes, for the other players
     var edit_buf: [32]net.protocol.Edit = undefined;
     var edits: std.ArrayList(net.protocol.Edit) = .initBuffer(&edit_buf);
@@ -1262,8 +1392,9 @@ pub fn iterate(self: *App) !bool {
     // the presses queued so far land on the first step; with none this frame, they wait
     var events: Game.TickEvents = .{};
     while (self.physics_time >= physics_dt) : (self.physics_time -= physics_dt) {
+        const move = if (self.orbiting()) self.steerOrbit(input) else input;
         var tick: game_input.TickInput = .{
-            .move = input,
+            .move = move,
             .yaw = camera.yaw,
             .pitch = camera.pitch,
         };
@@ -1316,7 +1447,7 @@ pub fn iterate(self: *App) !bool {
         events.closed_screen = (try game.applyCommands(tick)).closed_screen;
     }
     if (events.closed_screen and game.screen == null and menu.screen == null) {
-        self.captured = setCaptured(window, true);
+        self.setPlaying(true);
     }
     camera.position = game.body().eye(self.physics_time / physics_dt);
     {
@@ -1328,24 +1459,30 @@ pub fn iterate(self: *App) !bool {
         self.own_feet = feet;
     }
 
-    // the block outline: what the camera looks at, which a shade in front hides
-    self.target = raycast.cast(world, camera.position, camera.forward(), reach);
-    if (game.mobAt(camera.position, camera.forward(), reach)) |mob| {
+    if (self.orbiting()) {
+        const pan = if (self.playing and running)
+            self.orbit.heading(input.forward, input.right)
+        else
+            math.Vec3{ 0, 0, 0 };
+        self.orbit.update(world, camera.position, pan, @min(dt_ms, 250) / 1000);
+    }
+    // seen from the eye, or in third person from around the player
+    self.view = if (self.in_world and menu.screen != .title) self.viewCamera() else camera.*;
+    // the block outline: what the player looks at (in the third-person camera, would look
+    // at to break or place where the mouse points), which a shade in front hides
+    const look_dir = if (self.orbiting()) blk: {
+        const look = Orbit.angles(camera.position, self.pointed().point);
+        break :blk math.fromDirection(look.yaw, look.pitch);
+    } else camera.forward();
+    self.target = raycast.cast(world, camera.position, look_dir, reach);
+    if (game.mobAt(camera.position, look_dir, reach)) |mob| {
         if (self.target != null and mob.distance < self.target.?.distance) self.target = null;
     }
     // a screen just opened (E, or right click on a crafting table) frees the mouse
-    if (game.screen != null and self.captured) {
-        self.captured = setCaptured(window, false);
-        var w: c_int = 0;
-        var h: c_int = 0;
-        _ = c.SDL_GetWindowSize(window, &w, &h);
-        _ = c.SDL_WarpMouseInWindow(
-            window,
-            @floatFromInt(@divTrunc(w, 2)),
-            @floatFromInt(@divTrunc(h, 2)),
-        );
-        const density = c.SDL_GetWindowPixelDensity(window);
-        self.mouse = .{ @as(f32, @floatFromInt(@divTrunc(w, 2))) * density, @as(f32, @floatFromInt(@divTrunc(h, 2))) * density };
+    if (game.screen != null and self.playing) {
+        self.setPlaying(false);
+        // the mouse was hidden, so it starts in the middle
+        if (!self.orbiting()) self.centerMouse();
     }
 
     // the other players: what they did, and what this one did
@@ -1423,11 +1560,7 @@ pub fn iterate(self: *App) !bool {
 
     const swap_extent = self.swapchain.extent;
     const aspect = @as(f32, @floatFromInt(swap_extent.width)) / @as(f32, @floatFromInt(swap_extent.height));
-    // seen from the eye, or from behind or in front of the player in third person
-    const view = if (self.in_world and menu.screen != .title) self.viewCamera(
-        camera.*,
-        world,
-    ) else camera.*;
+    const view = self.view;
     const view_proj = Camera.projection(settings.fov_deg, aspect).mul(view.view());
     const eye_block = [3]i32{ @intFromFloat(@floor(view.position[0])), @intFromFloat(@floor(view.position[1])), @intFromFloat(@floor(view.position[2])) };
     const underwater = world.isWater(eye_block[0], eye_block[1], eye_block[2]);
@@ -1535,6 +1668,9 @@ pub fn iterate(self: *App) !bool {
         } else if (names) if (self.target) |hit| {
             _ = hud.targetBanner(&batch, &ui, width, height, hit.id);
         };
+        if (names and game.screen == null and self.in_world and self.orbiting()) {
+            self.orbitNote(&ui, width, height);
+        }
         if (menu.screen == null and self.in_world) {
             self.command_line.draw(&ui, hud.messagesBottom(height), now_ns);
         }
@@ -1713,10 +1849,14 @@ pub fn iterate(self: *App) !bool {
     self.outline.bind(cmd, &self.voxel, frame_index);
     if (self.target != null and menu.screen == null) {
         const hit = self.target.?;
-        const corner: @Vector(3, f64) = .{ @floatFromInt(hit.block[0]), @floatFromInt(hit.block[1]), @floatFromInt(hit.block[2]) };
-        const rel: math.Vec3 = @floatCast(corner - view.position);
-        self.outline.drawBlock(cmd, rel);
+        // in build mode, where the block would go
+        const building = self.orbiting() and self.orbit.building;
+        self.outlineBlock(cmd, if (building) game.useCell(hit) else hit.block);
     }
+    if (self.walk_to) |walk| if (self.orbiting() and menu.screen == null) {
+        // the ground walked to
+        self.outlineBlock(cmd, .{ walk.cell[0], walk.cell[1] - 1, walk.cell[2] });
+    };
 
     if (scene_target) |t| {
         device.cmdEndRendering(cmd);
@@ -1737,7 +1877,7 @@ pub fn iterate(self: *App) !bool {
         // the outline's pipeline, for the crosshair
         self.outline.bind(cmd, &self.voxel, frame_index);
     }
-    if (self.captured and self.view_mode == .first) self.outline.drawCrosshair(cmd, swap_extent);
+    if (self.playing and self.view_mode == .first) self.outline.drawCrosshair(cmd, swap_extent);
     self.overlay.draw(cmd, &self.voxel, frame_index, swap_extent, .screen, hud_range);
     if (figure_rect) |r| if (figure_range.count > 0) {
         // within the window, as clearing must be
@@ -1800,10 +1940,10 @@ pub fn iterate(self: *App) !bool {
     });
     if (!self.worldOnly() and menu.screen == null) perf.draw(&self.perf_history, &settings.show_perf);
     if (debug_was_open and !settings.show_debug and !settings.show_perf and
-        !self.captured and self.in_world and menu.screen == null and game.screen == null and
+        !self.playing and self.in_world and menu.screen == null and game.screen == null and
         !self.command_line.open)
     {
-        self.captured = setCaptured(window, true);
+        self.setPlaying(true);
     }
     _ = try self.win.end(.{});
     const recorded = try self.renderer.endFrame();
@@ -1912,15 +2052,16 @@ pub fn iterate(self: *App) !bool {
             }
             restorePlayer(world, camera, settings, game);
             self.in_world = true;
+            self.resetOrbit();
             // written now, so the world is listed even if the game doesn't exit cleanly
             saveGame(world, camera, settings, game);
             self.last_save_ns = now_ns;
             menu.screen = null;
-            self.captured = setCaptured(window, true);
+            self.setPlaying(true);
         },
         .back_to_game => {
             menu.screen = null;
-            self.captured = setCaptured(window, true);
+            self.setPlaying(true);
         },
         .show_debug => {
             settings.show_debug = true;
@@ -2066,7 +2207,7 @@ fn leaveGame(self: *App, screen: menu_ui.Screen, now_ns: i128) !void {
     self.game.screen = null;
     menu.new_seed = menu_ui.seedFrom(now_ns);
     menu.screen = screen;
-    self.captured = setCaptured(self.window, false);
+    self.setPlaying(false);
 }
 
 /// What `net.Session.update` asks of the game.
@@ -2093,13 +2234,14 @@ const NetContext = struct {
         // nothing is saved for a joined world, so this starts a new player
         restorePlayer(&app.world, &app.camera, &app.settings, &app.game);
         app.in_world = true;
+        app.resetOrbit();
     }
 
     pub fn ready(self: NetContext) void {
         const app = self.app;
         app.menu.screen = null;
         app.menu.notice_len = 0;
-        app.captured = setCaptured(app.window, true);
+        app.setPlaying(true);
     }
 
     pub fn commandResult(self: NetContext, result: net.protocol.CommandResult) void {
@@ -2478,25 +2620,28 @@ fn queue(self: *App, command: game_input.Command) void {
 /// Held actions (moving, jumping, sprinting) are read each frame by `playerInput` instead.
 fn actionPressed(self: *App, action: controls.Action) void {
     const game = &self.game;
+    const orbit = self.orbiting();
     switch (action) {
-        .break_block => self.queue(.break_start),
-        .place_block => self.queue(.place),
+        .break_block => self.queue(if (orbit) self.orbit.leftClick() else .break_start),
+        .place_block => if (orbit) self.walkToPointed() else self.queue(.place),
         .pick_block => self.queue(.pick),
         .throw_item => self.queue(.throw),
         .inventory => self.queue(.open_inventory),
         .toggle_fly => self.queue(.toggle_fly),
         .toggle_mode => self.queue(.{ .set_mode = if (game.mode == .creative) .survival else .creative }),
         .toggle_peaceful => self.queue(.{ .set_peaceful = !game.peaceful }),
-        .camera_view => self.view_mode = switch (self.view_mode) {
-            .first => .behind,
-            .behind => .front,
-            .front => .first,
+        .camera_view => self.setView(self.view_mode.next()),
+        .camera_lock => if (self.orbiting()) {
+            self.orbit.locked = !self.orbit.locked;
+        },
+        .build_mode => if (self.orbiting()) {
+            self.orbit.building = !self.orbit.building;
         },
         .debug_window => self.settings.show_debug = !self.settings.show_debug,
         .command => {
             self.command_line.start();
             // the player stops, and the mouse is free, while typing
-            self.captured = setCaptured(self.window, false);
+            self.setPlaying(false);
         },
         .move_forward,
         .move_back,
@@ -2510,6 +2655,53 @@ fn actionPressed(self: *App, action: controls.Action) void {
         .pause,
         => {},
     }
+}
+
+/// A mouse button in the third-person camera, where they have uses of their own,
+/// whatever they are bound to.
+fn orbitPressed(self: *App, button: c.SDL_MouseButtonEvent) void {
+    const density = c.SDL_GetWindowPixelDensity(self.window);
+    // hidden while turning the camera, the mouse is where it was before
+    if (!self.orbit.rotating) self.mouse = .{ button.x * density, button.y * density };
+    switch (button.button) {
+        c.SDL_BUTTON_LEFT => self.queue(self.orbit.leftClick()),
+        c.SDL_BUTTON_RIGHT => self.walkToPointed(),
+        c.SDL_BUTTON_MIDDLE => {
+            self.orbit.rotating = true;
+            self.updateMouse();
+        },
+        else => if (self.bindings.actionFor(mouseInput(button.button))) |action| {
+            self.actionPressed(action);
+        },
+    }
+}
+
+/// Says when the third-person camera is in build mode or unlocked, and the key back.
+fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
+    var build_key: [16]u8 = undefined;
+    var lock_key: [16]u8 = undefined;
+    const build = self.bindings.get(.build_mode).name(&build_key);
+    const lock = self.bindings.get(.camera_lock).name(&lock_key);
+    var buf: [96]u8 = undefined;
+    const note = if (self.orbit.building and !self.orbit.locked)
+        std.fmt.bufPrint(&buf, "Build mode ({s})  -  Camera unlocked ({s})", .{ build, lock })
+    else if (self.orbit.building)
+        std.fmt.bufPrint(&buf, "Build mode ({s} to leave)", .{build})
+    else if (!self.orbit.locked)
+        std.fmt.bufPrint(&buf, "Camera unlocked ({s} to lock)", .{lock})
+    else
+        return;
+    _ = hud.modeNote(ui, width, height, note catch return);
+}
+
+/// Outlines a block of the world.
+fn outlineBlock(self: *const App, cmd: vk.CommandBuffer, block: [3]i32) void {
+    const corner: @Vector(3, f64) = .{
+        @floatFromInt(block[0]),
+        @floatFromInt(block[1]),
+        @floatFromInt(block[2]),
+    };
+    self.outline.drawBlock(cmd, @as(math.Vec3, @floatCast(corner - self.view.position)));
 }
 
 /// Keys and typing while the command line is open; true if `event` was for it.
@@ -2538,7 +2730,7 @@ fn commandLineEvent(self: *App, event: c.SDL_Event) bool {
 
 fn closeCommandLine(self: *App) void {
     self.command_line.close();
-    if (self.in_world and self.menu.screen == null) self.captured = setCaptured(self.window, true);
+    if (self.in_world and self.menu.screen == null) self.setPlaying(true);
 }
 
 /// Runs a command line: here, single-player or when hosting; on the host when joined
@@ -2948,10 +3140,50 @@ fn setTextInput(self: *App, on: bool) void {
     self.text_input_on = on;
 }
 
-/// Captures or releases the mouse; returns the new state.
-fn setCaptured(window: *c.SDL_Window, capture: bool) bool {
-    _ = c.SDL_SetWindowRelativeMouseMode(window, capture);
-    return capture;
+/// Gives keys and buttons to the game, or takes them back for a screen, a menu or
+/// another window.
+fn setPlaying(self: *App, playing: bool) void {
+    if (playing and self.orbiting()) {
+        // where the mouse was left in the menu
+        const density = c.SDL_GetWindowPixelDensity(self.window);
+        var x: f32 = 0;
+        var y: f32 = 0;
+        _ = c.SDL_GetMouseState(&x, &y);
+        self.mouse = .{ x * density, y * density };
+    }
+    self.playing = playing;
+    if (!playing) self.orbit.rotating = false;
+    self.updateMouse();
+}
+
+/// Captures the mouse while it turns a camera, and frees it otherwise.
+fn updateMouse(self: *App) void {
+    const capture = self.playing and (!self.orbiting() or self.orbit.rotating);
+    if (c.SDL_GetWindowRelativeMouseMode(self.window) == capture) return;
+    _ = c.SDL_SetWindowRelativeMouseMode(self.window, capture);
+}
+
+/// Moves the free mouse to the middle of the window.
+fn centerMouse(self: *App) void {
+    var w: c_int = 0;
+    var h: c_int = 0;
+    _ = c.SDL_GetWindowSize(self.window, &w, &h);
+    const x: f32 = @floatFromInt(@divTrunc(w, 2));
+    const y: f32 = @floatFromInt(@divTrunc(h, 2));
+    _ = c.SDL_WarpMouseInWindow(self.window, x, y);
+    const density = c.SDL_GetWindowPixelDensity(self.window);
+    self.mouse = .{ x * density, y * density };
+}
+
+fn isMouse(event_type: u32) bool {
+    return switch (event_type) {
+        c.SDL_EVENT_MOUSE_MOTION,
+        c.SDL_EVENT_MOUSE_BUTTON_DOWN,
+        c.SDL_EVENT_MOUSE_BUTTON_UP,
+        c.SDL_EVENT_MOUSE_WHEEL,
+        => true,
+        else => false,
+    };
 }
 
 /// Fog color and distance (in blocks) with the camera underwater.

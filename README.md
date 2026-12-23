@@ -45,9 +45,23 @@ The sun, the sky and the light change with the time of day, with stars at night:
 | G | Switch between survival and creative |
 | F | Toggle flying (creative) |
 | P | Toggle peaceful (no shades) |
-| F5 | First person, third person from behind, from in front |
+| F5 | First person, third person from behind, from in front, and from further away with the mouse free (see below) |
 | / | Open the command line (see Commands) |
 | Esc | Open the pause menu |
+
+In the third-person camera with the free mouse (the last F5 view):
+
+| Input | Action |
+| --- | --- |
+| Left mouse | Break the block (or hit the shade) under the mouse, within the player's usual reach |
+| Right mouse | Walk there: straight at it, jumping steps of one block, stopping before drops of more than 3 |
+| Middle mouse (hold) | Turn the camera |
+| Mouse wheel | Zoom |
+| W A S D | Walk, relative to the view; with the camera unlocked, move the camera instead |
+| C | Unlock the camera from the player, or lock it to them again |
+| B | Build mode, on or off (Esc also leaves it): the left mouse button places, eats and opens, as the right one does in first person |
+
+The outline shows the block a click would break, or in build mode where the block would go.
 
 In the inventory and other screens:
 
@@ -254,6 +268,10 @@ Done items stay for ten commits after the one that finished them, then come off 
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
 | [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
+| [ ] | Third-person camera: find a way around obstacles when walking to a click | |
+| [ ] | Third-person camera: cut away roofs, trees and caves that hide the player | |
+| [ ] | Third-person camera: in caves, hide the parts the player hasn't reached yet, so the view from further away doesn't spoil them | |
+| [ ] | Third-person camera: load terrain around an unlocked camera, not only around the player | |
 | [x] | A command-line parser (`Args.zig`) with `--help` | 7d751a9 |
 | [x] | Inventory-screen clicks as `click_slot` commands through the action queue | 8210fbc |
 | [x] | Chat commands (teleport, give, ...) through the action queue, so replays have them | 8210fbc |

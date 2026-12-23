@@ -14,6 +14,7 @@ pub const smelting = @import("game/smelting.zig");
 pub const Containers = @import("game/Containers.zig");
 pub const commands = @import("game/commands.zig");
 pub const input = @import("game/input.zig");
+pub const WalkTo = @import("game/WalkTo.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

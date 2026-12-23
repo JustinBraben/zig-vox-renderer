@@ -110,6 +110,20 @@ pub fn targetBanner(
     return r;
 }
 
+/// A line under the target banner, for the third-person camera's modes. Returns its box.
+pub fn modeNote(ui: *widgets.Ui, width: f32, height: f32, note: []const u8) widgets.Rect {
+    const w = @round(ui.font.measure(note, ui.px(widgets.theme.body_size)) + ui.px(24));
+    const r: widgets.Rect = .{
+        .x = @floor((width - w) / 2),
+        .y = (4 + slot + 4) * unit(height),
+        .w = w,
+        .h = @round(ui.px(28)),
+    };
+    ui.batch.rect(r, .{ .top = widgets.rgba(10, 12, 18, 170), .radius = ui.px(6) });
+    ui.textCentered(r, widgets.theme.body_size, widgets.theme.text, note);
+    return r;
+}
+
 /// The loading screen over the world: a bar for how much of the terrain around the
 /// player is ready, `ready` of `total` columns. Drawn with the menus' look.
 pub fn loadingScreen(ui: *widgets.Ui, width: f32, height: f32, ready: u32, total: u32) void {
@@ -473,4 +487,8 @@ test "the target banner is centered at the top and fits the name" {
     try std.testing.expectApproxEqAbs(800, short.x + short.w / 2, 1);
     try std.testing.expect(short.y > 0 and short.y < 900 / 4);
     try std.testing.expect(batch.len > 0 and ui_vertices.len > 0);
+    // the third-person camera's note goes under it
+    const note = modeNote(&ui, 1600, 900, "Build mode");
+    try std.testing.expect(note.y >= short.y + short.h);
+    try std.testing.expectApproxEqAbs(800, note.x + note.w / 2, 1);
 }
