@@ -9,6 +9,7 @@
 //! - `camera`: the first-person and third-person cameras
 //! - `gfx`: the Vulkan renderer
 //! - `ui`: the HUD, the menus and the debug windows
+//! - `sounds`: the sound effects, most of them synthesized
 //! - `net`: LAN multiplayer
 //! - `ecs`: the entity component system behind shades and dropped items
 
@@ -19,6 +20,7 @@ pub const game = @import("game.zig");
 pub const camera = @import("camera.zig");
 pub const gfx = @import("gfx.zig");
 pub const ui = @import("ui.zig");
+pub const sounds = @import("sounds.zig");
 pub const net = @import("net.zig");
 pub const ecs = @import("ecs.zig");
 pub const benchmarks = @import("benchmarks.zig");
@@ -28,7 +30,5 @@ pub const Motion = @import("Motion.zig");
 pub const controls = @import("controls.zig");
 pub const Settings = @import("Settings.zig");
 pub const Assets = @import("Assets.zig");
-pub const Sounds = @import("Sounds.zig");
-pub const synth = @import("synth.zig");
 pub const math = @import("math.zig");
 pub const time = @import("time.zig");

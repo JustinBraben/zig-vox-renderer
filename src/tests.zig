@@ -1,6 +1,6 @@
 //! Root for `zig build test`. The `world` and `game` namespaces pull in all their
-//! files' tests; `gfx` and `ui` need Vulkan, SDL or dvui for most of their files,
-//! so only the parts without those are referenced.
+//! files' tests; `gfx`, `ui` and `sounds` need Vulkan, SDL or dvui for some of their
+//! files, so only the parts without those are referenced.
 
 test {
     _ = @import("Args.zig");
@@ -11,7 +11,7 @@ test {
     _ = @import("Motion.zig");
     _ = @import("Player.zig");
     _ = @import("Settings.zig");
-    _ = @import("synth.zig");
+    _ = @import("sounds.zig").synth;
     _ = @import("time.zig");
     _ = @import("world.zig");
     _ = @import("game.zig");

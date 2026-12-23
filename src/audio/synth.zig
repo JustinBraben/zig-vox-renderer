@@ -6,11 +6,11 @@ const std = @import("std");
 pub const sample_rate = 44100;
 
 pub const Effect = enum {
-    /// a block put down: a low thump
+    /// a block put down: a soft plop
     place,
     /// items picked up: two rising blips
     pickup,
-    /// the player hitting a shade: a dull smack
+    /// the player hitting a shade: an airy swipe
     hit,
     /// the player hurt: a falling buzz
     hurt,
@@ -23,21 +23,23 @@ pub fn render(allocator: std.mem.Allocator, effect: Effect) ![]f32 {
     const seconds: f32 = switch (effect) {
         .place => 0.12,
         .pickup => 0.14,
-        .hit => 0.16,
+        .hit => 0.18,
         .hurt => 0.22,
         .eat => 0.3,
     };
     const n: usize = @intFromFloat(seconds * sample_rate);
     const out = try allocator.alloc(f32, n);
     var noise: Noise = .{};
+    var band: BandPass = .{};
     var phase: f32 = 0;
     for (out, 0..) |*s, i| {
         const t = @as(f32, @floatFromInt(i)) / sample_rate;
         s.* = switch (effect) {
             .place => blk: {
-                const f = std.math.lerp(150, 80, t / seconds);
-                phase += f / sample_rate;
-                break :blk (0.8 * sine(phase) + 0.3 * noise.low(0.2)) * @exp(-t * 35);
+                // the pitch drops quickly at first, then settles
+                phase += (160 + 260 * @exp(-t * 45)) / sample_rate;
+                const fade_in = @min(t / 0.005, 1);
+                break :blk 0.6 * sine(phase) * fade_in * @exp(-t * 30);
             },
             .pickup => blk: {
                 const second = t >= 0.06;
@@ -46,8 +48,11 @@ pub fn render(allocator: std.mem.Allocator, effect: Effect) ![]f32 {
                 break :blk 0.35 * sine(phase) * @exp(-local * 40);
             },
             .hit => blk: {
-                phase += std.math.lerp(220, 120, t / seconds) / sample_rate;
-                break :blk (0.6 * noise.low(0.3) + 0.5 * sine(phase)) * @exp(-t * 28);
+                // noise falling from 2500 to 700 Hz, loudest at 40 ms
+                const center = 2500 * std.math.pow(f32, 700.0 / 2500.0, t / seconds);
+                const x = t / 0.04;
+                const swell = x * @exp(1 - x);
+                break :blk 1.3 * band.next(noise.low(1), center) * swell * swell;
             },
             .hurt => blk: {
                 phase += std.math.lerp(420, 200, t / seconds) / sample_rate;
@@ -87,6 +92,26 @@ const Noise = struct {
     }
 };
 
+/// A band-pass filter (a state-variable filter) whose center can move every sample.
+const BandPass = struct {
+    /// how narrow the band is
+    const q = 1.2;
+
+    low: f32 = 0,
+    band: f32 = 0,
+
+    /// The next sample of `in`, keeping what is around `center` Hz.
+    fn next(self: *BandPass, in: f32, center: f32) f32 {
+        const g = @tan(std.math.pi * center / sample_rate);
+        const k = 1.0 / q;
+        const band = (self.band + g * (in - self.low)) / (1 + g * (g + k));
+        const low = self.low + g * band;
+        self.band = 2 * band - self.band;
+        self.low = 2 * low - self.low;
+        return k * band;
+    }
+};
+
 test "every effect is short, in range and ends silent" {
     for (std.enums.values(Effect)) |effect| {
         const samples = try render(std.testing.allocator, effect);
@@ -96,5 +121,16 @@ test "every effect is short, in range and ends silent" {
         for (samples) |s| peak = @max(peak, @abs(s));
         try std.testing.expect(peak > 0.05 and peak <= 1);
         try std.testing.expectEqual(0, samples[samples.len - 1]);
+    }
+}
+
+test "the plop and the swipe start softly" {
+    for ([_]Effect{ .place, .hit }) |effect| {
+        const samples = try render(std.testing.allocator, effect);
+        defer std.testing.allocator.free(samples);
+        var peak: f32 = 0;
+        for (samples) |s| peak = @max(peak, @abs(s));
+        // the first millisecond
+        for (samples[0 .. sample_rate / 1000]) |s| try std.testing.expect(@abs(s) < 0.25 * peak);
     }
 }

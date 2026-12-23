@@ -50,7 +50,7 @@ The texture packs in `assets/textures/packs` are generated procedurally by `tool
 
 The menus' font is baked from `assets/fonts/Vera.ttf` (Bitstream Vera, licence in `assets/fonts/Vera-COPYRIGHT.TXT`) by `tools/gen_font.zig` on every `zig build`, into a signed-distance atlas (`fonts/ui.font`). To use another font, replace the TTF and point `addUiFont` in `build.zig` at it.
 
-The sound effects for placing blocks, picking items up, hitting, getting hurt and eating are synthesized at startup by `src/synth.zig`; only the block-breaking sound is a file.
+The sound effects for placing blocks, picking items up, hitting, getting hurt and eating are synthesized at startup by `src/audio/synth.zig`; only the block-breaking sound is a file.
 
 ## Hot reloading
 
