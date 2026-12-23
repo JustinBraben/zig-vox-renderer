@@ -6,6 +6,8 @@
 
 // the font: 0.5 on a glyph's outline, larger inside
 layout(set = 0, binding = 0) uniform sampler2D font;
+// 0.5 over the `padding` texels that tools/gen_font.zig bakes around the outline
+const float distance_per_texel = 0.5 / 8.0;
 
 // rect and shadow: pixels from the shape's center; glyph: atlas uv
 layout(location = 0) in vec2 v_local;
@@ -28,8 +30,11 @@ float roundBox(vec2 p, vec2 half_size, float r) {
 void main() {
     if (v_mode == 1u) {
         float d = texture(font, v_local).r;
-        // a pixel-wide edge whatever size the text is drawn at
-        float w = max(fwidth(d) * 0.7, 1e-4);
+        // a pixel-wide edge whatever size the text is drawn at. From the size of a pixel
+        // in the atlas, not fwidth(d): that is 0 where both sides of a stem a pixel wide
+        // meet, which would make the stem vanish
+        float texels = length(dFdx(v_local) * vec2(textureSize(font, 0)));
+        float w = max(texels * distance_per_texel * 0.7, 1e-4);
         float a = smoothstep(0.5 - w, 0.5 + w, d);
         out_color = vec4(v_color.rgb, v_color.a * a);
         return;

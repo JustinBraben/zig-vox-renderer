@@ -77,6 +77,9 @@ lod_budget: i32 = 8,
 
 master_volume: f32 = 0.5,
 
+/// show the controls on screen in blueprint mode
+blueprint_help: bool = true,
+
 /// Sun azimuth at `time_of_day`, in degrees: 15 per hour.
 pub fn sunAzimuth(self: *const Settings) f32 {
     return self.sun_azimuth + (self.time_of_day - 12) * 15;
@@ -98,8 +101,9 @@ pub fn sunlight(self: *const Settings) f32 {
     return smoothstep(-2, 6, self.sunElevation());
 }
 
-/// What the Graphics screen of the menus changes, saved in saves/graphics.zon: the
-/// fields of the same names, with their defaults.
+/// What the Graphics screen of the menus changes, and what else about the screen is
+/// remembered, saved in saves/graphics.zon: the fields of the same names, with their
+/// defaults.
 pub const Graphics = struct {
     render_scale: f32 = defaults.render_scale,
     vsync: bool = defaults.vsync,
@@ -113,6 +117,8 @@ pub const Graphics = struct {
     fog_enabled: bool = defaults.fog_enabled,
     ao_enabled: bool = defaults.ao_enabled,
     skybox: bool = defaults.skybox,
+    /// not on the Graphics screen: a key changes it (`controls.Action.blueprint_help`)
+    blueprint_help: bool = defaults.blueprint_help,
 
     const defaults: Settings = .{};
 
@@ -211,6 +217,7 @@ test "graphics.zon round trips, and partial or odd files still load" {
     settings.vsync = false;
     settings.render_distance = 12;
     settings.fog_enabled = false;
+    settings.blueprint_help = false;
     var buf: [1024]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buf);
     try settings.graphics().write(&out);

@@ -17,6 +17,8 @@ const Pos = @Vector(3, f64);
 const Blueprint = @This();
 
 pub const capacity = 1024;
+/// more kinds of block than there are, for `needs`
+pub const max_kinds = @typeInfo(ItemId).@"enum".field_names.len;
 /// the longest side of a dragged rectangle
 pub const max_side = 32;
 

@@ -232,6 +232,10 @@ blueprint: Blueprint,
 drag: ?Blueprint.Drag,
 /// the block picked to plan with; the one in hand when null, or no longer carried
 plan_item: ?ItemId,
+/// where blueprint mode's controls and list were last drawn, and how far the list is
+/// scrolled, in kinds of block
+plan_column: hud.PlanColumn,
+plan_scroll: f32,
 /// the left button (or the break key) is held to break in it, not for the orders
 breaking: bool,
 /// what the last frame was drawn from: what the mouse points at is in its picture
@@ -599,6 +603,8 @@ pub fn init(
     self.orders = .{};
     self.drag = null;
     self.plan_item = null;
+    self.plan_column = .{};
+    self.plan_scroll = 0;
     self.breaking = false;
     self.view = self.camera;
     self.own_walk = .{};
@@ -1082,7 +1088,7 @@ fn pointedPlan(self: *const App) ?raycast.Hit {
 fn outlinedCell(self: *const App) ?[3]i32 {
     if (self.orbiting()) switch (self.orbit.mode) {
         .blueprint => {
-            if (self.drag != null) return null;
+            if (self.drag != null or self.plan_column.contains(self.mouse)) return null;
             if (modHeld(c.SDL_KMOD_CTRL)) return if (self.pointedPlan()) |hit| hit.block else null;
             return if (self.plannedSpot()) |spot| spot.cell else null;
         },
@@ -1174,6 +1180,8 @@ fn startDrag(self: *App) void {
         self.mouse[1],
     )) |i| {
         self.plan_item = kinds[i];
+    } else if (self.plan_column.contains(self.mouse)) {
+        // not onto what the controls or the list hide
     } else if (modHeld(c.SDL_KMOD_CTRL)) {
         const hit = self.pointedPlan() orelse return;
         self.drag = .init(null, hit.block, hit.normal, false);
@@ -1549,7 +1557,18 @@ pub fn iterate(self: *App) !bool {
                 self.mouse = .{ event.motion.x * density, event.motion.y * density };
             },
             c.SDL_EVENT_MOUSE_WHEEL => if (self.playing and self.orbiting()) {
-                if (!over_ui) self.orbit.zoom(event.wheel.y);
+                if (over_ui) {
+                    // the debug window scrolls
+                } else if (self.orbit.mode == .blueprint and
+                    self.plan_column.list.contains(self.mouse))
+                {
+                    var needs: [Blueprint.max_kinds]Blueprint.Need = undefined;
+                    self.plan_scroll = self.plan_column.scrolled(
+                        self.plan_scroll,
+                        event.wheel.y,
+                        self.blueprint.needs(&needs).len,
+                    );
+                } else self.orbit.zoom(event.wheel.y);
             } else if (self.playing and event.wheel.y != 0) {
                 self.queue(.{ .scroll = if (event.wheel.y < 0) 1 else -1 });
             },
@@ -2997,6 +3016,9 @@ fn actionPressed(self: *App, action: controls.Action) void {
                 self.blueprint.toggleBuilding();
             }
         },
+        .blueprint_help => if (orbit and self.orbit.mode == .blueprint) {
+            self.settings.blueprint_help = !self.settings.blueprint_help;
+        },
         .debug_window => self.settings.show_debug = !self.settings.show_debug,
         .command => {
             self.command_line.start();
@@ -3039,11 +3061,10 @@ fn orbitPressed(self: *App, button: c.SDL_MouseButtonEvent) void {
 /// Says what the third-person camera is set to, with the keys for it, and how much the
 /// player has left to do.
 fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
-    var keys: [4][16]u8 = undefined;
+    var keys: [3][16]u8 = undefined;
     const build = self.bindings.get(.build_mode).name(&keys[0]);
     const lock = self.bindings.get(.camera_lock).name(&keys[1]);
-    const blueprint = self.bindings.get(.blueprint_mode).name(&keys[2]);
-    const start = self.bindings.get(.build_blueprint).name(&keys[3]);
+    const start = self.bindings.get(.build_blueprint).name(&keys[2]);
     const planned = self.blueprint.count();
     // the blueprint's own orders are counted with it
     var told: usize = 0;
@@ -3062,15 +3083,17 @@ fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
             gap = next_gap;
         },
         .blueprint => {
-            out.print("Blueprint ({s} to leave)", .{blueprint}) catch {};
+            // its controls are on the right
+            out.print("Blueprint", .{}) catch {};
             gap = next_gap;
         },
     }
     if (self.blueprint.building) {
-        out.print("{s}Building, {d} to go ({s} to pause)", .{ gap, planned, start }) catch {};
+        out.print("{s}Building, {d} to go", .{ gap, planned }) catch {};
+        if (self.orbit.mode != .blueprint) out.print(" ({s} to pause)", .{start}) catch {};
         gap = next_gap;
     } else if (self.orbit.mode == .blueprint and planned > 0) {
-        out.print("{s}{d} planned ({s} to build)", .{ gap, planned, start }) catch {};
+        out.print("{s}{d} planned", .{ gap, planned }) catch {};
         gap = next_gap;
     }
     if (told > 0) {
@@ -3085,31 +3108,72 @@ fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
     if (out.end > 0) _ = hud.modeNote(ui, width, height, out.buffered());
 }
 
-/// Blueprint mode's palette and what the plan takes.
+/// Blueprint mode's palette, and on the right its controls and what the plan takes.
 fn drawPlanHud(
-    self: *const App,
+    self: *App,
     batch: *sprites.Batch,
     ui: *widgets.Ui,
     width: f32,
     height: f32,
 ) void {
     const inventory = &self.game.inventory;
-    var kinds: [@import("game.zig").Inventory.size]ItemId = undefined;
+    var kinds_buf: [@import("game.zig").Inventory.size]ItemId = undefined;
+    const kinds = hud.blockKinds(inventory, &kinds_buf);
     hud.palette(
         batch,
         width,
         height,
-        hud.blockKinds(inventory, &kinds),
+        kinds,
         self.planItem(),
         self.mouse,
     );
-    var needs: [12]Blueprint.Need = undefined;
+
+    var keys: [3][16]u8 = undefined;
+    const help_key = self.bindings.get(.blueprint_help).name(&keys[2]);
+    const removing = if (self.drag) |drag| drag.item == null else modHeld(c.SDL_KMOD_CTRL);
+    const all_lines = [_]hud.HelpLine{
+        .{ .keys = "Left click", .does = "Place a block" },
+        .{ .keys = "Drag", .does = "Place a line or rectangle" },
+        .{ .keys = "Ctrl + click / drag", .does = "Remove blocks", .lit = removing },
+        .{ .keys = "1-9 or the row below", .does = "Pick a block" },
+        .{
+            .keys = self.bindings.get(.build_blueprint).name(&keys[0]),
+            .does = if (self.blueprint.building) "Pause building" else "Build it",
+        },
+        .{ .keys = "Esc", .does = "Cancel or go back" },
+        .{
+            .keys = self.bindings.get(.blueprint_mode).name(&keys[1]),
+            .does = "Leave blueprint mode",
+        },
+        .{ .keys = help_key, .does = "Hide these controls" },
+    };
+    const hidden_lines = [_]hud.HelpLine{
+        .{ .keys = help_key, .does = "Show blueprint controls" },
+    };
+    const lines: []const hud.HelpLine = if (self.settings.blueprint_help)
+        &all_lines
+    else
+        &hidden_lines;
+
+    var needs_buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
+    const needs = self.blueprint.needs(&needs_buf);
+    self.plan_column = .init(
+        width,
+        height,
+        hud.blueprintHelpSize(ui, lines),
+        needs.len,
+        kinds.len,
+    );
+    // the list may have become shorter
+    self.plan_scroll = self.plan_column.scrolled(self.plan_scroll, 0, needs.len);
+    hud.blueprintHelp(batch, ui, self.plan_column.help, lines);
     hud.needList(
         batch,
         ui,
-        width,
         height,
-        self.blueprint.needs(&needs),
+        self.plan_column,
+        self.plan_scroll,
+        needs,
         inventory,
         self.game.mode == .creative,
     );

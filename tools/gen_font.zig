@@ -9,7 +9,7 @@ const format = @import("font_format");
 
 /// the pixel height glyphs are baked at; the UI scales them up and down from this
 const bake_size = 48;
-/// texels of distance field around each glyph's outline
+/// texels of distance field around each glyph's outline (ui.frag has it too)
 const padding = 8;
 /// stb_truetype's value on the outline, and how much it changes per texel
 const on_edge = 128;
