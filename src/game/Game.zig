@@ -370,6 +370,7 @@ pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
     self.attack_timer = @max(self.attack_timer - @as(f32, @floatCast(dt)), 0);
     const ev = try self.mobs.step(
         &self.registry,
+        &self.finder,
         world,
         self.body().*,
         self.mode == .survival and !self.peaceful,

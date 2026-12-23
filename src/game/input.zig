@@ -322,8 +322,9 @@ pub const ActionQueue = struct {
 pub const Recording = struct {
     pub const magic = "VOXI";
     /// version 1 had a byte for every command's payload, and no step kinds; version 2 no
-    /// step areas; version 3 no `build` command
-    pub const version = 4;
+    /// step areas; version 3 no `build` command; before version 5, shades went straight
+    /// at the player
+    pub const version = 5;
 
     /// the world the input was played in
     seed: u64,

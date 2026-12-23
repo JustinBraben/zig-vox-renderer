@@ -2,7 +2,8 @@
 //!
 //! - the player: `Body` + `Health` + `Hunger`, whose handle `Game` keeps (Game.zig), and
 //!   a `Route` while they go somewhere they were told to (Orders.zig)
-//! - shades: `Body` + `Shade` + `Health` + `Lifetime` (Mobs.zig)
+//! - shades: `Body` + `Shade` + `Health` + `Lifetime`, and a `Route` while they go
+//!   around something (Mobs.zig)
 //! - dropped items: `Item` + `Lifetime` (Items.zig)
 //! - chests: `Chest`, and furnaces: `Furnace`, found by block position (Containers.zig)
 //!

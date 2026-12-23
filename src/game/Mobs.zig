@@ -6,8 +6,9 @@
 //! not saved.
 //!
 //! Each shade is an entity (entities.zig) with a `Body`, a `Shade`, a `Health` and a
-//! `Lifetime`, so even one that stays near goes after `lifetime` seconds; this file keeps
-//! only the spawning state and steps, hits and draws them.
+//! `Lifetime`, so even one that stays near goes after `lifetime` seconds, and a `Route`
+//! while it goes around something between it and the player. This file keeps only the
+//! spawning state and steps, hits and draws them.
 
 const std = @import("std");
 const math = @import("../math.zig");
@@ -19,6 +20,10 @@ const Registry = entities.Registry;
 const Body = entities.Body;
 const Health = entities.Health;
 const Lifetime = entities.Lifetime;
+const Route = entities.Route;
+const pathfind = @import("pathfind.zig");
+const Finder = pathfind.Finder;
+const raycast_blocks = @import("../world.zig").raycast;
 
 const Pos = @Vector(3, f64);
 
@@ -44,6 +49,16 @@ const chase_height = 8;
 /// fraction of walking speed when chasing and wandering
 const chase_speed = 0.8;
 const wander_speed = 0.4;
+/// a shade that sees the player but gets no nearer for this long, in seconds, looks for
+/// a way around, and keeps to it for `detour_seconds`
+const patience = 1.0;
+const detour_seconds = 4.0;
+/// seconds between one shade's searches for a way, and the most blocks each looks at.
+/// At most one shade searches in a step.
+const search_interval = 1.0;
+const search_limit = 1024;
+/// the player this far from where a way leads, in blocks, makes it search again
+const lost_distance = 2.0;
 /// a hit lands within this distance between box edges
 const attack_reach = 0.5;
 pub const attack_damage = 3;
@@ -67,6 +82,12 @@ pub const Shade = struct {
     /// blocked while walking on the ground: jump on the next step
     stuck: bool = false,
     burn_timer: f32 = 0,
+    /// how near the player it has come in this chase, and seconds since it got nearer
+    nearest: f32 = std.math.inf(f32),
+    since_nearer: f32 = 0,
+    /// seconds left of going around though it sees the player, and until it may search
+    detour_timer: f32 = 0,
+    search_timer: f32 = 0,
     /// distance walked, for the walking animation
     stride: f32 = 0,
 };
@@ -86,6 +107,8 @@ pub const Events = struct {
 };
 
 spawn_timer: f32 = 0,
+/// a shade has searched for its way in this step
+searched: bool = false,
 rng: std.Random.DefaultPrng = .init(0x5ade),
 
 pub fn spawn(self: *Mobs, registry: *Registry, position: Pos) !Entity {
@@ -113,10 +136,12 @@ pub fn clear(registry: *Registry) void {
 /// spawn, chase and hit, otherwise they only wander. `world.isSolid`, `world.isWater`
 /// as for the player, and `world.getLight(x, y, z) ?u8` (sky light in the high 4 bits,
 /// block light in the low; null where nothing is loaded). `player` is a copy, since
-/// the player's own body may be in `registry` and move as shades come and go.
+/// the player's own body may be in `registry` and move as shades come and go. `finder`
+/// finds their ways around what's in between, for which `world` has a `getBlock`.
 pub fn step(
     self: *Mobs,
     registry: *Registry,
+    finder: *Finder,
     world: anytype,
     player: Player,
     hostile: bool,
@@ -142,6 +167,7 @@ pub fn step(
         }
     }
 
+    self.searched = false;
     var events: Events = .{};
     var it = registry.view(.{ Body, Shade, Health });
     while (it.next()) |e| {
@@ -153,7 +179,10 @@ pub fn step(
             registry.destroy(e);
             continue;
         }
-        self.think(
+        try self.think(
+            registry,
+            finder,
+            e,
             body,
             it.get(Shade, e),
             health,
@@ -170,6 +199,9 @@ pub fn step(
 
 fn think(
     self: *Mobs,
+    registry: *Registry,
+    finder: *Finder,
+    e: Entity,
     body: *Body,
     mob: *Shade,
     health: *Health,
@@ -179,7 +211,7 @@ fn think(
     env: Env,
     seconds: f32,
     events: *Events,
-) void {
+) !void {
     const random = self.rng.random();
     health.tick(seconds);
     mob.attack_timer = @max(mob.attack_timer - seconds, 0);
@@ -188,11 +220,23 @@ fn think(
     const flat: f32 = @floatCast(@sqrt(d[0] * d[0] + d[2] * d[2]));
     const chasing = hostile and !player.flying and flat < chase_distance and @abs(d[1]) < chase_height;
     var input: Player.Input = .{};
+    var around: ?Route.Steer = null;
     if (chasing) {
         mob.yaw = yawTowards(d);
         // stop just short instead of pushing into the player
         if (flat > 2 * Player.half_width + 0.1) input.forward = chase_speed;
+        around = try self.goAround(registry, finder, e, body, mob, world, player, seconds);
+        if (around) |steer| {
+            const h = steer.heading;
+            const going = h[0] != 0 or h[2] != 0;
+            if (going) mob.yaw = yawTowards(@floatCast(h));
+            input.forward = if (going) chase_speed else 0;
+        }
     } else {
+        _ = registry.remove(Route, e);
+        mob.nearest = std.math.inf(f32);
+        mob.since_nearer = 0;
+        mob.detour_timer = 0;
         mob.wander_timer -= seconds;
         if (mob.wander_timer <= 0) {
             mob.wandering = random.boolean();
@@ -203,7 +247,7 @@ fn think(
     }
     // staggered for a moment after being hit
     if (health.hurting()) input.forward = 0;
-    input.jump = mob.stuck or body.in_water;
+    input.jump = if (around) |steer| steer.jump else mob.stuck or body.in_water;
 
     const before = body.motion.position;
     body.step(world, input, mob.yaw, 0, seconds);
@@ -233,6 +277,72 @@ fn think(
         events.damage += attack_damage;
         const away = if (flat > 0.01) d / @as(Pos, @splat(flat)) else Pos{ 0, 0, 0 };
         events.knock += Pos{ away[0] * knockback, knockback_up, away[2] * knockback };
+    }
+}
+
+/// How to go around what is between a shade and the player, along its `Route`. Null to
+/// go straight at them: with nothing in between, no way around, or no search done yet.
+fn goAround(
+    self: *Mobs,
+    registry: *Registry,
+    finder: *Finder,
+    e: Entity,
+    body: *const Body,
+    mob: *Shade,
+    world: anytype,
+    player: *const Player,
+    seconds: f32,
+) !?Route.Steer {
+    mob.search_timer = @max(mob.search_timer - seconds, 0);
+    mob.detour_timer = @max(mob.detour_timer - seconds, 0);
+    const from = body.motion.position;
+    const to = player.motion.position;
+    const distance: f32 = @floatCast(pathfind.length(to - from));
+    if (distance < mob.nearest - 0.1 or inReach(from, to)) {
+        mob.nearest = distance;
+        mob.since_nearer = 0;
+    } else {
+        mob.since_nearer += seconds;
+        if (mob.since_nearer >= patience) {
+            mob.detour_timer = detour_seconds;
+            mob.nearest = distance;
+            mob.since_nearer = 0;
+        }
+    }
+    const eye = Pos{ 0, Player.eye_height, 0 };
+    const look: math.Vec3 = @floatCast(to - from);
+    const seen = distance < 0.1 or raycast_blocks.cast(
+        world,
+        from + eye,
+        math.normalize(look),
+        distance,
+    ) == null;
+    if (seen and mob.detour_timer == 0) {
+        _ = registry.remove(Route, e);
+        return null;
+    }
+
+    const may_search = !self.searched and mob.search_timer == 0;
+    const goal: pathfind.Goal = .{ .stand = pathfind.groundUnder(world, floor3(to + Pos{ 0, 1e-3, 0 })) };
+    const route = registry.tryGet(Route, e) orelse
+        try registry.emplace(Route, e, .init(body, goal));
+    if (may_search and route.goal.distance(goal.stand) > lost_distance) {
+        route.* = .init(body, goal);
+    }
+    var next = route.follow(world, body, seconds);
+    if (next == .search and may_search) {
+        self.searched = true;
+        mob.search_timer = search_interval;
+        try route.search(finder, registry.allocator, world, body, search_limit);
+        next = route.follow(world, body, seconds);
+    }
+    switch (next) {
+        .go => |steer| return steer,
+        .search => return null,
+        .arrived, .short => {
+            _ = registry.remove(Route, e);
+            return null;
+        },
     }
 }
 
@@ -427,9 +537,16 @@ fn floor3(p: Pos) [3]i32 {
 /// A flat floor at y = 0 everywhere, lit by `light` above it.
 const TestWorld = struct {
     light: u8 = 0,
+    /// walls 3 high at x = 4 and z = -6 and 6, open only towards +x
+    walls: bool = false,
 
-    pub fn isSolid(_: TestWorld, _: i32, y: i32, _: i32) bool {
-        return y < 0;
+    pub fn getBlock(self: TestWorld, x: i32, y: i32, z: i32) ?BlockId {
+        const wall = y < 3 and x >= 4 and x <= 10 and @abs(z) <= 6 and (x == 4 or @abs(z) == 6);
+        return if (y < 0 or (self.walls and wall)) .stone else .air;
+    }
+
+    pub fn isSolid(self: TestWorld, x: i32, y: i32, z: i32) bool {
+        return self.getBlock(x, y, z).?.isSolid();
     }
 
     pub fn isWater(_: TestWorld, _: i32, _: i32, _: i32) bool {
@@ -442,18 +559,22 @@ const TestWorld = struct {
 };
 
 const testing = std.testing;
+const BlockId = @import("../world.zig").BlockId;
 const test_dt = 1.0 / 60.0;
 const night: Env = .{ .daylight = 0 };
 
 test "they spawn in the dark, away from the player, and no more than the cap" {
     var reg: Registry = .init(testing.allocator);
     defer reg.deinit();
+    var finder: Finder = .{};
+    defer finder.deinit(testing.allocator);
     var mobs: Mobs = .{};
     const player = Player.init(.{ 0.5, 0, 0.5 });
 
     // daylight under the open sky: none
     for (0..600) |_| _ = try mobs.step(
         &reg,
+        &finder,
         TestWorld{ .light = 0xf0 },
         player,
         true,
@@ -462,10 +583,10 @@ test "they spawn in the dark, away from the player, and no more than the cap" {
     );
     try testing.expectEqual(0, count(&reg));
     // not in creative either
-    for (0..600) |_| _ = try mobs.step(&reg, TestWorld{}, player, false, night, test_dt);
+    for (0..600) |_| _ = try mobs.step(&reg, &finder, TestWorld{}, player, false, night, test_dt);
     try testing.expectEqual(0, count(&reg));
 
-    for (0..60 * 120) |_| _ = try mobs.step(&reg, TestWorld{}, player, true, night, test_dt);
+    for (0..60 * 120) |_| _ = try mobs.step(&reg, &finder, TestWorld{}, player, true, night, test_dt);
     try testing.expectEqual(max_count, count(&reg));
     try testing.expect(dark(0xf0, night));
     try testing.expect(!dark(0x0e, night));
@@ -474,6 +595,8 @@ test "they spawn in the dark, away from the player, and no more than the cap" {
 test "a shade chases the player and hits it, not more than once a second" {
     var reg: Registry = .init(testing.allocator);
     defer reg.deinit();
+    var finder: Finder = .{};
+    defer finder.deinit(testing.allocator);
     var mobs: Mobs = .{};
     const player = Player.init(.{ 0.5, 0, 0.5 });
     _ = try mobs.spawn(&reg, .{ 8.5, 0, 0.5 });
@@ -481,7 +604,7 @@ test "a shade chases the player and hits it, not more than once a second" {
     var knock: Pos = .{ 0, 0, 0 };
     // spawning is kept out of it by the light
     for (0..60 * 5) |_| {
-        const ev = try mobs.step(&reg, TestWorld{ .light = 0x0f }, player, true, night, test_dt);
+        const ev = try mobs.step(&reg, &finder, TestWorld{ .light = 0x0f }, player, true, night, test_dt);
         damage += ev.damage;
         knock += ev.knock;
     }
@@ -491,19 +614,42 @@ test "a shade chases the player and hits it, not more than once a second" {
     try testing.expect(knock[0] < 0 and knock[1] > 0);
 }
 
+test "a shade finds its way out of a dead end to the player" {
+    var reg: Registry = .init(testing.allocator);
+    defer reg.deinit();
+    var finder: Finder = .{};
+    defer finder.deinit(testing.allocator);
+    var mobs: Mobs = .{};
+    const world: TestWorld = .{ .light = 0x0f, .walls = true };
+    var player = Player.init(.{ 0.5, 0, 0.5 });
+    const shade = try mobs.spawn(&reg, .{ 7.5, 0, 0.5 });
+    var damage: u32 = 0;
+    for (0..60 * 12) |_| {
+        damage += (try mobs.step(&reg, &finder, world, player, true, night, test_dt)).damage;
+    }
+    try testing.expect(damage > 0);
+    // nothing in the way any more, and then nobody to chase
+    try testing.expect(!reg.has(Route, shade));
+    player.setFlying(true);
+    _ = try mobs.step(&reg, &finder, world, player, true, night, test_dt);
+    try testing.expect(!reg.has(Route, shade));
+}
+
 test "a far away player isn't chased, and a very far one makes it vanish" {
     var reg: Registry = .init(testing.allocator);
     defer reg.deinit();
+    var finder: Finder = .{};
+    defer finder.deinit(testing.allocator);
     var mobs: Mobs = .{};
     var player = Player.init(.{ 0.5, 0, 0.5 });
     const shade = try mobs.spawn(&reg, .{ 40.5, 0, 0.5 });
     for (0..60 * 3) |_| try testing.expectEqual(
         0,
-        (try mobs.step(&reg, TestWorld{ .light = 0x0f }, player, true, night, test_dt)).damage,
+        (try mobs.step(&reg, &finder, TestWorld{ .light = 0x0f }, player, true, night, test_dt)).damage,
     );
     try testing.expect(reg.get(Body, shade).motion.position[0] > 30);
     player.motion.position = .{ 200, 0, 0 };
-    _ = try mobs.step(&reg, TestWorld{ .light = 0x0f }, player, true, night, test_dt);
+    _ = try mobs.step(&reg, &finder, TestWorld{ .light = 0x0f }, player, true, night, test_dt);
     try testing.expect(!reg.valid(shade));
     try testing.expectEqual(0, count(&reg));
 }
@@ -511,11 +657,14 @@ test "a far away player isn't chased, and a very far one makes it vanish" {
 test "daylight under the open sky burns them away" {
     var reg: Registry = .init(testing.allocator);
     defer reg.deinit();
+    var finder: Finder = .{};
+    defer finder.deinit(testing.allocator);
     var mobs: Mobs = .{};
     const player = Player.init(.{ 0.5, 0, 0.5 });
     _ = try mobs.spawn(&reg, .{ 30.5, 0, 0.5 });
     for (0..60 * 10) |_| _ = try mobs.step(
         &reg,
+        &finder,
         TestWorld{ .light = 0xf0 },
         player,
         true,
