@@ -4,6 +4,7 @@
 
 test {
     _ = @import("Args.zig");
+    _ = @import("camera.zig");
     _ = @import("controls.zig");
     _ = @import("ecs.zig");
     _ = @import("math.zig");
@@ -17,6 +18,7 @@ test {
     _ = @import("net/protocol.zig");
     _ = @import("net/Session.zig");
     _ = @import("gfx.zig").sprites;
+    _ = @import("gfx.zig").markers;
     _ = @import("gfx/skin.zig");
     _ = @import("gfx/texture_pack.zig");
     _ = @import("net/figures.zig");

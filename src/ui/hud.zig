@@ -110,6 +110,248 @@ pub fn targetBanner(
     return r;
 }
 
+/// A line under the target banner, for the third-person camera's modes. Returns its box.
+pub fn modeNote(ui: *widgets.Ui, width: f32, height: f32, note: []const u8) widgets.Rect {
+    const w = @round(ui.font.measure(note, ui.px(widgets.theme.body_size)) + ui.px(24));
+    const r: widgets.Rect = .{
+        .x = @floor((width - w) / 2),
+        .y = (4 + slot + 4) * unit(height),
+        .w = w,
+        .h = @round(ui.px(28)),
+    };
+    ui.batch.rect(r, .{ .top = widgets.rgba(10, 12, 18, 170), .radius = ui.px(6) });
+    ui.textCentered(r, widgets.theme.body_size, widgets.theme.text, note);
+    return r;
+}
+
+/// The kinds of block carried, in the order of the slots, for blueprint mode's palette.
+pub fn blockKinds(inventory: *const Inventory, buf: *[Inventory.size]game.ItemId) []game.ItemId {
+    var len: usize = 0;
+    outer: for (inventory.slots) |stack| {
+        if (stack.count == 0 or stack.item.block() == null) continue;
+        for (buf[0..len]) |other| if (other == stack.item) continue :outer;
+        buf[len] = stack.item;
+        len += 1;
+    }
+    return buf[0..len];
+}
+
+/// Where the palette's slot `i` of `n` is: centered rows above the hotbar and hearts.
+pub fn paletteSlot(i: usize, n: usize, width: f32, height: f32) widgets.Rect {
+    const size = slot * unit(height);
+    const per_row: usize = @intFromFloat(@max(1, @floor((width - size) / size)));
+    const rows = (n + per_row - 1) / per_row;
+    const row = i / per_row;
+    const in_row = @min(per_row, n - row * per_row);
+    const row_width = @as(f32, @floatFromInt(in_row)) * size;
+    const up = @as(f32, @floatFromInt(rows - row)) * size;
+    return .{
+        .x = @floor((width - row_width) / 2) + @as(f32, @floatFromInt(i % per_row)) * size,
+        .y = messagesBottom(height) - 4 * unit(height) - up,
+        .w = size,
+        .h = size,
+    };
+}
+
+/// The palette's slot at (x, y), if any.
+pub fn paletteAt(n: usize, width: f32, height: f32, x: f32, y: f32) ?usize {
+    for (0..n) |i| if (paletteSlot(i, n, width, height).contains(.{ x, y })) return i;
+    return null;
+}
+
+/// Blueprint mode's palette: every kind of block carried, the `chosen` one framed.
+pub fn palette(
+    batch: *Batch,
+    width: f32,
+    height: f32,
+    kinds: []const game.ItemId,
+    chosen: ?game.ItemId,
+    mouse: [2]f32,
+) void {
+    const u = unit(height);
+    for (kinds, 0..) |kind, i| {
+        const r = paletteSlot(i, kinds.len, width, height);
+        batch.rect(r.x, r.y, r.w, r.h, no_texture, rgba(0, 0, 0, 120));
+        slotBox(batch, r.x, r.y, u, false, .of(kind, 1), r.contains(mouse));
+        if (kind == chosen) frame(batch, r.x, r.y, r.w, r.h, u, rgba(240, 240, 240, 255));
+    }
+}
+
+/// How dark the boxes of blueprint mode's column are: the world shows through, and the
+/// text has a shadow to stay readable over sand and snow.
+const plan_box = rgba(0, 0, 0, 165);
+
+/// A line of `blueprintHelp`: the keys, and what they do.
+pub const HelpLine = struct {
+    keys: []const u8,
+    does: []const u8,
+    /// it's what a click does now
+    lit: bool = false,
+};
+
+/// Blueprint mode's column on the right: the controls, and under them what the plan
+/// takes. In window pixels.
+pub const PlanColumn = struct {
+    help: widgets.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    list: widgets.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    /// how many of the list's kinds fit at once
+    rows: usize = 0,
+
+    /// `help_size` is `blueprintHelpSize`, and `needs` how many kinds the list has. The
+    /// column ends above the palette of `palette_kinds`. The help is always whole; the
+    /// list has the rest.
+    pub fn init(
+        width: f32,
+        height: f32,
+        help_size: [2]f32,
+        needs: usize,
+        palette_kinds: usize,
+    ) PlanColumn {
+        const u = unit(height);
+        const margin = 4 * u;
+        const bottom = (if (palette_kinds == 0)
+            messagesBottom(height)
+        else
+            paletteSlot(0, palette_kinds, width, height).y) - margin;
+        const room = @max(0, bottom - margin - help_size[1] - margin - 2 * list_pad * u);
+        const rows = @min(needs, @as(usize, @intFromFloat(@floor(room / (slot * u)))));
+        const list_h = if (rows == 0)
+            0
+        else
+            @as(f32, @floatFromInt(rows)) * slot * u + 2 * list_pad * u;
+        const total = help_size[1] + if (rows == 0) 0 else margin + list_h;
+        const y = @max(margin, @floor((margin + bottom - total) / 2));
+        const list_w = @max(92 * u, help_size[0]);
+        return .{
+            .help = .{
+                .x = width - margin - help_size[0],
+                .y = y,
+                .w = help_size[0],
+                .h = help_size[1],
+            },
+            .list = .{
+                .x = width - margin - list_w,
+                .y = y + help_size[1] + margin,
+                .w = list_w,
+                .h = list_h,
+            },
+            .rows = rows,
+        };
+    }
+
+    const list_pad = 2;
+
+    pub fn contains(self: PlanColumn, point: [2]f32) bool {
+        return self.help.contains(point) or self.list.contains(point);
+    }
+
+    /// The list's `scroll`, in kinds from the top, after `notches` of the wheel (up is
+    /// positive), kept within a list of `needs` kinds.
+    pub fn scrolled(self: PlanColumn, scroll: f32, notches: f32, needs: usize) f32 {
+        const most: f32 = @floatFromInt(needs - @min(needs, self.rows));
+        return std.math.clamp(scroll - notches, 0, most);
+    }
+};
+
+/// The size of the box `blueprintHelp` draws.
+pub fn blueprintHelpSize(ui: *const widgets.Ui, lines: []const HelpLine) [2]f32 {
+    const size = ui.px(widgets.theme.body_size);
+    var does_w: f32 = 0;
+    for (lines) |line| does_w = @max(does_w, ui.font.measure(line.does, size));
+    return .{
+        @round(ui.px(help_pad) * 2 + helpKeysWidth(ui, lines) + ui.px(help_gap) + does_w),
+        @round(ui.px(help_pad) + ui.px(help_row) * @as(f32, @floatFromInt(lines.len))),
+    };
+}
+
+const help_pad = 10;
+const help_gap = 14;
+const help_row = 24;
+
+fn helpKeysWidth(ui: *const widgets.Ui, lines: []const HelpLine) f32 {
+    var w: f32 = 0;
+    for (lines) |line| {
+        w = @max(w, ui.font.measure(line.keys, ui.px(widgets.theme.body_size)));
+    }
+    return w;
+}
+
+/// Blueprint mode's controls in `r` (`PlanColumn.help`).
+pub fn blueprintHelp(
+    batch: *Batch,
+    ui: *widgets.Ui,
+    r: widgets.Rect,
+    lines: []const HelpLine,
+) void {
+    batch.rect(r.x, r.y, r.w, r.h, no_texture, plan_box);
+    const keys_x = r.x + ui.px(help_pad);
+    const does_x = keys_x + helpKeysWidth(ui, lines) + ui.px(help_gap);
+    const row = ui.px(help_row);
+    for (lines, 0..) |line, i| {
+        const y = r.y + ui.px(help_pad) / 2 + @as(f32, @floatFromInt(i)) * row;
+        if (line.lit) batch.rect(r.x, y, r.w, row, no_texture, rgba(92, 152, 255, 130));
+        shadowText(ui, keys_x, y + row / 2, widgets.theme.warning, line.keys);
+        shadowText(ui, does_x, y + row / 2, widgets.theme.text, line.does);
+    }
+}
+
+fn shadowText(ui: *widgets.Ui, x: f32, cy: f32, color: u32, str: []const u8) void {
+    const d = @max(1, @round(ui.px(1)));
+    ui.text(x + d, cy + d, widgets.theme.body_size, widgets.rgba(0, 0, 0, 220), str);
+    ui.text(x, cy, widgets.theme.body_size, color, str);
+}
+
+/// What the blueprint takes against what is carried, in `column.list` from `scroll`
+/// kinds down, shortages in red. In creative (`endless`) one of a kind is enough for any
+/// number. A bar on the right shows which part it is when it doesn't all fit.
+pub fn needList(
+    batch: *Batch,
+    ui: *widgets.Ui,
+    height: f32,
+    column: PlanColumn,
+    scroll: f32,
+    needs: []const game.Blueprint.Need,
+    inventory: *const Inventory,
+    endless: bool,
+) void {
+    if (column.rows == 0) return;
+    const u = unit(height);
+    const row = slot * u;
+    const r = column.list;
+    batch.rect(r.x, r.y, r.w, r.h, no_texture, plan_box);
+    const first: usize = @intFromFloat(@round(column.scrolled(scroll, 0, needs.len)));
+    for (needs[first..][0..column.rows], 0..) |need, i| {
+        const y = r.y + 2 * u + (@as(f32, @floatFromInt(i)) + 0.5) * row;
+        const carried = inventory.countOf(need.item);
+        const short = if (endless) carried == 0 else carried < need.count;
+        if (need.item.block()) |id| icon(batch, id, r.x + 12 * u, y, 7 * u);
+        var buf: [32]u8 = undefined;
+        const text = if (endless)
+            std.fmt.bufPrint(&buf, "{d}", .{need.count}) catch return
+        else
+            std.fmt.bufPrint(&buf, "{d} / {d}", .{ need.count, carried }) catch return;
+        shadowText(
+            ui,
+            r.x + 24 * u,
+            y,
+            if (short) widgets.rgba(255, 150, 150, 255) else widgets.theme.text,
+            text,
+        );
+    }
+    if (needs.len == column.rows) return;
+    const track = r.h - 4 * u;
+    const kinds: f32 = @floatFromInt(needs.len);
+    batch.rect(r.x + r.w - 4 * u, r.y + 2 * u, 2 * u, track, no_texture, rgba(255, 255, 255, 40));
+    batch.rect(
+        r.x + r.w - 4 * u,
+        r.y + 2 * u + track * @as(f32, @floatFromInt(first)) / kinds,
+        2 * u,
+        track * @as(f32, @floatFromInt(column.rows)) / kinds,
+        no_texture,
+        rgba(255, 255, 255, 190),
+    );
+}
+
 /// The loading screen over the world: a bar for how much of the terrain around the
 /// player is ready, `ready` of `total` columns. Drawn with the menus' look.
 pub fn loadingScreen(ui: *widgets.Ui, width: f32, height: f32, ready: u32, total: u32) void {
@@ -473,4 +715,58 @@ test "the target banner is centered at the top and fits the name" {
     try std.testing.expectApproxEqAbs(800, short.x + short.w / 2, 1);
     try std.testing.expect(short.y > 0 and short.y < 900 / 4);
     try std.testing.expect(batch.len > 0 and ui_vertices.len > 0);
+    // the third-person camera's note goes under it
+    const note = modeNote(&ui, 1600, 900, "Build mode");
+    try std.testing.expect(note.y >= short.y + short.h);
+    try std.testing.expectApproxEqAbs(800, note.x + note.w / 2, 1);
+}
+
+test "the palette shows each kind of block once, and finds what's clicked" {
+    var inv: Inventory = .{};
+    inv.slots[0] = .of(.dirt, 3);
+    inv.slots[4] = .of(.coal, 3);
+    inv.slots[9] = .of(.planks, 1);
+    inv.slots[20] = .of(.dirt, 64);
+    var buf: [Inventory.size]game.ItemId = undefined;
+    const kinds = blockKinds(&inv, &buf);
+    try std.testing.expectEqualSlices(game.ItemId, &.{ .dirt, .planks }, kinds);
+    // in rows in a narrow window, each on screen and in a place of its own
+    for ([_]f32{ 1600, 300 }) |width| for (0..Inventory.size) |i| {
+        const r = paletteSlot(i, Inventory.size, width, 900);
+        try std.testing.expect(r.x >= 0 and r.x + r.w <= width);
+        const found = paletteAt(Inventory.size, width, 900, r.x + r.w / 2, r.y + r.h / 2);
+        try std.testing.expectEqual(i, found.?);
+    };
+    try std.testing.expectEqual(null, paletteAt(2, 1600, 900, 5, 5));
+}
+
+test "blueprint mode's column stays on screen, its boxes apart, and scrolls to both ends" {
+    for ([_][2]f32{ .{ 640, 360 }, .{ 1280, 720 }, .{ 1600, 900 }, .{ 3840, 2160 } }) |size| {
+        const w, const h = size;
+        const scale = textScale(h);
+        // the controls shown, and hidden: a single line
+        for ([_][2]f32{ .{ 360, 8 * help_row + help_pad }, .{ 260, help_row + help_pad } }) |units| {
+            const help = [2]f32{ units[0] * scale, units[1] * scale };
+            for ([_]usize{ 0, 1, 5, 40 }) |needs| for ([_]usize{ 0, 9, 36 }) |kinds| {
+                const column: PlanColumn = .init(w, h, help, needs, kinds);
+                try std.testing.expect(column.help.y >= 0 and column.help.x >= 0);
+                try std.testing.expect(column.help.x + column.help.w <= w);
+                try std.testing.expectEqual(help[1], column.help.h);
+                try std.testing.expect(column.rows <= needs);
+                if (needs == 0) continue;
+                // there is always room for some of it
+                try std.testing.expect(column.rows > 0);
+                try std.testing.expect(column.list.y >= column.help.y + column.help.h);
+                try std.testing.expect(column.list.x >= 0 and column.list.x + column.list.w <= w);
+                const bottom = column.list.y + column.list.h;
+                try std.testing.expect(bottom <= messagesBottom(h));
+                if (kinds > 0) try std.testing.expect(bottom <= paletteSlot(0, kinds, w, h).y);
+
+                const most: f32 = @floatFromInt(needs - column.rows);
+                try std.testing.expectEqual(0, column.scrolled(0, 3, needs));
+                try std.testing.expectEqual(@min(1, most), column.scrolled(0, -1, needs));
+                try std.testing.expectEqual(most, column.scrolled(0, -100, needs));
+            };
+        }
+    }
 }

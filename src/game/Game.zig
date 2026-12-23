@@ -421,6 +421,9 @@ pub const Presses = struct {
     use: bool = false,
     pick: bool = false,
     throw: bool = false,
+    /// blocks to place at a spot (`build`)
+    builds: [input.TickInput.max_commands]input.Command.Build = undefined,
+    build_count: usize = 0,
     /// the open screen was closed
     closed_screen: bool = false,
 };
@@ -440,6 +443,10 @@ pub fn applyCommands(self: *Game, in: input.TickInput) !Presses {
         .place => presses.use = true,
         .pick => presses.pick = true,
         .throw => presses.throw = true,
+        .build => |build_at| {
+            presses.builds[presses.build_count] = build_at;
+            presses.build_count += 1;
+        },
         .select_slot => |slot| if (slot < Inventory.hotbar) {
             self.inventory.selected = slot;
         },
@@ -525,6 +532,9 @@ pub fn tick(
         const fed = .{ self.hunger().points, self.health().points };
         events.placed = try self.use(world, target);
         events.ate = self.hunger().points > fed[0] or self.health().points > fed[1];
+    }
+    for (presses.builds[0..presses.build_count]) |b| {
+        if (try self.build(world, b.cell, b.item)) events.placed = true;
     }
     if (pick_target) if (target) |hit| self.pick(hit);
     if (throw_held) try self.throwHeld(forward);
@@ -796,16 +806,96 @@ pub fn place(self: *Game, world: anytype, hit: raycast.Hit) !bool {
     // grass and flowers make way, like air
     const p = if (hit.id.isPlant()) hit.block else hit.adjacent();
     if (world.getBlock(p[0], p[1], p[2]) == null) return false;
-    if (id.isPlant()) {
-        // only grows on soil
-        const below = world.getBlock(p[0], p[1] - 1, p[2]) orelse return false;
-        if (below != .grass and below != .dirt) return false;
-    }
+    if (id.isPlant() and !onSoil(world, p)) return false;
     if (id.isSolid() and self.body().intersectsBlock(p[0], p[1], p[2])) return false;
-    try world.setBlock(p[0], p[1], p[2], id);
-    if (Containers.Kind.of(id) != null) try self.containers.create(&self.registry, p, id);
+    try self.putBlock(world, p, id);
     if (self.mode == .survival) _ = self.inventory.takeOne();
     return true;
+}
+
+fn putBlock(self: *Game, world: anytype, p: [3]i32, id: BlockId) !void {
+    try world.setBlock(p[0], p[1], p[2], id);
+    if (Containers.Kind.of(id) != null) try self.containers.create(&self.registry, p, id);
+}
+
+/// Plants only grow on soil.
+fn onSoil(world: anytype, p: [3]i32) bool {
+    const below = world.getBlock(p[0], p[1] - 1, p[2]) orelse return false;
+    return below == .grass or below == .dirt;
+}
+
+/// Whether `build` would place a block, or the first reason it wouldn't.
+pub const BuildCheck = enum {
+    ok,
+    /// something is there already
+    occupied,
+    /// not carried, or not a block
+    no_item,
+    /// no block next to it (or no soil under a plant)
+    no_support,
+    /// out of the player's reach
+    too_far,
+    /// the player stands there
+    in_player,
+};
+
+/// Whether the player can place `what` at `cell` from where they are.
+/// `world.getBlock(x, y, z) ?BlockId`, null where it isn't loaded, which is too far.
+pub fn checkBuild(self: *const Game, world: anytype, cell: [3]i32, what: ItemId) BuildCheck {
+    const id = what.block() orelse return .no_item;
+    if (self.inventory.countOf(what) == 0) return .no_item;
+    const there = world.getBlock(cell[0], cell[1], cell[2]) orelse return .too_far;
+    // like air, water, grass and flowers make way
+    if (there != .air and there != .water and !there.isPlant()) return .occupied;
+    if (id.isPlant()) {
+        if (!onSoil(world, cell)) return .no_support;
+    } else for ([_][3]i32{
+        .{ 0, -1, 0 },
+        .{ 0, 1, 0 },
+        .{ 1, 0, 0 },
+        .{ -1, 0, 0 },
+        .{ 0, 0, 1 },
+        .{ 0, 0, -1 },
+    }) |d| {
+        const next = world.getBlock(cell[0] + d[0], cell[1] + d[1], cell[2] + d[2]) orelse continue;
+        if (next.isSolid()) break;
+    } else return .no_support;
+    const player = self.bodyConst();
+    if (cellDistance(player.eye(1), cell) > block_reach) return .too_far;
+    if (id.isSolid() and player.intersectsBlock(cell[0], cell[1], cell[2])) return .in_player;
+    return .ok;
+}
+
+/// How far the nearest point of the block `cell` is from `eye`.
+pub fn cellDistance(eye: Pos, cell: [3]i32) f64 {
+    const from: [3]f64 = eye;
+    var sum: f64 = 0;
+    for (from, cell) |v, min| {
+        const lo: f64 = @floatFromInt(min);
+        const d = v - std.math.clamp(v, lo, lo + 1);
+        sum += d * d;
+    }
+    return @sqrt(sum);
+}
+
+/// Places `what` at `cell` if `checkBuild` allows it, using one up in survival, from
+/// whichever slot has it. Unlike `place`, the player needn't see the face it goes
+/// against. Returns whether it was placed.
+pub fn build(self: *Game, world: anytype, cell: [3]i32, what: ItemId) !bool {
+    if (self.checkBuild(world, cell, what) != .ok) return false;
+    try self.putBlock(world, cell, what.block().?);
+    if (self.mode == .survival) _ = self.inventory.takeOneOf(what);
+    return true;
+}
+
+/// The block to outline for `use` at `hit`: where the held block would go, or `hit`'s
+/// own when it would be opened, or nothing would be placed.
+pub fn useCell(self: *const Game, hit: raycast.Hit) [3]i32 {
+    if (hit.id == .crafting_table or Containers.Kind.of(hit.id) != null) return hit.block;
+    if (hit.id.isPlant()) return hit.block;
+    const stack = self.inventory.slots[self.inventory.selected];
+    if (stack.count == 0 or stack.item.block() == null) return hit.block;
+    return hit.adjacent();
 }
 
 /// Creative's pick block: the targeted block into the hotbar.
@@ -993,11 +1083,11 @@ fn takeResult(self: *Game, shift: bool) void {
     }
 }
 
-/// Stone below y = 0, plus whatever was set.
-const TestWorld = struct {
+/// For tests: stone below y = 0, plus whatever was set.
+pub const TestWorld = struct {
     blocks: std.AutoHashMapUnmanaged([3]i32, BlockId) = .empty,
 
-    fn deinit(self: *TestWorld) void {
+    pub fn deinit(self: *TestWorld) void {
         self.blocks.deinit(std.testing.allocator);
     }
 
@@ -1709,6 +1799,38 @@ fn tickWith(
     var in: input.TickInput = .{ .move = move, .yaw = yaw, .pitch = pitch };
     for (commands) |command| try testing.expect(in.add(command));
     return game.tick(world, in, daylight, test_dt);
+}
+
+test "building checks the place, the reach and what's carried" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.setPeaceful(true);
+    game.setMode(.survival);
+    game.inventory = .{};
+    game.inventory.slots[30] = .of(.planks, 2);
+    game.inventory.slots[31] = .of(.poppy, 1);
+    game.inventory.slots[32] = .of(.coal, 1);
+
+    try testing.expectEqual(.ok, game.checkBuild(&world, .{ 2, 0, 0 }, .planks));
+    try testing.expectEqual(.no_item, game.checkBuild(&world, .{ 2, 0, 0 }, .glass));
+    try testing.expectEqual(.no_item, game.checkBuild(&world, .{ 2, 0, 0 }, .coal));
+    try testing.expectEqual(.occupied, game.checkBuild(&world, .{ 2, -1, 0 }, .planks));
+    try testing.expectEqual(.no_support, game.checkBuild(&world, .{ 2, 2, 0 }, .planks));
+    try testing.expectEqual(.no_support, game.checkBuild(&world, .{ 2, 0, 0 }, .poppy));
+    try testing.expectEqual(.too_far, game.checkBuild(&world, .{ 9, 0, 0 }, .planks));
+    try testing.expectEqual(.in_player, game.checkBuild(&world, .{ 0, 0, 0 }, .planks));
+
+    // through a step, looking elsewhere, from the backpack
+    const events = try tickWith(&game, &world, .{}, 0, 60, &.{
+        .{ .build = .{ .cell = .{ 2, 0, 0 }, .item = .planks } },
+        .{ .build = .{ .cell = .{ 9, 0, 0 }, .item = .planks } },
+    }, 1);
+    try testing.expect(events.placed);
+    try testing.expectEqual(.planks, world.getBlock(2, 0, 0).?);
+    try testing.expectEqual(.air, world.getBlock(9, 0, 0).?);
+    try testing.expectEqual(1, game.inventory.slots[30].count);
 }
 
 test "tick: survival digs the block looked at while the button is held, by steps" {

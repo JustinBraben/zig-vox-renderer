@@ -45,9 +45,32 @@ The sun, the sky and the light change with the time of day, with stars at night:
 | G | Switch between survival and creative |
 | F | Toggle flying (creative) |
 | P | Toggle peaceful (no shades) |
-| F5 | First person, third person from behind, from in front |
+| F5 | Change the camera: third person from further away with the mouse free (the default, see below), first person, from behind, from in front. The one used last is remembered |
 | / | Open the command line (see Commands) |
 | Esc | Open the pause menu |
+
+In the third-person camera with the free mouse (the default view):
+
+| Input | Action |
+| --- | --- |
+| Left mouse | Break the block (or hit the shade) under the mouse, within the player's usual reach |
+| Right mouse | Walk there: straight at it, jumping steps of one block, stopping before drops of more than 3 |
+| Middle mouse (hold) | Turn the camera |
+| Mouse wheel | Zoom |
+| W A S D | Walk, relative to the view; with the camera unlocked, move the camera instead |
+| Space, Ctrl | Jump, or fly up and down; with the camera unlocked, raise and lower the camera instead (not Ctrl in blueprint mode, where it removes blocks) |
+| C | Unlock the camera from the player, or lock it to them again. Unlocked, it keeps its height over caves and valleys, and goes over hills and trees in its way |
+| B | Build mode, on or off: the left mouse button places, eats and opens, as the right one does in first person |
+| Shift + right mouse | Walk there after what the player was told before |
+| Shift + left mouse | Break the block, or in build mode place the block in hand, after what the player was told before; they walk within reach first |
+| V | Blueprint mode, on or off (see below) |
+| Enter | Build the blueprint, or pause building it |
+| H | Show or hide the controls listed on screen in blueprint mode |
+| Esc | Stop what the player was told to do; then leave the mode; then the pause menu |
+
+The outline shows the block a click would break, or in build mode where the block would go. A dashed line runs along the ground to each place the player will walk to, with a ring at the stop. A click without Shift, walking with the keys, a teleport or dying ends the orders. While doing them the player doesn't sprint.
+
+**Blueprint mode** plans a structure before it's built. Pick a block from the row above the hotbar (every kind you carry) or with 1-9, then click to add see-through blocks, or drag to fill a line or a rectangle; hold Ctrl to take them off again. These controls are listed on the right of the screen; H hides them, and that is remembered. Planning uses nothing up, and the list under the controls shows what the plan needs against what you carry; when it is long, the mouse wheel over it scrolls it. Enter has the player build it from their inventory, from the bottom up. Blocks they don't carry, can't reach, or that something is in the way of turn red and stay planned; Enter tries them again. The player walks straight, builds no scaffolding and digs nothing out of the way. The blueprint (up to 1024 blocks) is saved with the world.
 
 In the inventory and other screens:
 
@@ -154,7 +177,7 @@ Players wear Minecraft-format skins: 64×64 PNGs (or old 64×32 ones), like thos
 
 - **Get one:** `zig build skin -- https://www.planetminecraft.com/skin/neku-sakuraba-3926760/` follows the page's Download link and saves `assets/skins/neku-sakuraba.png`. Planet Minecraft often turns scripts away (403); then press Download on the page and run `zig build skin -- ~/Downloads/<file>.png neku-sakuraba`. A direct PNG URL works too.
 - **Wear it:** pick it in the **Skin** row of the pause menu (or the Join screen). The choice is remembered in `saves/skin.txt`.
-- **See it:** press F5 for third person, or open the inventory (E): your figure stands beside the crafting grid (beside the panel in creative) and looks at the mouse.
+- **See it:** use one of the third-person cameras (F5), or open the inventory (E): your figure stands beside the crafting grid (beside the panel in creative) and looks at the mouse.
 - **In multiplayer:** your skin's PNG is sent to everyone in the game, so they see it without having the file.
 - **Arms:** slim (3-pixel "Alex") arms are told from the pixels; end the file name in `-slim` or `-classic` to choose.
 
@@ -238,10 +261,15 @@ Old worlds generate the new biome only in chunks they haven't saved yet, so ther
 
 ## TODO
 
-Done items stay for ten commits after the one that finished them, then come off the list.
+Done items are at the top. They stay for twenty commits after the one that finished them, then come off the list.
 
 | Done | Item | Finished in |
 | --- | --- | --- |
+| [x] | A command-line parser (`Args.zig`) with `--help` | 7d751a9 |
+| [x] | Multiplayer: send each tick's `TickInput` to the host, for prediction | 5c1215e |
+| [x] | Deterministic chunk streaming, so replays don't depend on what has loaded | 02771cc |
+| [x] | Inventory-screen clicks as `click_slot` commands through the action queue | 8210fbc |
+| [x] | Chat commands (teleport, give, ...) through the action queue, so replays have them | 8210fbc |
 | [ ] | Save shades with the world | |
 | [ ] | Try hot reloading on Linux | |
 | [ ] | LAN multiplayer: host and join, shared blocks, see each other | |
@@ -254,9 +282,18 @@ Done items stay for ten commits after the one that finished them, then come off 
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
 | [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
-| [x] | A command-line parser (`Args.zig`) with `--help` | 7d751a9 |
-| [x] | Inventory-screen clicks as `click_slot` commands through the action queue | 8210fbc |
-| [x] | Chat commands (teleport, give, ...) through the action queue, so replays have them | 8210fbc |
-| [x] | Deterministic chunk streaming, so replays don't depend on what has loaded | 02771cc |
-| [x] | Multiplayer: send each tick's `TickInput` to the host, for prediction | 5c1215e |
+| [ ] | Pathfinding: find a way around obstacles, for walking to a click, queued orders, building blueprints and what comes later | |
+| [ ] | Third-person camera: cut away roofs, trees and caves that hide the player | |
+| [ ] | Third-person camera: in caves, hide the parts the player hasn't reached yet, so the view from further away doesn't spoil them | |
+| [ ] | Third-person camera: load terrain around an unlocked camera, not only around the player | |
+| [ ] | Consider a camera picker in the Graphics or Controls menus | |
+| [ ] | Third-person camera: keep moving around with the inventory open; it snaps to the top left or is dragged anywhere, and minimizes to look around until clicked | |
+| [ ] | Make the inventory more see-through | |
+| [ ] | Use our ECS wherever it fits; look at moving blueprints and orders onto it | |
+| [ ] | Blueprints: brushes for squares, rectangles, circles and triangles | |
+| [ ] | Blueprints: copy one, or reuse it elsewhere | |
+| [ ] | Blueprints: clear the ground for one | |
+| [ ] | Blueprints: scaffolding, to build higher than the player reaches | |
+| [ ] | Blueprints: share them in multiplayer | |
+| [ ] | Blueprints: consider using blocks from chests within a nearby radius | |
 | [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |

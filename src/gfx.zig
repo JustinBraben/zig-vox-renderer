@@ -20,6 +20,7 @@ pub const OutlinePipeline = @import("gfx/OutlinePipeline.zig");
 pub const InkPipeline = @import("gfx/InkPipeline.zig");
 pub const OverlayPipeline = @import("gfx/OverlayPipeline.zig");
 pub const sprites = @import("gfx/sprites.zig");
+pub const markers = @import("gfx/markers.zig");
 pub const skin = @import("gfx/skin.zig");
 pub const texture_pack = @import("gfx/texture_pack.zig");
 pub const UiPipeline = @import("gfx/UiPipeline.zig");

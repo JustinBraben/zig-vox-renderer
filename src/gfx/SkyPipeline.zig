@@ -8,7 +8,7 @@ const VulkanContext = @import("VulkanContext.zig");
 const vk = VulkanContext.vk;
 const VoxelPipeline = @import("VoxelPipeline.zig");
 const Pipeline = @import("pipeline.zig");
-const Camera = @import("../Camera.zig");
+const Camera = @import("../camera.zig").Camera;
 const math = @import("../math.zig");
 const Assets = @import("../Assets.zig");
 
