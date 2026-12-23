@@ -66,6 +66,11 @@ fast_leaves: bool = false,
 /// draw the ink lines of a cel-shaded texture pack (`texture_pack.Style.ink_edges`)
 ink_outlines: bool = true,
 
+// blocks told to break (Shift + click in the third-person camera)
+order_tint: [3]f32 = .{ 1.0, 0.95, 0.82 },
+/// how much of the next one's own look the tint covers; the later ones get less
+order_tint_strength: f32 = 0.6,
+
 // distant terrain
 lod_enabled: bool = true,
 /// coarsest level; a level-k cell is 2^k blocks wide

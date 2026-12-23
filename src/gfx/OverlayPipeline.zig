@@ -18,7 +18,9 @@ const Vertex = sprites.Vertex;
 const OverlayPipeline = @This();
 
 /// vertices per frame
-const capacity = 1 << 17;
+const capacity = 1 << 18;
+/// of those, kept free for what is added last: the HUD
+pub const hud_vertices = 1 << 15;
 
 /// See overlay.vert.
 const PushConstants = extern struct {

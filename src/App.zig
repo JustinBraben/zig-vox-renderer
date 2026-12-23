@@ -1086,7 +1086,8 @@ fn pointedPlan(self: *const App) ?raycast.Hit {
 }
 
 /// The block to outline: in the third-person camera, what a click would break, or where
-/// it would put a block; with Shift (for the orders) or in blueprint mode, however far.
+/// it would put a block; when placing with Shift (for the orders) or in blueprint mode,
+/// however far.
 fn outlinedCell(self: *const App) ?[3]i32 {
     if (self.orbiting()) switch (self.orbit.mode) {
         .blueprint => {
@@ -1097,9 +1098,8 @@ fn outlinedCell(self: *const App) ?[3]i32 {
         .build => if (modHeld(c.SDL_KMOD_SHIFT)) {
             return if (self.queuedSpot()) |spot| spot.cell else null;
         },
-        .normal => if (modHeld(c.SDL_KMOD_SHIFT)) {
-            return if (self.pointed().hit) |hit| hit.block else null;
-        },
+        // `drawOrders` marks it
+        .normal => if (modHeld(c.SDL_KMOD_SHIFT)) return null,
     };
     const hit = self.target orelse return null;
     return if (self.orbiting() and self.orbit.mode == .build) self.game.useCell(hit) else hit.block;
@@ -1361,11 +1361,101 @@ fn drawGhost(
     } else batch.cube(at, 0.49, 0, faces.layers, faces.colors);
 }
 
-/// The way the orders go: a dashed line to each stop, with a ring where the player was
-/// told to walk to. The way to a block to break or place is drawn when it's out of reach.
-fn drawRoute(self: *const App, batch: *sprites.Batch, now_ns: i128) void {
+/// The marks of `drawOrders`, by how they are drawn.
+const OrderMarks = struct {
+    /// on the blocks
+    blocks: sprites.Range,
+    /// the same, for where something is in front
+    faint: sprites.Range,
+    /// the dotted line
+    dots: sprites.Range,
+};
+
+/// The blocks to break, tinted, the next one the strongest, and those to place, with a
+/// dotted line through them in the order they are done. With Shift held, also what a
+/// click would add. The blueprint shows its own blocks.
+fn drawOrders(self: *const App, batch: *sprites.Batch, now_ns: i128) OrderMarks {
+    const tint = self.settings.order_tint;
+    const orders = self.orders.items();
+    const adding: ?[3]i32 = blk: {
+        if (self.orbit.mode != .normal or !modHeld(c.SDL_KMOD_SHIFT)) break :blk null;
+        const hit = self.pointed().hit orelse break :blk null;
+        break :blk if (self.orders.digs(hit.block)) null else hit.block;
+    };
+
+    const first = batch.len;
+    for (orders, 0..) |next, i| switch (next) {
+        .walk => {},
+        .dig => |cell| {
+            const strength = markers.strength(self.orders.digsBefore(i));
+            self.markDig(batch, cell, strength);
+        },
+        .place => |p| if (!p.planned) {
+            markers.blockEdges(batch, self.fromView(cellCenter(p.cell)), tint, 0.9);
+        },
+    };
+    if (adding) |cell| self.markDig(batch, cell, adding_strength);
+    const blocks = batch.since(first);
+    const faint = markers.dimmed(batch, blocks, 0.3);
+
+    const dots_first = batch.len;
+    const seconds = markerSeconds(now_ns);
+    const camera = self.view.position;
+    var from = self.own_feet + @Vector(3, f64){ 0, 1, 0 };
+    var walked = true;
+    for (orders, 0..) |next, i| {
+        if (next == .place and next.place.planned) continue;
+        const to = cellCenter(next.target());
+        // from walk to walk, the line on the ground is enough
+        if (!(walked and next == .walk)) {
+            const alpha = @max(0.8, markers.strength(self.orders.digsBefore(i)));
+            markers.dottedLine(batch, camera, from, to, tint, alpha, seconds);
+        }
+        walked = next == .walk;
+        from = to;
+    }
+    if (adding) |cell| {
+        markers.dottedLine(batch, camera, from, cellCenter(cell), tint, 0.65, seconds);
+    }
+    return .{ .blocks = blocks, .faint = faint, .dots = batch.since(dots_first) };
+}
+
+/// how strongly a block is marked that a click would add to the orders
+const adding_strength = 0.25;
+
+fn markDig(self: *const App, batch: *sprites.Batch, cell: [3]i32, strength: f32) void {
+    const tint = self.settings.order_tint;
+    const at = self.fromView(cellCenter(cell));
+    const share = strength * self.settings.order_tint_strength;
+    markers.blockTint(batch, at, markers.colorOf(tint, share));
+    // the edges stay clear on snow and sand, where the tint hardly shows
+    markers.blockEdges(batch, at, tint, @max(0.65, strength));
+}
+
+fn cellCenter(cell: [3]i32) @Vector(3, f64) {
+    return .{
+        @as(f64, @floatFromInt(cell[0])) + 0.5,
+        @as(f64, @floatFromInt(cell[1])) + 0.5,
+        @as(f64, @floatFromInt(cell[2])) + 0.5,
+    };
+}
+
+/// `point` relative to the camera.
+fn fromView(self: *const App, point: @Vector(3, f64)) math.Vec3 {
+    return @floatCast(point - self.view.position);
+}
+
+/// The time that the marks move by, small enough to keep its precision.
+fn markerSeconds(now_ns: i128) f64 {
     const wrapped: f64 = @floatFromInt(@mod(now_ns, 1000 * std.time.ns_per_s));
-    const seconds = wrapped / std.time.ns_per_s;
+    return wrapped / std.time.ns_per_s;
+}
+
+/// The way the player walks: a dashed line to each stop, with a ring where they were
+/// told to walk to. The way to a block to place is drawn when it's out of reach; to one
+/// to break, `drawOrders` draws a line.
+fn drawRoute(self: *const App, batch: *sprites.Batch, now_ns: i128) void {
+    const seconds = markerSeconds(now_ns);
     // wide enough to see from further away
     const half_width = 0.04 + self.orbit.shown * 0.003;
     var from = self.own_feet;
@@ -1378,6 +1468,10 @@ fn drawRoute(self: *const App, batch: *sprites.Batch, now_ns: i128) void {
         };
         const d = stop - from;
         if (next != .walk and @sqrt(d[0] * d[0] + d[2] * d[2]) < reach) continue;
+        if (next == .dig) {
+            from = stop;
+            continue;
+        }
         const style: markers.Style = .{
             .half_width = half_width,
             .color = sprites.rgba(140, 230, 255, if (i == 0) 240 else 150),
@@ -1951,6 +2045,13 @@ pub fn iterate(self: *App) !bool {
     const crack_range = batch.since(crack_first);
     // the plan and the way to go, the latter faintly through what's in front too
     const in_orbit = self.orbiting() and self.in_world and menu.screen != .title;
+    // whatever there is to mark, the HUD still fits
+    const all_vertices = batch.vertices;
+    batch.vertices = all_vertices[0 .. all_vertices.len - OverlayPipeline.hud_vertices];
+    const order_marks: ?OrderMarks = if (in_orbit and menu.screen == null)
+        self.drawOrders(&batch, now_ns)
+    else
+        null;
     const ghosts_first = batch.len;
     if (in_orbit) self.drawBlueprint(&batch);
     const ghosts_range = batch.since(ghosts_first);
@@ -1958,6 +2059,7 @@ pub fn iterate(self: *App) !bool {
     if (in_orbit) self.drawRoute(&batch, now_ns);
     const route_range = batch.since(route_first);
     const faint_range = markers.faded(&batch, route_range, 60);
+    batch.vertices = all_vertices;
     const hud_first = batch.len;
     if (!self.worldOnly() and menu.screen != .title) hud.build(&batch, @floatFromInt(swap_extent.width), @floatFromInt(swap_extent.height), .{
         .inventory = &game.inventory,
@@ -2192,10 +2294,18 @@ pub fn iterate(self: *App) !bool {
     // blended last, over the sky too
     self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .translucent);
     self.voxel.drawBatch(cmd, translucent_draws);
+    if (order_marks) |marks| {
+        self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .xray, marks.faint);
+        self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .decal, marks.blocks);
+    }
     self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .decal, crack_range);
     self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .decal, ghosts_range);
     self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .xray, faint_range);
     self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .decal, route_range);
+    // through everything, so the whole order can be followed
+    if (order_marks) |marks| {
+        self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .xray, marks.dots);
+    }
     if (ink_on) self.drawInk(
         cmd,
         if (scene_target) |t| t.view else self.swapchain.image_views[image_index],
@@ -2212,12 +2322,6 @@ pub fn iterate(self: *App) !bool {
     self.outline.bind(cmd, &self.voxel, frame_index);
     if (menu.screen == null) {
         if (self.outlinedCell()) |cell| self.outlineBlock(cmd, cell);
-        // the blocks told to break and place; the blueprint's are shown already
-        if (self.orbiting()) for (self.orders.items()) |next| switch (next) {
-            .walk => {},
-            .dig => |cell| self.outlineBlock(cmd, cell),
-            .place => |p| if (!p.planned) self.outlineBlock(cmd, p.cell),
-        };
     }
 
     if (scene_target) |t| {

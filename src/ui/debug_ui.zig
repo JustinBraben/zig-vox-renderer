@@ -467,6 +467,25 @@ pub fn draw(
         }
     }
 
+    if (dvui.expander(
+        @src(),
+        "Blocks to break",
+        .{ .default_expanded = false },
+        .{ .expand = .horizontal },
+    )) {
+        _ = dvui.sliderEntry(
+            @src(),
+            "Tint strength: {d:0.02}",
+            .{
+                .value = &settings.order_tint_strength,
+                .min = 0,
+                .max = 1,
+            },
+            .{ .expand = .horizontal },
+        );
+        colorSliders(@src(), &settings.order_tint);
+    }
+
     if (dvui.expander(@src(), "World", .{ .default_expanded = true }, .{ .expand = .horizontal })) {
         var section = dvui.box(@src(), .{}, .{ .expand = .horizontal, .margin = .{ .x = 12 } });
         defer section.deinit();

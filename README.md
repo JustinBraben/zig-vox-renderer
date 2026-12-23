@@ -68,7 +68,7 @@ In the third-person camera with the free mouse (the default view):
 | H | Show or hide the controls listed on screen in blueprint mode |
 | Esc | Stop what the player was told to do; then leave the mode; then the pause menu |
 
-The outline shows the block a click would break, or in build mode where the block would go. A dashed line runs along the ground to each place the player will walk to, with a ring at the stop. A click without Shift, walking with the keys, a teleport or dying ends the orders. While doing them the player doesn't sprint.
+The outline shows the block a click would break, or in build mode where the block would go. A dashed line runs along the ground to each place the player will walk to, with a ring at the stop. Blocks told to break are tinted lighter: the next one is the brightest, each later one a bit softer, and they brighten as the ones before them are done. A dotted line runs from the player through the blocks in the order they are done, and shows through terrain. While Shift is held, the block under the mouse and the way to it are shown faintly, as a click would add them. The debug window (F3) can change the tint, under Blocks to break. A click without Shift, walking with the keys, a teleport or dying ends the orders. While doing them the player doesn't sprint.
 
 **Blueprint mode** plans a structure before it's built. Pick a block from the row above the hotbar (every kind you carry) or with 1-9, then click to add see-through blocks, or drag to fill a line or a rectangle; hold Ctrl to take them off again. These controls are listed on the right of the screen; H hides them, and that is remembered. Planning uses nothing up, and the list under the controls shows what the plan needs against what you carry; when it is long, the mouse wheel over it scrolls it. Enter has the player build it from their inventory, from the bottom up. Blocks they don't carry, can't reach, or that something is in the way of turn red and stay planned; Enter tries them again. The player walks straight, builds no scaffolding and digs nothing out of the way. The blueprint (up to 1024 blocks) is saved with the world.
 
@@ -283,6 +283,8 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
 | [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
 | [ ] | Pathfinding: find a way around obstacles, for walking to a click, queued orders, building blueprints and what comes later | |
+| [ ] | Blocks to break: decide on the tint's color (warm white for now; try others in the debug window) | |
+| [ ] | Blocks to break: consider numbers on them if the order is still unclear, though they may look ugly | |
 | [ ] | Third-person camera: cut away roofs, trees and caves that hide the player | |
 | [ ] | Third-person camera: in caves, hide the parts the player hasn't reached yet, so the view from further away doesn't spoil them | |
 | [ ] | Third-person camera: load terrain around an unlocked camera, not only around the player | |

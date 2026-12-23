@@ -117,6 +117,23 @@ pub fn digging(self: *const Orders) bool {
     return self.len > 0 and self.buf[0] == .dig;
 }
 
+/// Whether the block `cell` is to be broken.
+pub fn digs(self: *const Orders, cell: [3]i32) bool {
+    for (self.items()) |order| {
+        if (order == .dig and std.meta.eql(order.dig, cell)) return true;
+    }
+    return false;
+}
+
+/// How many blocks are to be broken before the order at `index`.
+pub fn digsBefore(self: *const Orders, index: usize) usize {
+    var n: usize = 0;
+    for (self.buf[0..index]) |order| {
+        if (order == .dig) n += 1;
+    }
+    return n;
+}
+
 /// The block an order is to place at `cell`, if one is.
 pub fn placedAt(self: *const Orders, cell: [3]i32) ?ItemId {
     for (self.items()) |order| switch (order) {
@@ -373,6 +390,30 @@ test "orders are done in turn" {
     try testing.expectEqual(1, game.inventory.slots[20].count);
     try testing.expectApproxEqAbs(-3.5, game.body().motion.position[0], 0.5);
     try testing.expect(!game.break_held);
+}
+
+test "the blocks to break move up as the ones before them are done" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame(&world, .creative);
+    defer game.deinit();
+    for ([_]i32{ 2, 3, 4 }) |x| try world.setBlock(x, 0, 0, .dirt);
+
+    var orders: Orders = .{};
+    try testing.expect(orders.add(.{ .dig = .{ 2, 0, 0 } }));
+    try testing.expect(orders.add(.{ .walk = .{ 0, 0, 0 } }));
+    try testing.expect(orders.add(.{ .dig = .{ 3, 0, 0 } }));
+    try testing.expect(orders.add(.{ .dig = .{ 4, 0, 0 } }));
+    // walks don't count
+    try testing.expectEqual(1, orders.digsBefore(2));
+    try testing.expectEqual(2, orders.digsBefore(3));
+    try testing.expect(orders.digs(.{ 2, 0, 0 }));
+
+    _ = try playOrders(&orders, &world, &game, 0.1);
+    try testing.expect(!orders.digs(.{ 2, 0, 0 }));
+    const last = orders.items().len - 1;
+    try testing.expectEqual([3]i32{ 4, 0, 0 }, orders.items()[last].dig);
+    try testing.expectEqual(1, orders.digsBefore(last));
 }
 
 test "creative breaks what it's told to" {
