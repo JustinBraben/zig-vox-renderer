@@ -58,8 +58,12 @@ pub const Command = union(enum) {
     set_flying: bool,
     /// the debug window's: one of `item` in hotbar slot `slot`
     set_slot: struct { slot: u8, item: ItemId },
+    /// places one of `item`, from anywhere in the inventory, at `cell` (`Game.build`)
+    build: Build,
 
     pub const Tag = std.meta.Tag(Command);
+
+    pub const Build = struct { cell: [3]i32, item: ItemId };
 
     pub const Click = struct {
         slot: SlotRef,
@@ -102,6 +106,10 @@ pub const Command = union(enum) {
             .set_slot => |set| {
                 try out.writeByte(set.slot);
                 try out.writeInt(u16, @backingInt(set.item), .little);
+            },
+            .build => |build| {
+                for (build.cell) |v| try out.writeInt(i32, v, .little);
+                try out.writeInt(u16, @backingInt(build.item), .little);
             },
         }
     }
@@ -154,6 +162,18 @@ pub const Command = union(enum) {
                 if (slot >= Inventory.hotbar) return error.BadCommand;
                 break :blk .{ .set_slot = .{
                     .slot = slot,
+                    .item = try readEnum(ItemId, try in.takeInt(u16, .little)),
+                } };
+            },
+            .build => blk: {
+                var cell: [3]i32 = undefined;
+                for (&cell) |*v| {
+                    v.* = try in.takeInt(i32, .little);
+                    // blocks next to it are looked at too, which must not overflow
+                    if (@abs(v.*) > 1 << 30) return error.BadCommand;
+                }
+                break :blk .{ .build = .{
+                    .cell = cell,
                     .item = try readEnum(ItemId, try in.takeInt(u16, .little)),
                 } };
             },
@@ -302,8 +322,8 @@ pub const ActionQueue = struct {
 pub const Recording = struct {
     pub const magic = "VOXI";
     /// version 1 had a byte for every command's payload, and no step kinds; version 2 no
-    /// step areas
-    pub const version = 3;
+    /// step areas; version 3 no `build` command
+    pub const version = 4;
 
     /// the world the input was played in
     seed: u64,
@@ -473,7 +493,7 @@ test "recorded steps read back the same" {
     _ = b.add(.{ .set_flying = true });
     _ = b.add(.{ .set_slot = .{ .slot = 8, .item = .coal } });
     _ = b.add(.{ .click_slot = .{ .slot = .{ .armor = 3 }, .button = .left, .shift = false } });
-    _ = b.add(.{ .click_slot = .{ .slot = .result, .button = .left, .shift = true } });
+    _ = b.add(.{ .build = .{ .cell = .{ -70000, 12, 9 }, .item = .planks } });
     var buf: [4 * TickInput.max_size]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buf);
     try header.writeHeader(&out);

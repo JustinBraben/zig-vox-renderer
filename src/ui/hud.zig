@@ -124,6 +124,98 @@ pub fn modeNote(ui: *widgets.Ui, width: f32, height: f32, note: []const u8) widg
     return r;
 }
 
+/// The kinds of block carried, in the order of the slots, for blueprint mode's palette.
+pub fn blockKinds(inventory: *const Inventory, buf: *[Inventory.size]game.ItemId) []game.ItemId {
+    var len: usize = 0;
+    outer: for (inventory.slots) |stack| {
+        if (stack.count == 0 or stack.item.block() == null) continue;
+        for (buf[0..len]) |other| if (other == stack.item) continue :outer;
+        buf[len] = stack.item;
+        len += 1;
+    }
+    return buf[0..len];
+}
+
+/// Where the palette's slot `i` of `n` is: centered rows above the hotbar and hearts.
+pub fn paletteSlot(i: usize, n: usize, width: f32, height: f32) widgets.Rect {
+    const size = slot * unit(height);
+    const per_row: usize = @intFromFloat(@max(1, @floor((width - size) / size)));
+    const rows = (n + per_row - 1) / per_row;
+    const row = i / per_row;
+    const in_row = @min(per_row, n - row * per_row);
+    const row_width = @as(f32, @floatFromInt(in_row)) * size;
+    const up = @as(f32, @floatFromInt(rows - row)) * size;
+    return .{
+        .x = @floor((width - row_width) / 2) + @as(f32, @floatFromInt(i % per_row)) * size,
+        .y = messagesBottom(height) - 4 * unit(height) - up,
+        .w = size,
+        .h = size,
+    };
+}
+
+/// The palette's slot at (x, y), if any.
+pub fn paletteAt(n: usize, width: f32, height: f32, x: f32, y: f32) ?usize {
+    for (0..n) |i| if (paletteSlot(i, n, width, height).contains(.{ x, y })) return i;
+    return null;
+}
+
+/// Blueprint mode's palette: every kind of block carried, the `chosen` one framed.
+pub fn palette(
+    batch: *Batch,
+    width: f32,
+    height: f32,
+    kinds: []const game.ItemId,
+    chosen: ?game.ItemId,
+    mouse: [2]f32,
+) void {
+    const u = unit(height);
+    for (kinds, 0..) |kind, i| {
+        const r = paletteSlot(i, kinds.len, width, height);
+        batch.rect(r.x, r.y, r.w, r.h, no_texture, rgba(0, 0, 0, 120));
+        slotBox(batch, r.x, r.y, u, false, .of(kind, 1), r.contains(mouse));
+        if (kind == chosen) frame(batch, r.x, r.y, r.w, r.h, u, rgba(240, 240, 240, 255));
+    }
+}
+
+/// What the blueprint takes against what is carried, down the right side, shortages in
+/// red. In creative (`endless`) one of a kind is enough for any number.
+pub fn needList(
+    batch: *Batch,
+    ui: *widgets.Ui,
+    width: f32,
+    height: f32,
+    needs: []const game.Blueprint.Need,
+    inventory: *const Inventory,
+    endless: bool,
+) void {
+    if (needs.len == 0) return;
+    const u = unit(height);
+    const row = slot * u;
+    const w = 92 * u;
+    const x = width - w - 4 * u;
+    const h = @as(f32, @floatFromInt(needs.len)) * row + 4 * u;
+    const y0 = @floor((height - h) / 2);
+    batch.rect(x, y0, w, h, no_texture, rgba(0, 0, 0, 130));
+    for (needs, 0..) |need, i| {
+        const y = y0 + 2 * u + (@as(f32, @floatFromInt(i)) + 0.5) * row;
+        const carried = inventory.countOf(need.item);
+        const short = if (endless) carried == 0 else carried < need.count;
+        if (need.item.block()) |id| icon(batch, id, x + 12 * u, y, 7 * u);
+        var buf: [32]u8 = undefined;
+        const text = if (endless)
+            std.fmt.bufPrint(&buf, "{d}", .{need.count}) catch return
+        else
+            std.fmt.bufPrint(&buf, "{d} / {d}", .{ need.count, carried }) catch return;
+        ui.text(
+            x + 24 * u,
+            y,
+            widgets.theme.body_size,
+            if (short) widgets.rgba(255, 110, 110, 255) else widgets.theme.text,
+            text,
+        );
+    }
+}
+
 /// The loading screen over the world: a bar for how much of the terrain around the
 /// player is ready, `ready` of `total` columns. Drawn with the menus' look.
 pub fn loadingScreen(ui: *widgets.Ui, width: f32, height: f32, ready: u32, total: u32) void {
@@ -491,4 +583,23 @@ test "the target banner is centered at the top and fits the name" {
     const note = modeNote(&ui, 1600, 900, "Build mode");
     try std.testing.expect(note.y >= short.y + short.h);
     try std.testing.expectApproxEqAbs(800, note.x + note.w / 2, 1);
+}
+
+test "the palette shows each kind of block once, and finds what's clicked" {
+    var inv: Inventory = .{};
+    inv.slots[0] = .of(.dirt, 3);
+    inv.slots[4] = .of(.coal, 3);
+    inv.slots[9] = .of(.planks, 1);
+    inv.slots[20] = .of(.dirt, 64);
+    var buf: [Inventory.size]game.ItemId = undefined;
+    const kinds = blockKinds(&inv, &buf);
+    try std.testing.expectEqualSlices(game.ItemId, &.{ .dirt, .planks }, kinds);
+    // in rows in a narrow window, each on screen and in a place of its own
+    for ([_]f32{ 1600, 300 }) |width| for (0..Inventory.size) |i| {
+        const r = paletteSlot(i, Inventory.size, width, 900);
+        try std.testing.expect(r.x >= 0 and r.x + r.w <= width);
+        const found = paletteAt(Inventory.size, width, 900, r.x + r.w / 2, r.y + r.h / 2);
+        try std.testing.expectEqual(i, found.?);
+    };
+    try std.testing.expectEqual(null, paletteAt(2, 1600, 900, 5, 5));
 }

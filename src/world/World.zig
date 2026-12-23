@@ -291,11 +291,21 @@ pub fn savePlayer(self: *World, player: Save.Player) !void {
 /// The chests and furnaces as saved with the world (game/Containers.zig), if they were.
 /// Free the result with `allocator`.
 pub fn savedEntities(self: *World, allocator: Allocator) ?[]u8 {
-    return self.save.readEntities(allocator);
+    return self.save.readExtra(allocator, .entities);
 }
 
 pub fn saveEntities(self: *World, data: []const u8) !void {
-    try self.save.writeEntities(data);
+    try self.save.writeExtra(.entities, data);
+}
+
+/// The blueprint as saved with the world (game/Blueprint.zig), if it was. Free the
+/// result with `allocator`.
+pub fn savedBlueprint(self: *World, allocator: Allocator) ?[]u8 {
+    return self.save.readExtra(allocator, .blueprint);
+}
+
+pub fn saveBlueprint(self: *World, data: []const u8) !void {
+    try self.save.writeExtra(.blueprint, data);
 }
 
 pub fn startWorkers(self: *World, count: usize) void {

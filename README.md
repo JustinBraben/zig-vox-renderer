@@ -59,9 +59,16 @@ In the third-person camera with the free mouse (the last F5 view):
 | Mouse wheel | Zoom |
 | W A S D | Walk, relative to the view; with the camera unlocked, move the camera instead |
 | C | Unlock the camera from the player, or lock it to them again |
-| B | Build mode, on or off (Esc also leaves it): the left mouse button places, eats and opens, as the right one does in first person |
+| B | Build mode, on or off: the left mouse button places, eats and opens, as the right one does in first person |
+| Shift + right mouse | Walk there after what the player was told before |
+| Shift + left mouse | Break the block, or in build mode place the block in hand, after what the player was told before; they walk within reach first |
+| V | Blueprint mode, on or off (see below) |
+| Enter | Build the blueprint, or pause building it |
+| Esc | Stop what the player was told to do; then leave the mode; then the pause menu |
 
-The outline shows the block a click would break, or in build mode where the block would go.
+The outline shows the block a click would break, or in build mode where the block would go. A dashed line runs along the ground to each place the player will walk to, with a ring at the stop. A click without Shift, walking with the keys, a teleport or dying ends the orders. While doing them the player doesn't sprint.
+
+**Blueprint mode** plans a structure before it's built. Pick a block from the row above the hotbar (every kind you carry) or with 1-9, then click to add see-through blocks, or drag to fill a line or a rectangle; hold Ctrl to take them off again. Planning uses nothing up, and the list on the right shows what the plan needs against what you carry. Enter has the player build it from their inventory, from the bottom up. Blocks they don't carry, can't reach, or that something is in the way of turn red and stay planned; Enter tries them again. The player walks straight, builds no scaffolding and digs nothing out of the way. The blueprint (up to 1024 blocks) is saved with the world.
 
 In the inventory and other screens:
 
@@ -268,13 +275,18 @@ Done items stay for ten commits after the one that finished them, then come off 
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
 | [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
-| [ ] | Third-person camera: find a way around obstacles when walking to a click | |
+| [ ] | Pathfinding: find a way around obstacles, for walking to a click, queued orders, building blueprints and what comes later | |
 | [ ] | Third-person camera: cut away roofs, trees and caves that hide the player | |
 | [ ] | Third-person camera: in caves, hide the parts the player hasn't reached yet, so the view from further away doesn't spoil them | |
 | [ ] | Third-person camera: load terrain around an unlocked camera, not only around the player | |
+| [ ] | Third-person camera: keep moving around with the inventory open; it snaps to the top left or is dragged anywhere, and minimizes to look around until clicked | |
+| [ ] | Make the inventory more see-through | |
+| [ ] | Blueprints: copy one, or reuse it elsewhere | |
+| [ ] | Blueprints: clear the ground for one | |
+| [ ] | Blueprints: scaffolding, to build higher than the player reaches | |
+| [ ] | Blueprints: share them in multiplayer | |
+| [ ] | Blueprints: consider using blocks from chests within a nearby radius | |
 | [x] | A command-line parser (`Args.zig`) with `--help` | 7d751a9 |
-| [x] | Inventory-screen clicks as `click_slot` commands through the action queue | 8210fbc |
-| [x] | Chat commands (teleport, give, ...) through the action queue, so replays have them | 8210fbc |
 | [x] | Deterministic chunk streaming, so replays don't depend on what has loaded | 02771cc |
 | [x] | Multiplayer: send each tick's `TickInput` to the host, for prediction | 5c1215e |
 | [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |

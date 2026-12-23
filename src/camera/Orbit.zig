@@ -37,6 +37,15 @@ const ease_rate = 10.0;
 /// kept between the camera and the block behind it
 const clearance = 0.25;
 
+pub const Mode = enum {
+    /// breaks, and hits shades
+    normal,
+    /// places, eats and opens, as the right button in first person
+    build,
+    /// plans blocks for the player to place later (game/Blueprint.zig)
+    blueprint,
+};
+
 /// what the camera looks at
 focus: Pos = .{ 0, 0, 0 },
 /// degrees, as `Camera`
@@ -48,12 +57,12 @@ distance: f32 = 16,
 shown: f32 = 16,
 /// whether the focus follows the player
 locked: bool = true,
-/// build mode: the left button places instead of breaking
-building: bool = false,
+/// what the left button does
+mode: Mode = .normal,
 /// the middle button is held: the mouse turns the camera
 rotating: bool = false,
 
-/// Behind the player's `eye`, locked to them and out of build mode, at the distance it
+/// Behind the player's `eye`, locked to them and in the normal mode, at the distance it
 /// had before.
 pub fn enter(self: *Orbit, eye: Camera) void {
     self.* = .{
@@ -158,10 +167,19 @@ fn groundBelow(world: anytype, p: Pos) f64 {
     return @floatFromInt(y);
 }
 
-/// What the left button does: breaks (or hits), or in build mode what the right button
-/// does in first person.
-pub fn leftClick(self: *const Orbit) Command {
-    return if (self.building) .place else .break_start;
+/// What the left button does at once, if anything: breaks (or hits), or in build mode
+/// what the right button does in first person.
+pub fn leftClick(self: *const Orbit) ?Command {
+    return switch (self.mode) {
+        .normal => .break_start,
+        .build => .place,
+        .blueprint => null,
+    };
+}
+
+/// Into `mode`, or back to the normal one from it.
+pub fn toggleMode(self: *Orbit, mode: Mode) void {
+    self.mode = if (self.mode == mode) .normal else mode;
 }
 
 pub const Angles = struct { yaw: f32, pitch: f32 };
@@ -337,14 +355,20 @@ test "turning takes the short way around" {
 
 test "the left button breaks, and places in build mode" {
     var orbit: Orbit = .{};
-    try testing.expectEqual(Command.break_start, orbit.leftClick());
-    orbit.building = true;
-    try testing.expectEqual(Command.place, orbit.leftClick());
+    try testing.expectEqual(Command.break_start, orbit.leftClick().?);
+    orbit.toggleMode(.build);
+    try testing.expectEqual(Command.place, orbit.leftClick().?);
+    // the modes replace each other
+    orbit.toggleMode(.blueprint);
+    try testing.expectEqual(null, orbit.leftClick());
+    orbit.toggleMode(.blueprint);
+    try testing.expectEqual(Mode.normal, orbit.mode);
+    orbit.toggleMode(.build);
     // coming back to the view starts afresh, but for the zoom
     orbit.zoom(2);
     const distance = orbit.distance;
     orbit.enter(.{ .yaw = 120 });
-    try testing.expectEqual(Command.break_start, orbit.leftClick());
+    try testing.expectEqual(Command.break_start, orbit.leftClick().?);
     try testing.expectEqual(120, orbit.yaw);
     try testing.expectEqual(distance, orbit.distance);
 }

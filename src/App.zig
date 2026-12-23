@@ -27,6 +27,7 @@ const InkPipeline = @import("gfx.zig").InkPipeline;
 const OverlayPipeline = @import("gfx.zig").OverlayPipeline;
 const UiPipeline = @import("gfx.zig").UiPipeline;
 const AssetWatch = @import("gfx.zig").AssetWatch;
+const markers = @import("gfx.zig").markers;
 const sprites = @import("gfx.zig").sprites;
 const Texture = @import("gfx.zig").Texture;
 const skin = @import("gfx.zig").skin;
@@ -67,7 +68,9 @@ const CommandLine = @import("ui.zig").CommandLine;
 const commands = @import("game.zig").commands;
 const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
-const WalkTo = @import("game.zig").WalkTo;
+const Orders = @import("game.zig").Orders;
+const Blueprint = @import("game.zig").Blueprint;
+const ItemId = @import("game.zig").ItemId;
 const game_input = @import("game.zig").input;
 const net = @import("net.zig");
 const math = @import("math.zig");
@@ -221,8 +224,16 @@ game: Game,
 camera: Camera,
 /// the third-person camera with the free mouse
 orbit: Orbit,
-/// the walk to the place clicked in it, if any
-walk_to: ?WalkTo,
+/// what the player was told to do in it
+orders: Orders,
+/// the structure planned in it, saved with the world
+blueprint: Blueprint,
+/// the rectangle being dragged in blueprint mode
+drag: ?Blueprint.Drag,
+/// the block picked to plan with; the one in hand when null, or no longer carried
+plan_item: ?ItemId,
+/// the left button (or the break key) is held to break in it, not for the orders
+breaking: bool,
 /// what the last frame was drawn from: what the mouse points at is in its picture
 view: Camera,
 /// every player skin in use: the built-in one, the player's own, and the others'
@@ -559,6 +570,8 @@ pub fn init(
     // stand on the terrain at the origin; the benchmark flies high above it instead
     self.game = try Game.init(gpa, spawnPoint(&self.world));
     errdefer self.game.deinit();
+    self.blueprint = .init(gpa);
+    errdefer self.blueprint.deinit();
     self.camera = .{ .position = self.game.body().eye(1) };
     if (self.worldOnly()) {
         self.game.seedRandom(self.world.terrain.seed);
@@ -568,7 +581,7 @@ pub fn init(
         player.setFlying(true);
         self.camera.position = player.eye(1);
     } else {
-        restorePlayer(&self.world, &self.camera, &self.settings, &self.game);
+        restorePlayer(&self.world, &self.camera, &self.settings, &self.game, &self.blueprint);
     }
     if (self.record) |record| {
         self.game.setPeaceful(true);
@@ -583,7 +596,10 @@ pub fn init(
     self.autostart = .none;
     self.view_mode = .first;
     self.orbit = .{};
-    self.walk_to = null;
+    self.orders = .{};
+    self.drag = null;
+    self.plan_item = null;
+    self.breaking = false;
     self.view = self.camera;
     self.own_walk = .{};
     self.own_feet = self.game.bodyConst().motion.position;
@@ -665,10 +681,12 @@ pub fn deinit(self: *App) void {
         &self.camera,
         &self.settings,
         &self.game,
+        &self.blueprint,
     );
     // tells the other players
     if (self.session) |session| session.destroy();
 
+    self.blueprint.deinit();
     self.game.deinit();
     self.lod.deinit();
     self.world.deinit();
@@ -985,17 +1003,22 @@ const Pointed = struct {
     hit: ?raycast.Hit,
 };
 
-fn pointed(self: *const App) Pointed {
+/// The direction from the last frame's camera through the mouse.
+fn mouseRay(self: *const App) math.Vec3 {
     const ext = windowExtent(self.window);
     const w: f32 = @floatFromInt(@max(ext.width, 1));
     const h: f32 = @floatFromInt(@max(ext.height, 1));
-    const from = self.view.position;
-    const dir = self.view.ray(
+    return self.view.ray(
         2 * self.mouse[0] / w - 1,
         2 * self.mouse[1] / h - 1,
         self.settings.fov_deg,
         w / h,
     );
+}
+
+fn pointed(self: *const App) Pointed {
+    const from = self.view.position;
+    const dir = self.mouseRay();
     const hit = raycast.cast(&self.world, from, dir, Orbit.pick_reach);
     const block_distance = if (hit) |found| found.distance else Orbit.pick_reach;
     if (self.game.mobAt(from, dir, block_distance)) |mob| return .{
@@ -1010,41 +1033,224 @@ fn pointed(self: *const App) Pointed {
     return .{ .point = point, .hit = hit };
 }
 
-/// A right click in the third-person camera: the player walks to the block pointed at.
-fn walkToPointed(self: *App) void {
+/// A free block the mouse points at, to put something in.
+const Spot = struct { cell: [3]i32, normal: [3]i32, against: bool };
+
+/// The block in front of the face pointed at in `world`: the world, or it with the
+/// blocks still to place (`Orders.Overlay`) or planned (`Blueprint.Overlay`).
+fn pointedSpot(self: *const App, world: anytype) ?Spot {
+    const hit = raycast.cast(world, self.view.position, self.mouseRay(), Orbit.pick_reach) orelse
+        return null;
+    // a block right in front of the camera would hide everything
+    if (std.meta.eql(hit.normal, .{ 0, 0, 0 }) or hit.distance < 2) return null;
+    // grass and flowers in the world make way
+    const there = self.world.getBlock(hit.block[0], hit.block[1], hit.block[2]);
+    const plant = hit.id.isPlant() and there == hit.id;
+    return .{
+        .cell = if (plant) hit.block else hit.adjacent(),
+        .normal = hit.normal,
+        .against = !plant,
+    };
+}
+
+fn queuedSpot(self: *const App) ?Spot {
+    const overlay: Orders.Overlay(*const World) = .{ .world = &self.world, .orders = &self.orders };
+    return self.pointedSpot(overlay);
+}
+
+fn plannedSpot(self: *const App) ?Spot {
+    return self.pointedSpot(self.withBlueprint());
+}
+
+fn withBlueprint(self: *const App) Blueprint.Overlay(*const World) {
+    return .{ .world = &self.world, .blueprint = &self.blueprint };
+}
+
+/// The planned block pointed at.
+fn pointedPlan(self: *const App) ?raycast.Hit {
+    const hit = raycast.cast(
+        self.withBlueprint(),
+        self.view.position,
+        self.mouseRay(),
+        Orbit.pick_reach,
+    ) orelse return null;
+    return if (self.blueprint.get(hit.block) != null) hit else null;
+}
+
+/// The block to outline: in the third-person camera, what a click would break, or where
+/// it would put a block; with Shift (for the orders) or in blueprint mode, however far.
+fn outlinedCell(self: *const App) ?[3]i32 {
+    if (self.orbiting()) switch (self.orbit.mode) {
+        .blueprint => {
+            if (self.drag != null) return null;
+            if (modHeld(c.SDL_KMOD_CTRL)) return if (self.pointedPlan()) |hit| hit.block else null;
+            return if (self.plannedSpot()) |spot| spot.cell else null;
+        },
+        .build => if (modHeld(c.SDL_KMOD_SHIFT)) {
+            return if (self.queuedSpot()) |spot| spot.cell else null;
+        },
+        .normal => if (modHeld(c.SDL_KMOD_SHIFT)) {
+            return if (self.pointed().hit) |hit| hit.block else null;
+        },
+    };
+    const hit = self.target orelse return null;
+    return if (self.orbiting() and self.orbit.mode == .build) self.game.useCell(hit) else hit.block;
+}
+
+fn modHeld(mod: c.SDL_Keymod) bool {
+    return c.SDL_GetModState() & mod != 0;
+}
+
+/// Adds an order for the player, or says there is no room.
+fn order(self: *App, new: Orders.Order) void {
+    if (self.orders.len == Orders.capacity) {
+        self.command_line.say("The player has enough to do", self.backend.nanoTime());
+        return;
+    }
+    // one that is there already is left out
+    _ = self.orders.add(new);
+}
+
+/// The player stops what they were told to do, and building the blueprint.
+fn clearOrders(self: *App) void {
+    if (self.orders.digging() and self.game.break_held) self.queue(.break_stop);
+    self.orders.clear();
+    self.blueprint.building = false;
+}
+
+/// The right button in the third-person camera: the player walks to the block pointed
+/// at, with Shift after what they were told before.
+fn orbitWalk(self: *App) void {
     const hit = self.pointed().hit orelse return;
-    self.walk_to = .init(
-        &self.world,
-        self.game.bodyConst(),
-        if (hit.id.isSolid()) hit.adjacent() else hit.block,
-    );
+    if (!modHeld(c.SDL_KMOD_SHIFT)) self.clearOrders();
+    const cell = if (hit.id.isSolid()) hit.adjacent() else hit.block;
+    self.order(.{ .walk = Orders.groundUnder(&self.world, cell) });
+}
+
+/// The left button in the third-person camera: breaks, places or plans, by its mode;
+/// with Shift, the player goes there and does it after what they were told before.
+fn orbitUse(self: *App) void {
+    const shift = modHeld(c.SDL_KMOD_SHIFT);
+    if (self.orbit.mode == .blueprint) return self.startDrag();
+    if (shift) switch (self.orbit.mode) {
+        .normal => if (self.pointed().hit) |hit| self.order(.{ .dig = hit.block }),
+        .build => {
+            const item = self.heldBlock() orelse return;
+            const spot = self.queuedSpot() orelse return;
+            self.order(.{ .place = .{ .cell = spot.cell, .item = item } });
+        },
+        .blueprint => unreachable,
+    } else {
+        self.clearOrders();
+        if (self.orbit.leftClick()) |command| self.queue(command);
+        self.breaking = self.orbit.mode == .normal;
+    }
+}
+
+/// The left button (or the break key) is up again in the third-person camera.
+fn orbitRelease(self: *App) void {
+    if (self.breaking) self.queue(.break_stop);
+    self.breaking = false;
+    const drag = self.drag orelse return;
+    self.drag = null;
+    const fits = self.blueprint.apply(&self.world, drag) catch |err| blk: {
+        log.err("planning failed: {t}", .{err});
+        break :blk true;
+    };
+    if (!fits) self.command_line.say("The blueprint is full", self.backend.nanoTime());
+}
+
+/// A press in blueprint mode: picks a block from the palette, or starts dragging blocks
+/// onto the plan, or off it with Ctrl.
+fn startDrag(self: *App) void {
+    const ext = windowExtent(self.window);
+    var buf: [@import("game.zig").Inventory.size]ItemId = undefined;
+    const kinds = hud.blockKinds(&self.game.inventory, &buf);
+    if (hud.paletteAt(
+        kinds.len,
+        @floatFromInt(ext.width),
+        @floatFromInt(ext.height),
+        self.mouse[0],
+        self.mouse[1],
+    )) |i| {
+        self.plan_item = kinds[i];
+    } else if (modHeld(c.SDL_KMOD_CTRL)) {
+        const hit = self.pointedPlan() orelse return;
+        self.drag = .init(null, hit.block, hit.normal, false);
+    } else {
+        const item = self.planItem() orelse return;
+        const spot = self.plannedSpot() orelse return;
+        self.drag = .init(item, spot.cell, spot.normal, spot.against);
+    }
+}
+
+fn heldBlock(self: *const App) ?ItemId {
+    const item = self.game.inventory.held() orelse return null;
+    return if (item.block() != null) item else null;
+}
+
+/// The block that blueprint mode plans with.
+fn planItem(self: *const App) ?ItemId {
+    if (self.plan_item) |item| if (self.game.inventory.countOf(item) > 0) return item;
+    return self.heldBlock();
+}
+
+/// Esc in the third-person camera ends one thing at a time: a drag, the orders, the
+/// mode. False when there is nothing left to end.
+fn escapeOrbit(self: *App) bool {
+    if (self.drag != null) {
+        self.drag = null;
+    } else if (self.orders.len > 0 or self.blueprint.building) {
+        self.clearOrders();
+    } else if (self.orbit.mode != .normal) {
+        self.orbit.mode = .normal;
+    } else return false;
+    return true;
 }
 
 /// The next physics step's movement in the third-person camera, from the keys held
-/// (`input`): walking relative to the view, or to the place clicked. Turns the player
-/// to where they walk, or to what the mouse points at while they break or place there.
-fn steerOrbit(self: *App, input: Player.Input) Player.Input {
+/// (`input`): walking relative to the view, or doing what the player was told. Turns
+/// them to where they walk, or to what they break or place.
+fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
     const body = self.game.bodyConst();
     var move = input;
     var wish: math.Vec3 = .{ 0, 0, 0 };
+    // what the orders have the player look at
+    var look_at: ?@Vector(3, f64) = null;
     if (self.playing) {
         // unlocked, the keys move the camera instead
         if (self.orbit.locked) wish = self.orbit.heading(input.forward, input.right);
-        if (math.length(wish) > 0 or self.actions.has(.teleport)) self.walk_to = null;
-        if (self.walk_to) |*walk| {
-            if (walk.step(&self.world, body, physics_dt)) |next| {
+        if (math.length(wish) > 0 or self.actions.has(.teleport)) {
+            if (self.orders.len > 0 or self.blueprint.building) self.clearOrders();
+        } else {
+            if (self.orders.len == 0 and self.blueprint.building) {
+                if (self.blueprint.next(&self.world, &self.game)) |next| {
+                    self.order(next);
+                } else self.sayBuilt();
+            }
+            if (self.orders.len > 0) {
+                const next = self.orders.step(&self.world, &self.game, physics_dt);
                 wish = next.heading;
+                look_at = next.look;
                 move.jump = move.jump or next.jump;
-            } else self.walk_to = null;
+                // Shift adds orders, so it can't also mean sprinting here
+                move.sprint = false;
+                if (next.command) |command| self.queue(command);
+                if (next.ended) |ended| switch (ended.order) {
+                    .place => |p| if (p.planned) self.blueprint.ended(p.cell, ended.done),
+                    else => {},
+                };
+            }
         }
     }
     const camera = &self.camera;
-    const aiming = self.game.break_held or self.actions.has(.break_start) or
-        self.actions.has(.place) or self.actions.has(.pick);
-    if (aiming) {
+    const aiming = self.breaking or self.actions.has(.place) or self.actions.has(.pick) or
+        (self.actions.has(.break_start) and self.orders.len == 0);
+    if (look_at == null and aiming) look_at = self.pointed().point;
+    if (look_at) |point| {
         // from where the eye will be once the step has moved it
         const eye = body.eye(1) + body.motion.velocity * @as(@Vector(3, f64), @splat(physics_dt));
-        const look = Orbit.angles(eye, self.pointed().point);
+        const look = Orbit.angles(eye, point);
         camera.yaw = look.yaw;
         camera.pitch = look.pitch;
     } else if (math.length(wish) > 0) {
@@ -1057,18 +1263,120 @@ fn steerOrbit(self: *App, input: Player.Input) Player.Input {
     return move;
 }
 
+/// Says how building the blueprint went, now that it's over.
+fn sayBuilt(self: *App) void {
+    const left = self.blueprint.count();
+    var buf: [96]u8 = undefined;
+    const text = if (left == 0)
+        "The blueprint is built"
+    else
+        std.fmt.bufPrint(
+            &buf,
+            "{d} planned block{s} couldn't be placed (red)",
+            .{ left, if (left == 1) "" else "s" },
+        ) catch return;
+    self.command_line.say(text, self.backend.nanoTime());
+}
+
+/// The planned blocks, see-through, and what is being dragged; red where they couldn't
+/// be placed, or would be taken off.
+fn drawBlueprint(self: *const App, batch: *sprites.Batch) void {
+    const erasing: ?Blueprint.Drag = blk: {
+        const drag = self.drag orelse break :blk null;
+        break :blk if (drag.item == null) drag else null;
+    };
+    var it = self.blueprint.blocks.iterator();
+    while (it.next()) |planned| {
+        const cell = planned.key_ptr.*;
+        const erased = if (erasing) |drag| drag.covers(cell) else false;
+        self.drawGhost(
+            batch,
+            cell,
+            planned.value_ptr.item,
+            if (planned.value_ptr.blocked or erased) sprites.rgba(255, 80, 80, 0) else null,
+        );
+    }
+    const drag = self.drag orelse return;
+    const item = drag.item orelse return;
+    var cells = drag.cells();
+    while (cells.next()) |cell| {
+        if (self.blueprint.get(cell) != null or !Blueprint.free(&self.world, cell)) continue;
+        self.drawGhost(batch, cell, item, null);
+    }
+}
+
+fn drawGhost(
+    self: *const App,
+    batch: *sprites.Batch,
+    cell: [3]i32,
+    item: ItemId,
+    tint: ?u32,
+) void {
+    const id = item.block() orelse return;
+    var faces: sprites.Faces = .of(id);
+    if (tint) |color| faces.colors = @splat(color);
+    faces = faces.shaded(sprites.face_shade, 1);
+    const alpha: u8 = if (tint == null) 150 else 190;
+    for (&faces.colors) |*color| color.* = sprites.withAlpha(color.*, alpha);
+    const center: @Vector(3, f64) = .{
+        @as(f64, @floatFromInt(cell[0])) + 0.5,
+        @as(f64, @floatFromInt(cell[1])) + 0.5,
+        @as(f64, @floatFromInt(cell[2])) + 0.5,
+    };
+    const at: math.Vec3 = @floatCast(center - self.view.position);
+    if (id.isPlant()) {
+        for ([_]f32{ 45, 135 }) |turn| batch.flat(
+            at,
+            0.48,
+            std.math.degreesToRadians(turn),
+            faces.layers[0],
+            faces.colors[2],
+        );
+    } else batch.cube(at, 0.49, 0, faces.layers, faces.colors);
+}
+
+/// The way the orders go: a dashed line to each stop, with a ring where the player was
+/// told to walk to. The way to a block to break or place is drawn when it's out of reach.
+fn drawRoute(self: *const App, batch: *sprites.Batch, now_ns: i128) void {
+    const wrapped: f64 = @floatFromInt(@mod(now_ns, 1000 * std.time.ns_per_s));
+    const seconds = wrapped / std.time.ns_per_s;
+    // wide enough to see from further away
+    const half_width = 0.04 + self.orbit.shown * 0.003;
+    var from = self.own_feet;
+    for (self.orders.items(), 0..) |next, i| {
+        const cell = Orders.groundUnder(&self.world, next.target());
+        const stop: @Vector(3, f64) = .{
+            @as(f64, @floatFromInt(cell[0])) + 0.5,
+            @floatFromInt(cell[1]),
+            @as(f64, @floatFromInt(cell[2])) + 0.5,
+        };
+        const d = stop - from;
+        if (next != .walk and @sqrt(d[0] * d[0] + d[2] * d[2]) < reach) continue;
+        const style: markers.Style = .{
+            .half_width = half_width,
+            .color = sprites.rgba(140, 230, 255, if (i == 0) 240 else 150),
+        };
+        markers.line(batch, &self.world, self.view.position, from, stop, style, seconds);
+        if (next == .walk) markers.ring(batch, self.view.position, stop, 0.42, style);
+        from = stop;
+    }
+}
+
 /// Changes how the world is seen.
 fn setView(self: *App, view: cameras.View) void {
     // the button that stops it may be another one in the new view
     if (self.game.break_held) self.queue(.break_stop);
-    self.view_mode = view;
     self.resetOrbit();
+    self.view_mode = view;
+    self.updateMouse();
     if (self.orbiting()) self.centerMouse();
 }
 
 /// Starts the third-person camera over at the player, in a world just entered.
 fn resetOrbit(self: *App) void {
-    self.walk_to = null;
+    self.clearOrders();
+    self.drag = null;
+    self.breaking = false;
     self.orbit.enter(self.camera);
     self.updateMouse();
 }
@@ -1210,7 +1518,7 @@ pub fn iterate(self: *App) !bool {
             },
             c.SDL_EVENT_MOUSE_BUTTON_UP => if (self.orbiting()) {
                 switch (event.button.button) {
-                    c.SDL_BUTTON_LEFT => self.queue(.break_stop),
+                    c.SDL_BUTTON_LEFT => self.orbitRelease(),
                     c.SDL_BUTTON_MIDDLE => {
                         self.orbit.rotating = false;
                         self.updateMouse();
@@ -1224,7 +1532,7 @@ pub fn iterate(self: *App) !bool {
             },
             c.SDL_EVENT_KEY_UP => {
                 if (self.bindings.actionFor(keyInput(event.key.scancode)) == .break_block) {
-                    self.queue(.break_stop);
+                    if (self.orbiting()) self.orbitRelease() else self.queue(.break_stop);
                 }
             },
             c.SDL_EVENT_MOUSE_MOTION => if (self.playing and self.orbiting() and self.orbit.rotating) {
@@ -1252,8 +1560,8 @@ pub fn iterate(self: *App) !bool {
                 if (sc == c.SDL_SCANCODE_ESCAPE or action == .inventory) self.queue(.close_screen);
             } else if (self.playing and !event.key.repeat) {
                 const sc = event.key.scancode;
-                if (sc == c.SDL_SCANCODE_ESCAPE and self.orbiting() and self.orbit.building) {
-                    self.orbit.building = false;
+                if (sc == c.SDL_SCANCODE_ESCAPE and self.orbiting() and self.escapeOrbit()) {
+                    // that's what it did
                 } else if (sc == c.SDL_SCANCODE_ESCAPE) {
                     self.setPlaying(false);
                     menu.screen = .paused;
@@ -1261,6 +1569,7 @@ pub fn iterate(self: *App) !bool {
                     self.actionPressed(action);
                 } else if (sc >= c.SDL_SCANCODE_1 and sc <= c.SDL_SCANCODE_9) {
                     self.queue(.{ .select_slot = @intCast(sc - c.SDL_SCANCODE_1) });
+                    self.plan_item = null;
                 }
             } else if (!self.playing and !event.key.repeat and event.key.scancode == c.SDL_SCANCODE_ESCAPE) {
                 // Esc toggles the pause menu (the title screen stays)
@@ -1392,7 +1701,7 @@ pub fn iterate(self: *App) !bool {
     // the presses queued so far land on the first step; with none this frame, they wait
     var events: Game.TickEvents = .{};
     while (self.physics_time >= physics_dt) : (self.physics_time -= physics_dt) {
-        const move = if (self.orbiting()) self.steerOrbit(input) else input;
+        const move = if (self.orbiting()) try self.steerOrbit(input) else input;
         var tick: game_input.TickInput = .{
             .move = move,
             .yaw = camera.yaw,
@@ -1426,6 +1735,7 @@ pub fn iterate(self: *App) !bool {
             events.add(try game.tick(view, tick, daylight, physics_dt));
         }
     }
+    if (events.died) self.clearOrders();
     if (events.picked) self.sounds.play(.pickup);
     if (events.hurt) self.sounds.play(.hurt);
     if (events.hit) self.sounds.play(.hit);
@@ -1468,6 +1778,7 @@ pub fn iterate(self: *App) !bool {
     }
     // seen from the eye, or in third person from around the player
     self.view = if (self.in_world and menu.screen != .title) self.viewCamera() else camera.*;
+    if (self.drag) |*drag| drag.moveTo(self.view.position, self.mouseRay());
     // the block outline: what the player looks at (in the third-person camera, would look
     // at to break or place where the mouse points), which a shade in front hides
     const look_dir = if (self.orbiting()) blk: {
@@ -1600,6 +1911,15 @@ pub fn iterate(self: *App) !bool {
         );
     }
     const crack_range = batch.since(crack_first);
+    // the plan and the way to go, the latter faintly through what's in front too
+    const in_orbit = self.orbiting() and self.in_world and menu.screen != .title;
+    const ghosts_first = batch.len;
+    if (in_orbit) self.drawBlueprint(&batch);
+    const ghosts_range = batch.since(ghosts_first);
+    const route_first = batch.len;
+    if (in_orbit) self.drawRoute(&batch, now_ns);
+    const route_range = batch.since(route_first);
+    const faint_range = markers.faded(&batch, route_range, 60);
     const hud_first = batch.len;
     if (!self.worldOnly() and menu.screen != .title) hud.build(&batch, @floatFromInt(swap_extent.width), @floatFromInt(swap_extent.height), .{
         .inventory = &game.inventory,
@@ -1665,6 +1985,8 @@ pub fn iterate(self: *App) !bool {
                     null;
                 _ = ui.tooltip(self.mouse, width, height, stack.item.displayName(), wear);
             };
+        } else if (names and in_orbit and self.orbit.mode == .blueprint) {
+            self.drawPlanHud(&batch, &ui, width, height);
         } else if (names) if (self.target) |hit| {
             _ = hud.targetBanner(&batch, &ui, width, height, hit.id);
         };
@@ -1833,6 +2155,9 @@ pub fn iterate(self: *App) !bool {
     self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .translucent);
     self.voxel.drawBatch(cmd, translucent_draws);
     self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .decal, crack_range);
+    self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .decal, ghosts_range);
+    self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .xray, faint_range);
+    self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .decal, route_range);
     if (ink_on) self.drawInk(
         cmd,
         if (scene_target) |t| t.view else self.swapchain.image_views[image_index],
@@ -1847,16 +2172,15 @@ pub fn iterate(self: *App) !bool {
         },
     );
     self.outline.bind(cmd, &self.voxel, frame_index);
-    if (self.target != null and menu.screen == null) {
-        const hit = self.target.?;
-        // in build mode, where the block would go
-        const building = self.orbiting() and self.orbit.building;
-        self.outlineBlock(cmd, if (building) game.useCell(hit) else hit.block);
+    if (menu.screen == null) {
+        if (self.outlinedCell()) |cell| self.outlineBlock(cmd, cell);
+        // the blocks told to break and place; the blueprint's are shown already
+        if (self.orbiting()) for (self.orders.items()) |next| switch (next) {
+            .walk => {},
+            .dig => |cell| self.outlineBlock(cmd, cell),
+            .place => |p| if (!p.planned) self.outlineBlock(cmd, p.cell),
+        };
     }
-    if (self.walk_to) |walk| if (self.orbiting() and menu.screen == null) {
-        // the ground walked to
-        self.outlineBlock(cmd, .{ walk.cell[0], walk.cell[1] - 1, walk.cell[2] });
-    };
 
     if (scene_target) |t| {
         device.cmdEndRendering(cmd);
@@ -2028,11 +2352,11 @@ pub fn iterate(self: *App) !bool {
     // a joined world is the host's to change
     if (actions.regenerate and self.savesLocally()) {
         // the player stays with the world it was in, and returns to where it was in the new one
-        saveGame(world, camera, settings, game);
+        saveGame(world, camera, settings, game, &self.blueprint);
         try world.regenerate(&self.arena, settings.seed, self.frame_counter, .disk);
         try self.lod.clear(&self.arena, self.frame_counter);
         game.spawn = spawnPoint(world);
-        restorePlayer(world, camera, settings, game);
+        restorePlayer(world, camera, settings, game, &self.blueprint);
         // a new world: the loading screen until the terrain around the player is in
         self.last_column = null;
         self.last_save_ns = now_ns;
@@ -2050,11 +2374,11 @@ pub fn iterate(self: *App) !bool {
                 // a new world: the loading screen until the terrain around the player is in
                 self.last_column = null;
             }
-            restorePlayer(world, camera, settings, game);
+            restorePlayer(world, camera, settings, game, &self.blueprint);
             self.in_world = true;
             self.resetOrbit();
             // written now, so the world is listed even if the game doesn't exit cleanly
-            saveGame(world, camera, settings, game);
+            saveGame(world, camera, settings, game, &self.blueprint);
             self.last_save_ns = now_ns;
             menu.screen = null;
             self.setPlaying(true);
@@ -2077,7 +2401,7 @@ pub fn iterate(self: *App) !bool {
         .controls_changed => saveControls(self.io, gpa, self.saves_dir, &self.bindings),
         .graphics_closed => saveGraphics(self.io, gpa, self.saves_dir, settings),
         .to_title => {
-            saveGame(world, camera, settings, game);
+            saveGame(world, camera, settings, game, &self.blueprint);
             // the players still here are told the game stopped
             if (self.session) |session| session.destroy();
             self.session = null;
@@ -2120,7 +2444,7 @@ pub fn iterate(self: *App) !bool {
     }
     const autosave_due = now_ns - self.last_save_ns > autosave_interval_ns;
     if (self.in_world and self.savesLocally() and autosave_due) {
-        saveGame(world, camera, settings, game);
+        saveGame(world, camera, settings, game, &self.blueprint);
         self.last_save_ns = now_ns;
     }
     if (actions.go_to_biome) |i| {
@@ -2201,7 +2525,7 @@ fn leaveGame(self: *App, screen: menu_ui.Screen, now_ns: i128) !void {
         try world.regenerate(&self.arena, self.settings.seed, self.frame_counter, .disk);
         try self.lod.clear(&self.arena, self.frame_counter);
         self.game.spawn = spawnPoint(world);
-        restorePlayer(world, &self.camera, &self.settings, &self.game);
+        restorePlayer(world, &self.camera, &self.settings, &self.game, &self.blueprint);
     }
     self.in_world = false;
     self.game.screen = null;
@@ -2232,7 +2556,7 @@ const NetContext = struct {
         app.game.spawn = w.spawn;
         app.game.setMode(if (w.creative) .creative else .survival);
         // nothing is saved for a joined world, so this starts a new player
-        restorePlayer(&app.world, &app.camera, &app.settings, &app.game);
+        restorePlayer(&app.world, &app.camera, &app.settings, &app.game, &app.blueprint);
         app.in_world = true;
         app.resetOrbit();
     }
@@ -2391,6 +2715,7 @@ fn saveGame(
     camera: *const Camera,
     settings: *const Settings,
     game: *const Game,
+    blueprint: *const Blueprint,
 ) void {
     world.saveAll() catch |err| log.err("saving the world failed: {t}", .{err});
     // what's in an open screen's crafting grid and on the cursor counts as carried
@@ -2411,6 +2736,7 @@ fn saveGame(
         .difficulty = game.difficulty,
         .random = game.randomState(),
     }) catch |err| log.err("saving the player failed: {t}", .{err});
+    saveBlueprint(world, blueprint) catch |err| log.err("saving the blueprint failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
     defer entities.deinit(game.allocator);
     game.encodeEntities(&entities) catch |err| {
@@ -2421,6 +2747,23 @@ fn saveGame(
         "saving chests, furnaces and dropped items failed: {t}",
         .{err},
     );
+}
+
+fn saveBlueprint(world: *World, blueprint: *const Blueprint) !void {
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(blueprint.allocator);
+    try blueprint.encode(&data);
+    try world.saveBlueprint(data.items);
+}
+
+/// The world's saved blueprint, or an empty one.
+fn restoreBlueprint(world: *World, blueprint: *Blueprint) void {
+    blueprint.clear();
+    const data = world.savedBlueprint(blueprint.allocator) orelse return;
+    defer blueprint.allocator.free(data);
+    blueprint.decode(data) catch |err| {
+        log.err("blueprint.dat is damaged ({t}); the blueprint is lost", .{err});
+    };
 }
 
 /// The world's saved chests, furnaces and dropped items, or none.
@@ -2443,7 +2786,9 @@ fn restorePlayer(
     camera: *Camera,
     settings: *Settings,
     game: *Game,
+    blueprint: *Blueprint,
 ) void {
+    restoreBlueprint(world, blueprint);
     game.mining = null;
     game.break_held = false;
     // shades, dropped items, chests and furnaces; the save brings all but the shades back
@@ -2622,8 +2967,8 @@ fn actionPressed(self: *App, action: controls.Action) void {
     const game = &self.game;
     const orbit = self.orbiting();
     switch (action) {
-        .break_block => self.queue(if (orbit) self.orbit.leftClick() else .break_start),
-        .place_block => if (orbit) self.walkToPointed() else self.queue(.place),
+        .break_block => if (orbit) self.orbitUse() else self.queue(.break_start),
+        .place_block => if (orbit) self.orbitWalk() else self.queue(.place),
         .pick_block => self.queue(.pick),
         .throw_item => self.queue(.throw),
         .inventory => self.queue(.open_inventory),
@@ -2634,8 +2979,23 @@ fn actionPressed(self: *App, action: controls.Action) void {
         .camera_lock => if (self.orbiting()) {
             self.orbit.locked = !self.orbit.locked;
         },
-        .build_mode => if (self.orbiting()) {
-            self.orbit.building = !self.orbit.building;
+        .build_mode => if (orbit) {
+            self.drag = null;
+            self.orbit.toggleMode(.build);
+        },
+        .blueprint_mode => if (orbit) {
+            self.drag = null;
+            self.orbit.toggleMode(.blueprint);
+        },
+        .build_blueprint => if (orbit) {
+            if (self.blueprint.count() == 0) {
+                self.command_line.say("Nothing is planned to build", self.backend.nanoTime());
+            } else {
+                const building = self.blueprint.building;
+                self.clearOrders();
+                self.blueprint.building = building;
+                self.blueprint.toggleBuilding();
+            }
         },
         .debug_window => self.settings.show_debug = !self.settings.show_debug,
         .command => {
@@ -2664,8 +3024,8 @@ fn orbitPressed(self: *App, button: c.SDL_MouseButtonEvent) void {
     // hidden while turning the camera, the mouse is where it was before
     if (!self.orbit.rotating) self.mouse = .{ button.x * density, button.y * density };
     switch (button.button) {
-        c.SDL_BUTTON_LEFT => self.queue(self.orbit.leftClick()),
-        c.SDL_BUTTON_RIGHT => self.walkToPointed(),
+        c.SDL_BUTTON_LEFT => self.orbitUse(),
+        c.SDL_BUTTON_RIGHT => self.orbitWalk(),
         c.SDL_BUTTON_MIDDLE => {
             self.orbit.rotating = true;
             self.updateMouse();
@@ -2676,22 +3036,83 @@ fn orbitPressed(self: *App, button: c.SDL_MouseButtonEvent) void {
     }
 }
 
-/// Says when the third-person camera is in build mode or unlocked, and the key back.
+/// Says what the third-person camera is set to, with the keys for it, and how much the
+/// player has left to do.
 fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
-    var build_key: [16]u8 = undefined;
-    var lock_key: [16]u8 = undefined;
-    const build = self.bindings.get(.build_mode).name(&build_key);
-    const lock = self.bindings.get(.camera_lock).name(&lock_key);
-    var buf: [96]u8 = undefined;
-    const note = if (self.orbit.building and !self.orbit.locked)
-        std.fmt.bufPrint(&buf, "Build mode ({s})  -  Camera unlocked ({s})", .{ build, lock })
-    else if (self.orbit.building)
-        std.fmt.bufPrint(&buf, "Build mode ({s} to leave)", .{build})
-    else if (!self.orbit.locked)
-        std.fmt.bufPrint(&buf, "Camera unlocked ({s} to lock)", .{lock})
-    else
-        return;
-    _ = hud.modeNote(ui, width, height, note catch return);
+    var keys: [4][16]u8 = undefined;
+    const build = self.bindings.get(.build_mode).name(&keys[0]);
+    const lock = self.bindings.get(.camera_lock).name(&keys[1]);
+    const blueprint = self.bindings.get(.blueprint_mode).name(&keys[2]);
+    const start = self.bindings.get(.build_blueprint).name(&keys[3]);
+    const planned = self.blueprint.count();
+    // the blueprint's own orders are counted with it
+    var told: usize = 0;
+    for (self.orders.items()) |next| {
+        if (next != .place or !next.place.planned) told += 1;
+    }
+
+    var buf: [256]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    var gap: []const u8 = "";
+    const next_gap = "   |   ";
+    switch (self.orbit.mode) {
+        .normal => {},
+        .build => {
+            out.print("Build mode ({s} to leave)", .{build}) catch {};
+            gap = next_gap;
+        },
+        .blueprint => {
+            out.print("Blueprint ({s} to leave)", .{blueprint}) catch {};
+            gap = next_gap;
+        },
+    }
+    if (self.blueprint.building) {
+        out.print("{s}Building, {d} to go ({s} to pause)", .{ gap, planned, start }) catch {};
+        gap = next_gap;
+    } else if (self.orbit.mode == .blueprint and planned > 0) {
+        out.print("{s}{d} planned ({s} to build)", .{ gap, planned, start }) catch {};
+        gap = next_gap;
+    }
+    if (told > 0) {
+        out.print("{s}{d} order{s} left (Esc to stop)", .{
+            gap,
+            told,
+            if (told == 1) "" else "s",
+        }) catch {};
+        gap = next_gap;
+    }
+    if (!self.orbit.locked) out.print("{s}Camera unlocked ({s} to lock)", .{ gap, lock }) catch {};
+    if (out.end > 0) _ = hud.modeNote(ui, width, height, out.buffered());
+}
+
+/// Blueprint mode's palette and what the plan takes.
+fn drawPlanHud(
+    self: *const App,
+    batch: *sprites.Batch,
+    ui: *widgets.Ui,
+    width: f32,
+    height: f32,
+) void {
+    const inventory = &self.game.inventory;
+    var kinds: [@import("game.zig").Inventory.size]ItemId = undefined;
+    hud.palette(
+        batch,
+        width,
+        height,
+        hud.blockKinds(inventory, &kinds),
+        self.planItem(),
+        self.mouse,
+    );
+    var needs: [12]Blueprint.Need = undefined;
+    hud.needList(
+        batch,
+        ui,
+        width,
+        height,
+        self.blueprint.needs(&needs),
+        inventory,
+        self.game.mode == .creative,
+    );
 }
 
 /// Outlines a block of the world.
@@ -3152,7 +3573,11 @@ fn setPlaying(self: *App, playing: bool) void {
         self.mouse = .{ x * density, y * density };
     }
     self.playing = playing;
-    if (!playing) self.orbit.rotating = false;
+    if (!playing) {
+        self.orbit.rotating = false;
+        self.drag = null;
+        self.breaking = false;
+    }
     self.updateMouse();
 }
 

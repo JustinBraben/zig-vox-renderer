@@ -42,13 +42,18 @@ pub const Step = struct {
 
 /// To the ground under the block `cell` (or `cell` itself, on the ground).
 pub fn init(world: anytype, player: *const Player, cell: [3]i32) WalkTo {
+    return .{ .cell = groundUnder(world, cell), .last = player.motion.position };
+}
+
+/// The lowest free block under `cell`, or `cell` itself on the ground (or with no ground
+/// in reach): when the side of a wall, or a branch, was clicked.
+pub fn groundUnder(world: anytype, cell: [3]i32) [3]i32 {
     var to = cell;
-    // the side of a wall, or a branch, was clicked
     for (0..64) |_| {
-        if (world.isSolid(to[0], to[1] - 1, to[2])) break;
+        if (world.isSolid(to[0], to[1] - 1, to[2])) return to;
         to[1] -= 1;
-    } else to = cell;
-    return .{ .cell = to, .last = player.motion.position };
+    }
+    return cell;
 }
 
 /// How to move in the next physics step of `dt` seconds; null once there, stuck, before

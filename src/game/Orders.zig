@@ -1,0 +1,435 @@
+//! What the player was told to do in the third-person camera: places to walk to, blocks
+//! to break and blocks to place, done one at a time, in order.
+//!
+//! Like `WalkTo` it only makes input: each physics step it says which way to go, where
+//! to look and which `Command` to give, and App puts that in the step's `TickInput`. The
+//! game checks everything again, so an order can fail, and the next one goes on.
+
+const std = @import("std");
+const math = @import("../math.zig");
+const Player = @import("../Player.zig");
+const raycast = @import("../world.zig").raycast;
+const BlockId = @import("../world.zig").BlockId;
+const Game = @import("Game.zig");
+const WalkTo = @import("WalkTo.zig");
+const ItemId = @import("item.zig").ItemId;
+const Command = @import("input.zig").Command;
+const Pos = @Vector(3, f64);
+
+const Orders = @This();
+
+pub const groundUnder = WalkTo.groundUnder;
+
+pub const capacity = 256;
+
+/// the player gets this much closer than their reach before they stop walking
+const reach_slack = 0.5;
+/// moving further than this in one step is a teleport or a respawn
+const teleport_distance = 3.0;
+/// getting nowhere with a block for this long, in seconds, gives up on it
+const patience = 3.0;
+/// between the presses for one block, and after a block is done
+const press_seconds = 0.2;
+const pause_seconds = 0.18;
+/// how long the player tries to get out of the way of a block
+const step_out_seconds = 1.5;
+
+pub const Order = union(enum) {
+    /// the block the feet go in
+    walk: [3]i32,
+    dig: [3]i32,
+    place: Place,
+
+    pub const Place = struct {
+        cell: [3]i32,
+        item: ItemId,
+        /// from the blueprint, not clicked
+        planned: bool = false,
+    };
+
+    /// The block it is about.
+    pub fn target(self: Order) [3]i32 {
+        return switch (self) {
+            .walk, .dig => |cell| cell,
+            .place => |p| p.cell,
+        };
+    }
+};
+
+/// What to do in one physics step.
+pub const Step = struct {
+    /// the way to go, level and 1 long, or zero to stand still
+    heading: math.Vec3 = .{ 0, 0, 0 },
+    jump: bool = false,
+    /// a point to look at
+    look: ?Pos = null,
+    command: ?Command = null,
+    /// an order that ended with this step, and whether it was done
+    ended: ?Ended = null,
+
+    pub const Ended = struct { order: Order, done: bool };
+};
+
+buf: [capacity]Order = undefined,
+len: usize = 0,
+/// where the player was on the last step
+last: ?Pos = null,
+/// seconds before the next order starts
+pause: f64 = 0,
+/// how the first order is going
+current: Current = .{},
+
+const Current = struct {
+    walk: ?WalkTo = null,
+    /// the walk is over; the player is as close as they get
+    walked: bool = false,
+    /// seconds since the last press, and without getting anywhere
+    since_press: f64 = press_seconds,
+    idle: f64 = 0,
+    stepping_out: f64 = 0,
+};
+
+pub fn items(self: *const Orders) []const Order {
+    return self.buf[0..self.len];
+}
+
+/// Adds `order` at the end; false (and left out) when full or there already.
+pub fn add(self: *Orders, order: Order) bool {
+    if (self.len == capacity) return false;
+    if (order != .walk) for (self.items()) |other| {
+        if (std.meta.activeTag(other) == order and
+            std.meta.eql(other.target(), order.target())) return false;
+    };
+    self.buf[self.len] = order;
+    self.len += 1;
+    return true;
+}
+
+pub fn clear(self: *Orders) void {
+    self.len = 0;
+    self.last = null;
+    self.pause = 0;
+    self.current = .{};
+}
+
+/// Whether the break button is held for these orders now.
+pub fn digging(self: *const Orders) bool {
+    return self.len > 0 and self.buf[0] == .dig;
+}
+
+/// The block an order is to place at `cell`, if one is.
+pub fn placedAt(self: *const Orders, cell: [3]i32) ?ItemId {
+    for (self.items()) |order| switch (order) {
+        .place => |p| if (std.meta.eql(p.cell, cell)) return p.item,
+        else => {},
+    };
+    return null;
+}
+
+/// The world with the blocks still to place in it, for pointing at them.
+pub fn Overlay(comptime World: type) type {
+    return struct {
+        world: World,
+        orders: *const Orders,
+
+        pub fn getBlock(self: @This(), x: i32, y: i32, z: i32) ?BlockId {
+            if (self.orders.placedAt(.{ x, y, z })) |item| return item.block();
+            return self.world.getBlock(x, y, z);
+        }
+    };
+}
+
+const Outcome = enum { going, done, failed };
+
+/// What the player does in the next physics step of `dt` seconds.
+pub fn step(self: *Orders, world: anytype, game: *const Game, dt: f64) Step {
+    var out: Step = .{};
+    const pos = game.bodyConst().motion.position;
+    if (self.last) |last| {
+        const d = pos - last;
+        if (@sqrt(@reduce(.Add, d * d)) > teleport_distance) {
+            if (self.digging() and game.break_held) out.command = .break_stop;
+            self.clear();
+            return out;
+        }
+    }
+    self.last = if (self.len > 0) pos else null;
+    if (self.len == 0) return out;
+    if (self.pause > 0) {
+        self.pause -= dt;
+        return out;
+    }
+
+    const order = self.buf[0];
+    self.current.since_press += dt;
+    const outcome = switch (order) {
+        .walk => |cell| if (self.approach(world, game, cell, dt, &out)) Outcome.going else .done,
+        .dig => |cell| self.dig(world, game, cell, dt, &out),
+        .place => |p| self.place(world, game, p, dt, &out),
+    };
+    if (outcome == .going) return out;
+
+    out.ended = .{ .order = order, .done = outcome == .done };
+    if (order == .dig and game.break_held) out.command = .break_stop;
+    std.mem.copyForwards(Order, self.buf[0 .. self.len - 1], self.buf[1..self.len]);
+    self.len -= 1;
+    self.current = .{};
+    self.pause = if (order == .walk) 0 else pause_seconds;
+    return out;
+}
+
+/// Walks on towards `cell`; false once the walk is over.
+fn approach(
+    self: *Orders,
+    world: anytype,
+    game: *const Game,
+    cell: [3]i32,
+    dt: f64,
+    out: *Step,
+) bool {
+    if (self.current.walked) return false;
+    const player = game.bodyConst();
+    if (self.current.walk == null) self.current.walk = .init(world, player, cell);
+    if (self.current.walk.?.step(world, player, dt)) |next| {
+        out.heading = next.heading;
+        out.jump = next.jump;
+        return true;
+    }
+    self.current.walked = true;
+    return false;
+}
+
+fn dig(
+    self: *Orders,
+    world: anytype,
+    game: *const Game,
+    cell: [3]i32,
+    dt: f64,
+    out: *Step,
+) Outcome {
+    if (world.getBlock(cell[0], cell[1], cell[2])) |id| if (!id.isTargetable()) return .done;
+    const eye = eyeAfter(game.bodyConst(), dt);
+    // once it's being dug, all of the reach will do
+    const reach: f32 = Game.block_reach - @as(f32, if (game.break_held) 0 else reach_slack);
+    const spot = visibleSpot(world, eye, cell, reach) orelse
+        return if (self.approach(world, game, cell, dt, out)) .going else .failed;
+    out.look = spot;
+
+    // creative breaks on a press, survival while the button is held
+    const again = game.mode == .creative and self.current.since_press >= press_seconds;
+    if (!game.break_held or again) {
+        out.command = .break_start;
+        self.current.since_press = 0;
+    }
+    const progress = if (game.mining) |m| std.meta.eql(m.block, cell) else false;
+    self.current.idle = if (progress) 0 else self.current.idle + dt;
+    return if (self.current.idle > patience) .failed else .going;
+}
+
+fn place(
+    self: *Orders,
+    world: anytype,
+    game: *const Game,
+    p: Order.Place,
+    dt: f64,
+    out: *Step,
+) Outcome {
+    const player = game.bodyConst();
+    const block = p.item.block() orelse return .failed;
+    if (world.getBlock(p.cell[0], p.cell[1], p.cell[2])) |id| if (id == block) return .done;
+    const check = game.checkBuild(world, p.cell, p.item);
+    switch (check) {
+        .ok, .too_far, .in_player => {},
+        .occupied, .no_item, .no_support => return .failed,
+    }
+    if (Game.cellDistance(player.eye(1), p.cell) > Game.block_reach - reach_slack and
+        self.approach(world, game, p.cell, dt, out)) return .going;
+    if (check == .too_far) return .failed;
+    out.look = center(p.cell);
+    if (check == .in_player) {
+        self.current.stepping_out += dt;
+        out.heading = wayOut(world, player, p.cell) orelse return .failed;
+        return if (self.current.stepping_out > step_out_seconds) .failed else .going;
+    }
+    self.current.idle += dt;
+    if (self.current.idle > patience) return .failed;
+    if (self.current.since_press >= press_seconds) {
+        out.command = .{ .build = .{ .cell = p.cell, .item = p.item } };
+        self.current.since_press = 0;
+    }
+    return .going;
+}
+
+/// Where the eye will be once a step of `dt` has moved it, for looking from there.
+fn eyeAfter(player: *const Player, dt: f64) Pos {
+    return player.eye(1) + player.motion.velocity * @as(Pos, @splat(dt));
+}
+
+fn center(cell: [3]i32) Pos {
+    return .{
+        @as(f64, @floatFromInt(cell[0])) + 0.5,
+        @as(f64, @floatFromInt(cell[1])) + 0.5,
+        @as(f64, @floatFromInt(cell[2])) + 0.5,
+    };
+}
+
+/// A point of the block `cell` that is seen from `eye`, nothing in between.
+fn visibleSpot(world: anytype, eye: Pos, cell: [3]i32, reach: f32) ?Pos {
+    const middle = center(cell);
+    const offsets = [_]Pos{
+        .{ 0, 0, 0 },
+        .{ 0, 0.45, 0 },
+        .{ 0.45, 0, 0 },
+        .{ -0.45, 0, 0 },
+        .{ 0, 0, 0.45 },
+        .{ 0, 0, -0.45 },
+        .{ 0, -0.45, 0 },
+    };
+    for (offsets) |offset| {
+        const spot = middle + offset;
+        const dir = math.normalize(@as(math.Vec3, @floatCast(spot - eye)));
+        const hit = raycast.cast(world, eye, dir, reach) orelse continue;
+        if (std.meta.eql(hit.block, cell)) return spot;
+    }
+    return null;
+}
+
+/// The way that gets the player out of `cell` soonest, with room to stand there.
+fn wayOut(world: anytype, player: *const Player, cell: [3]i32) ?math.Vec3 {
+    const pos = player.motion.position;
+    const from = pos - center(cell);
+    const feet: i32 = @intFromFloat(@floor(pos[1] + 1e-3));
+    var best: ?math.Vec3 = null;
+    var best_score: f64 = -std.math.inf(f64);
+    for ([_][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } }) |way| {
+        const x = cell[0] + way[0];
+        const z = cell[2] + way[1];
+        if (world.isSolid(x, feet, z) or world.isSolid(x, feet + 1, z)) continue;
+        const dx: f64 = @floatFromInt(way[0]);
+        const dz: f64 = @floatFromInt(way[1]);
+        const score = from[0] * dx + from[2] * dz;
+        if (score > best_score) {
+            best_score = score;
+            best = .{ @floatCast(dx), 0, @floatCast(dz) };
+        }
+    }
+    return best;
+}
+
+const testing = std.testing;
+const TestWorld = Game.TestWorld;
+const Orbit = @import("../camera/Orbit.zig");
+const TickInput = @import("input.zig").TickInput;
+const test_dt = 1.0 / 60.0;
+
+/// Plays the orders the way App does, until they are over or `seconds` pass; returns how
+/// many were done.
+pub fn playOrders(orders: *Orders, world: *TestWorld, game: *Game, seconds: f64) !usize {
+    var done: usize = 0;
+    var look: Orbit.Angles = .{ .yaw = 0, .pitch = 0 };
+    var t: f64 = 0;
+    while (t < seconds and orders.len > 0) : (t += test_dt) {
+        const next = orders.step(world, game, test_dt);
+        if (next.look) |point| look = Orbit.angles(eyeAfter(game.bodyConst(), test_dt), point);
+        var tick: TickInput = .{ .yaw = look.yaw, .pitch = look.pitch };
+        tick.move.jump = next.jump;
+        Orbit.apply(&tick.move, next.heading, look, game.bodyConst().flying);
+        if (next.command) |command| _ = tick.add(command);
+        if (next.ended) |ended| done += @intFromBool(ended.done);
+        _ = try game.tick(world, tick, 1, test_dt);
+    }
+    return done;
+}
+
+fn testGame(world: *TestWorld, mode: Game.Mode) !Game {
+    _ = world;
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    game.setPeaceful(true);
+    game.setMode(mode);
+    game.inventory = .{};
+    return game;
+}
+
+test "orders are done in turn" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame(&world, .survival);
+    defer game.deinit();
+    game.inventory.slots[20] = .of(.planks, 2);
+    try world.setBlock(8, 0, 0, .dirt);
+
+    var orders: Orders = .{};
+    try testing.expect(orders.add(.{ .dig = .{ 8, 0, 0 } }));
+    // the same block again is left out
+    try testing.expect(!orders.add(.{ .dig = .{ 8, 0, 0 } }));
+    try testing.expect(orders.add(.{ .place = .{ .cell = .{ 8, 0, 8 }, .item = .planks } }));
+    try testing.expect(orders.add(.{ .walk = .{ -4, 0, 0 } }));
+    try testing.expectEqual(ItemId.planks, orders.placedAt(.{ 8, 0, 8 }).?);
+
+    try testing.expectEqual(3, try playOrders(&orders, &world, &game, 30));
+    try testing.expectEqual(.air, world.getBlock(8, 0, 0).?);
+    try testing.expectEqual(.planks, world.getBlock(8, 0, 8).?);
+    // out of the backpack
+    try testing.expectEqual(1, game.inventory.slots[20].count);
+    try testing.expectApproxEqAbs(-3.5, game.body().motion.position[0], 0.5);
+    try testing.expect(!game.break_held);
+}
+
+test "creative breaks what it's told to" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame(&world, .creative);
+    defer game.deinit();
+    var orders: Orders = .{};
+    for (0..3) |i| {
+        const cell = [3]i32{ @intCast(i + 3), 0, 0 };
+        try world.setBlock(cell[0], cell[1], cell[2], .stone);
+        try testing.expect(orders.add(.{ .dig = cell }));
+    }
+    try testing.expectEqual(3, try playOrders(&orders, &world, &game, 10));
+    for (3..6) |x| try testing.expectEqual(.air, world.getBlock(@intCast(x), 0, 0).?);
+}
+
+test "what can't be done is skipped" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame(&world, .survival);
+    defer game.deinit();
+    game.inventory.slots[0] = .of(.planks, 1);
+    var orders: Orders = .{};
+    // in the air, not carried, too high, and then one that works
+    _ = orders.add(.{ .place = .{ .cell = .{ 3, 2, 0 }, .item = .planks } });
+    _ = orders.add(.{ .place = .{ .cell = .{ 4, 0, 0 }, .item = .glass } });
+    try world.setBlock(3, 20, 3, .dirt);
+    _ = orders.add(.{ .dig = .{ 3, 20, 3 } });
+    _ = orders.add(.{ .place = .{ .cell = .{ 3, 0, 0 }, .item = .planks } });
+    try testing.expectEqual(1, try playOrders(&orders, &world, &game, 30));
+    try testing.expectEqual(0, orders.len);
+    try testing.expectEqual(.planks, world.getBlock(3, 0, 0).?);
+    try testing.expectEqual(.dirt, world.getBlock(3, 20, 3).?);
+}
+
+test "the player steps out of the way of a block" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame(&world, .survival);
+    defer game.deinit();
+    game.inventory.slots[0] = .of(.planks, 1);
+    var orders: Orders = .{};
+    _ = orders.add(.{ .place = .{ .cell = .{ 0, 0, 0 }, .item = .planks } });
+    try testing.expectEqual(1, try playOrders(&orders, &world, &game, 5));
+    try testing.expectEqual(.planks, world.getBlock(0, 0, 0).?);
+}
+
+test "a teleport forgets the orders" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame(&world, .survival);
+    defer game.deinit();
+    var orders: Orders = .{};
+    _ = orders.add(.{ .walk = .{ 9, 0, 0 } });
+    _ = orders.step(&world, &game, test_dt);
+    game.body().motion.position[0] += 20;
+    _ = orders.step(&world, &game, test_dt);
+    try testing.expectEqual(0, orders.len);
+}

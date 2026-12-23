@@ -21,6 +21,7 @@
 //!
 //! entities.dat holds the chests and furnaces, as game/Containers.zig encodes them,
 //! then the dropped items, as game/Items.zig does.
+//! blueprint.dat holds the planned structure, as game/Blueprint.zig encodes it.
 
 const std = @import("std");
 const Io = std.Io;
@@ -363,28 +364,51 @@ fn playedLater(_: void, a: WorldInfo, b: WorldInfo) bool {
     return a.seed < b.seed;
 }
 
-/// Writes `data` as entities.dat (see game/Containers.zig).
-pub fn writeEntities(self: *Save, data: []const u8) !void {
+/// The world's files besides its regions and player, as the game encodes them.
+pub const Extra = enum {
+    /// chests, furnaces and dropped items (game/Containers.zig)
+    entities,
+    /// the planned structure (game/Blueprint.zig)
+    blueprint,
+
+    fn fileName(self: Extra) []const u8 {
+        return switch (self) {
+            .entities => "entities.dat",
+            .blueprint => "blueprint.dat",
+        };
+    }
+
+    fn contents(self: Extra) []const u8 {
+        return switch (self) {
+            .entities => "chests, furnaces and dropped items are",
+            .blueprint => "the blueprint is",
+        };
+    }
+};
+
+/// Writes `data` as the world's `extra` file.
+pub fn writeExtra(self: *Save, extra: Extra, data: []const u8) !void {
     const dir = self.dir orelse return;
-    try writeAtomically(self.io, dir, "entities.dat", data);
+    try writeAtomically(self.io, dir, extra.fileName(), data);
 }
 
-/// entities.dat as last written, or null when there is none (or it can't be read).
+/// The `extra` file as last written, or null when there is none (or it can't be read).
 /// Free the result with `allocator`.
-pub fn readEntities(self: *Save, allocator: Allocator) ?[]u8 {
+pub fn readExtra(self: *Save, allocator: Allocator, extra: Extra) ?[]u8 {
     const dir = self.dir orelse return null;
     return dir.readFileAlloc(
         self.io,
-        "entities.dat",
+        extra.fileName(),
         allocator,
         .limited(max_file_size),
     ) catch |err| switch (err) {
         error.FileNotFound => null,
         else => {
-            log.err(
-                "reading entities.dat failed: {t}; chests, furnaces and dropped items are lost",
-                .{err},
-            );
+            log.err("reading {s} failed: {t}; {s} lost", .{
+                extra.fileName(),
+                err,
+                extra.contents(),
+            });
             return null;
         },
     };
@@ -644,6 +668,22 @@ test "saved chunks and the player come back after reopening" {
     defer other.deinit();
     try testing.expectEqual(null, try other.load(testing.allocator, .{ .x = 3, .y = 0, .z = 3 }));
     try testing.expectEqual(null, other.readPlayer());
+}
+
+test "the blueprint has a file of its own, missing in older saves" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var save = try open(testing.io, testing.allocator, tmp.dir, 3);
+    defer save.deinit();
+    try save.writeExtra(.entities, "chests");
+    try testing.expectEqual(null, save.readExtra(testing.allocator, .blueprint));
+    try save.writeExtra(.blueprint, "a hut");
+    const data = save.readExtra(testing.allocator, .blueprint).?;
+    defer testing.allocator.free(data);
+    try testing.expectEqualStrings("a hut", data);
+    const entities = save.readExtra(testing.allocator, .entities).?;
+    defer testing.allocator.free(entities);
+    try testing.expectEqualStrings("chests", entities);
 }
 
 test "world folder names" {

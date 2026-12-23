@@ -31,6 +31,8 @@ pub const Pass = enum {
     world,
     /// on top of world surfaces, depth tested but not written (cracks)
     decal,
+    /// in the world, over whatever is in front (the walk markers behind trees and hills)
+    xray,
     /// window pixels over everything (the HUD)
     screen,
     /// window pixels with depth, tested and written: the figure on the inventory
@@ -144,7 +146,7 @@ fn createPipelines(
             .topology = .triangle_list,
             // reverse-Z: hidden behind closer geometry
             .depth_compare = .greater_or_equal,
-            .depth_test = pass != .screen,
+            .depth_test = pass != .screen and pass != .xray,
             .depth_write = pass == .world or pass == .figure,
             .blend = true,
             .vertex_input = &vertex_input,

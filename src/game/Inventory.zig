@@ -78,6 +78,26 @@ pub fn takeOne(self: *Inventory) ?ItemId {
     return id;
 }
 
+/// How many of `id` are carried, in all the slots.
+pub fn countOf(self: *const Inventory, id: ItemId) u32 {
+    var total: u32 = 0;
+    for (self.slots) |slot| {
+        if (slot.count > 0 and slot.item == id) total += slot.count;
+    }
+    return total;
+}
+
+/// Removes one of `id` from any slot; false when there is none.
+pub fn takeOneOf(self: *Inventory, id: ItemId) bool {
+    for (&self.slots) |*slot| {
+        if (slot.count == 0 or slot.item != id) continue;
+        slot.count -= 1;
+        if (slot.count == 0) slot.* = .{};
+        return true;
+    }
+    return false;
+}
+
 /// Selects the next (`delta` > 0) or previous hotbar slot, wrapping around.
 pub fn scroll(self: *Inventory, delta: i32) void {
     self.selected = @intCast(@mod(@as(i32, @intCast(self.selected)) + delta, hotbar));
