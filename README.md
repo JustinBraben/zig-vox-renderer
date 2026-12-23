@@ -261,10 +261,15 @@ Old worlds generate the new biome only in chunks they haven't saved yet, so ther
 
 ## TODO
 
-Done items stay for ten commits after the one that finished them, then come off the list.
+Done items are at the top. They stay for twenty commits after the one that finished them, then come off the list.
 
 | Done | Item | Finished in |
 | --- | --- | --- |
+| [x] | A command-line parser (`Args.zig`) with `--help` | 7d751a9 |
+| [x] | Multiplayer: send each tick's `TickInput` to the host, for prediction | 5c1215e |
+| [x] | Deterministic chunk streaming, so replays don't depend on what has loaded | 02771cc |
+| [x] | Inventory-screen clicks as `click_slot` commands through the action queue | 8210fbc |
+| [x] | Chat commands (teleport, give, ...) through the action queue, so replays have them | 8210fbc |
 | [ ] | Save shades with the world | |
 | [ ] | Try hot reloading on Linux | |
 | [ ] | LAN multiplayer: host and join, shared blocks, see each other | |
@@ -291,6 +296,4 @@ Done items stay for ten commits after the one that finished them, then come off 
 | [ ] | Blueprints: scaffolding, to build higher than the player reaches | |
 | [ ] | Blueprints: share them in multiplayer | |
 | [ ] | Blueprints: consider using blocks from chests within a nearby radius | |
-| [x] | A command-line parser (`Args.zig`) with `--help` | 7d751a9 |
-| [x] | Multiplayer: send each tick's `TickInput` to the host, for prediction | 5c1215e |
 | [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |
