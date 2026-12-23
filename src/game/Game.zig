@@ -30,6 +30,7 @@ const Registry = entities.Registry;
 const Body = entities.Body;
 const Health = entities.Health;
 const Hunger = entities.Hunger;
+const Finder = @import("pathfind.zig").Finder;
 const sprites = @import("../gfx.zig").sprites;
 const crafting = @import("crafting.zig");
 const smelting = @import("smelting.zig");
@@ -169,6 +170,8 @@ registry: Registry,
 /// the player's entity: a `Body`, a `Health` and a `Hunger`; it is never destroyed
 player: Entity,
 mobs: Mobs = .{},
+/// finds the ways for every `Route` (Route.zig), the player's and the shades'
+finder: Finder = .{},
 /// counts down after the player hits something
 attack_timer: f32 = 0,
 containers: Containers = .{},
@@ -244,6 +247,7 @@ pub fn digest(self: *const Game) u64 {
 
 pub fn deinit(self: *Game) void {
     self.registry.deinit();
+    self.finder.deinit(self.allocator);
     self.containers.deinit(self.allocator);
 }
 

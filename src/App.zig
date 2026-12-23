@@ -1134,7 +1134,7 @@ fn order(self: *App, new: Orders.Order) void {
 /// The player stops what they were told to do, and building the blueprint.
 fn clearOrders(self: *App) void {
     if (self.orders.digging() and self.game.break_held) self.queue(.break_stop);
-    self.orders.clear();
+    self.orders.clear(&self.game);
     self.blueprint.building = false;
 }
 
@@ -1256,7 +1256,7 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
                 } else self.sayBuilt();
             }
             if (self.orders.len > 0) {
-                const next = self.orders.step(&self.world, &self.game, physics_dt);
+                const next = try self.orders.step(&self.world, &self.game, physics_dt);
                 wish = next.heading;
                 look_at = next.look;
                 move.jump = move.jump or next.jump;
@@ -1265,7 +1265,10 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
                 if (next.command) |command| self.queue(command);
                 if (next.ended) |ended| switch (ended.order) {
                     .place => |p| if (p.planned) self.blueprint.ended(p.cell, ended.done),
-                    else => {},
+                    .walk => if (!ended.done) {
+                        self.banner.show("You picked quite a spot didn't you?");
+                    },
+                    .dig => {},
                 };
             }
         }

@@ -366,6 +366,16 @@ const Moves = struct {
     }
 };
 
+/// The lowest free block under `cell`, or `cell` itself on the ground (or with no ground
+/// in reach): when the side of a wall, or a branch, was clicked.
+pub fn groundUnder(world: anytype, cell: Cell) Cell {
+    for (0..64) |down| {
+        const to = above(cell, -@as(i32, @intCast(down)));
+        if (world.isSolid(to[0], to[1] - 1, to[2])) return to;
+    }
+    return cell;
+}
+
 pub fn above(cell: Cell, up: i32) Cell {
     return .{ cell[0], cell[1] + up, cell[2] };
 }
@@ -477,6 +487,13 @@ pub fn visibleSpot(world: anytype, eye: Pos, cell: Cell, reach: f32) ?Pos {
 }
 
 const testing = std.testing;
+
+test "a click up in the air means the ground under it" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    try testing.expectEqual(Cell{ 4, 0, 0 }, groundUnder(&world, .{ 4, 7, 0 }));
+    try testing.expectEqual(Cell{ 4, 0, 0 }, groundUnder(&world, .{ 4, 0, 0 }));
+}
 const TestWorld = @import("Game.zig").TestWorld;
 
 /// Finds a way and checks that each move of it is one that `mode` has, or for a flyer,

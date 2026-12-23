@@ -17,7 +17,7 @@ pub const input = @import("game/input.zig");
 pub const Orders = @import("game/Orders.zig");
 pub const Blueprint = @import("game/Blueprint.zig");
 pub const pathfind = @import("game/pathfind.zig");
-pub const WalkTo = @import("game/WalkTo.zig");
+pub const Route = @import("game/Route.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

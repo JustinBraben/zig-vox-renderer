@@ -1,6 +1,7 @@
 //! The game's entities, all in one registry (ecs.zig) that `Game` owns:
 //!
-//! - the player: `Body` + `Health` + `Hunger`, whose handle `Game` keeps (Game.zig)
+//! - the player: `Body` + `Health` + `Hunger`, whose handle `Game` keeps (Game.zig), and
+//!   a `Route` while they go somewhere they were told to (Orders.zig)
 //! - shades: `Body` + `Shade` + `Health` + `Lifetime` (Mobs.zig)
 //! - dropped items: `Item` + `Lifetime` (Items.zig)
 //! - chests: `Chest`, and furnaces: `Furnace`, found by block position (Containers.zig)
@@ -16,6 +17,8 @@ pub const Entity = ecs.Entity;
 
 /// A box that walks, jumps, swims and collides with blocks the way the player does.
 pub const Body = Player;
+/// The way a `Body` is going.
+pub const Route = @import("Route.zig");
 pub const Shade = @import("Mobs.zig").Shade;
 pub const Item = @import("Items.zig").Item;
 pub const Chest = Containers.Chest;
@@ -93,6 +96,7 @@ pub fn expire(registry: *Registry, seconds: f32) void {
 
 pub const Registry = ecs.Registry(.{
     Body,
+    Route,
     Shade,
     Health,
     Hunger,
