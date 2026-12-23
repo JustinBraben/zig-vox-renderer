@@ -1,6 +1,26 @@
 name: CI
 
-on: [push, pull_request, workflow_dispatch]
+# Only runs when something the jobs build, test or run changed, so not for docs alone.
+# A new build input outside these paths has to be added here.
+on:
+  push:
+    paths: &ci_paths
+      - "src/**"
+      - "test/**"
+      - "tools/**"
+      - "!tools/make_gif.py"
+      - "assets/**"
+      - "build.zig"
+      - "build.zig.zon"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    paths: *ci_paths
+  workflow_dispatch:
+
+# A new run cancels the one still going for the same branch or pull request.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   stable_build:

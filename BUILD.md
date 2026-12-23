@@ -3,6 +3,7 @@
 How to build, work on and measure the game. For what it is and how to play it, see the [README](README.md).
 
 - [Requirements](#requirements)
+- [Getting Zig](#getting-zig)
 - [Build and run](#build-and-run)
 - [Assets](#assets)
 - [Hot reloading](#hot-reloading)
@@ -12,13 +13,56 @@ How to build, work on and measure the game. For what it is and how to play it, s
 
 ## Requirements
 
-You will need Zig 0.17.1 and `glslc` (from the Vulkan SDK) on your `PATH` to compile the shaders.
+You will need Zig 0.17.1 (see [Getting Zig](#getting-zig)) and `glslc` (from the Vulkan SDK) on your `PATH` to compile the shaders.
 
 On macOS you also need a Vulkan loader and **MoltenVK 1.3 or newer** (older versions only report Vulkan 1.2
 and will be rejected with `NoSuitableDevice`). `brew install vulkan-loader molten-vk` is the easiest way to get
 a current one; the LunarG Vulkan SDK works too if it is recent enough (1.4.309 still bundles MoltenVK 1.2.11,
 which is too old). SDL3 cannot find the loader by name on recent macOS, so the app looks for it at the usual
 absolute paths, preferring Homebrew's; set `SDL_VULKAN_LIBRARY=/path/to/libvulkan.1.dylib` to pick a different one.
+
+## Getting Zig
+
+### Official download
+
+Get the 0.17.1 archive for your platform from [ziglang.org/download](https://ziglang.org/download/), extract it and
+add the extracted folder to your `PATH`. Zig's [getting started](https://ziglang.org/learn/getting-started/) page has
+the `PATH` steps for each OS. In a new terminal, this should print `0.17.1`:
+
+```
+zig version
+```
+
+### With ZVM
+
+[ZVM](https://www.zvm.app/guides/install-zvm/) is optional, and handy for switching between Zig versions. To install it:
+
+- Windows (PowerShell): `irm https://www.zvm.app/install.ps1 | iex`
+- Linux and macOS: `curl https://www.zvm.app/install.sh | bash`
+
+Then, in a new terminal, install Zig with the matching [ZLS](https://github.com/zigtools/zls) (the Zig language server)
+and make it the default:
+
+```
+zvm i 0.17.1 --zls
+zvm use --global 0.17.1
+```
+
+### VS Code with ZVM
+
+Install the [Zig Language](https://marketplace.visualstudio.com/items?itemName=ziglang.vscode-zig) extension, which this
+repo recommends, and decline its offer to install Zig and ZLS. Then point it at ZVM's copies in your user settings
+(**Preferences: Open User Settings (JSON)** in the command palette):
+
+```json
+"zig.path": "~/.zvm/bin/zig",
+"zig.zls.path": "~/.zvm/bin/zls",
+"zig.zls.enabled": "on"
+```
+
+On Windows you can also use full paths, such as `C:/Users/<you>/.zvm/bin/zig.exe`. The paths stay the same when you
+switch versions with `zvm use --global`. See ZVM's
+[ZLS in VS Code guide](https://www.zvm.app/guides/setup-zls-in-vscode-with-zvm/) for more.
 
 ## Build and run
 
@@ -125,7 +169,7 @@ The benchmarks live in `src/benchmarks/` (`Bench.zig` is `--bench`); add new one
 
 `zig build bench-cpu -Doptimize=ReleaseFast [-- --runs=N --json=path]` measures the world's loading work without a window or a GPU (`src/benchmarks/cpu.zig`): the real `World` and `Lod` load fixed scenarios (render distance 4 on one thread, render distance 8 and a 600-block flight on two workers, the distant terrain) into a headless `MeshArena`, and the median and range of each measurement are printed. It also prints the mesh and chunk memory at render distances 4, 8 and 12, which the figures in `src/world/ViewLimit.zig` come from. `zig build test-bench` runs its tests.
 
-CI runs it on every push and pull request (the `CPU benchmark` job). On a pull request it also builds the base branch and runs both on the same runner, alternating, and `tools/bench_compare.py` puts a table in the job's summary. A measurement more than 15% slower whose runs don't overlap the base's gets a warning, but the job never fails on it: shared runners are noisy, the measurements with workers most of all (±25% between runs even on a quiet machine), while the single-thread ones stay within a few percent. Pushes to main keep their results as an artifact.
+CI runs it on pushes and pull requests that change code, assets or the build (the `CPU benchmark` job). On a pull request it also builds the base branch and runs both on the same runner, alternating, and `tools/bench_compare.py` puts a table in the job's summary. A measurement more than 15% slower whose runs don't overlap the base's gets a warning, but the job never fails on it: shared runners are noisy, the measurements with workers most of all (±25% between runs even on a quiet machine), while the single-thread ones stay within a few percent. Pushes to main keep their results as an artifact.
 
 What CI can't tell: GPU and frame times. Runners have no GPU, so the `Game benchmark smoke test` job only checks that `--bench=4` still starts, loads and draws with software Vulkan (lavapipe) under Xvfb; its times mean nothing. `--load-tier=low|mid|high` fixes the loading tier there, and anywhere numbers from different machines should be compared. Frame times, fly stutters and VSync still need a real machine: `--bench=fly --vsync` before and after a change.
 
