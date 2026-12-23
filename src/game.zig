@@ -16,6 +16,7 @@ pub const commands = @import("game/commands.zig");
 pub const input = @import("game/input.zig");
 pub const Orders = @import("game/Orders.zig");
 pub const Blueprint = @import("game/Blueprint.zig");
+pub const pathfind = @import("game/pathfind.zig");
 pub const WalkTo = @import("game/WalkTo.zig");
 
 test {

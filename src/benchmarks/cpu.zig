@@ -13,6 +13,7 @@ const World = @import("../world.zig").World;
 const Lod = @import("../world.zig").Lod;
 const Chunk = @import("../world.zig").Chunk;
 const MeshArena = @import("../gfx.zig").MeshArena;
+const pathfind = @import("../game.zig").pathfind;
 const time = @import("../time.zig");
 
 const seed = 1337;
@@ -199,6 +200,32 @@ fn loadSingleThread(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void
         time.perItemUs(world.stats.mesh_total_ns, world.stats.mesh_total),
     );
     try addMemory(metrics, &world, &arena, 4);
+    try findWays(gpa, io, &world, metrics);
+}
+
+/// The longest searches there are: for a way to a place that can't be reached, from the
+/// ground in the middle of the settled `world`. The game does one in a physics step.
+fn findWays(gpa: std.mem.Allocator, io: std.Io, world: *const World, metrics: *Metrics) !void {
+    const searches = 20;
+    var start: pathfind.Cell = .{ 0, 200, 0 };
+    while (start[1] > 0 and !pathfind.standable(world, start)) start[1] -= 1;
+    var finder: pathfind.Finder = .{};
+    defer finder.deinit(gpa);
+    // inside the ground, some way off
+    const goal: pathfind.Goal = .{ .stand = .{ 40, start[1] - 20, 40 } };
+    inline for (.{ pathfind.Mode.walk, pathfind.Mode.fly }) |mode| {
+        var looked: usize = 0;
+        const watch: time.Stopwatch = .start(io);
+        for (0..searches) |_| {
+            _ = try finder.find(gpa, world, mode, start, goal, pathfind.default_limit);
+            looked += finder.looked;
+        }
+        const ms = watch.ms();
+        if (looked == 0) return error.NothingSearched;
+        const name = "longest search, " ++ @tagName(mode);
+        try metrics.add(name, "ms", ms / searches);
+        std.debug.print("bench-cpu: {s}: {d} blocks\n", .{ name, looked / searches });
+    }
 }
 
 /// The memory a settled world takes at render distance `r`: meshes on the GPU, and
