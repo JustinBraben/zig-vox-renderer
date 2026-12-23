@@ -3,7 +3,8 @@
 //! button held turns it.
 //!
 //! Locked, the focus is the player's eye, and W A S D walk relative to the view.
-//! Unlocked, the focus stays where it is and W A S D move it instead.
+//! Unlocked, the focus stays where it is and W A S D move it instead, at the height it
+//! has, which the keys for flying up and down change.
 //!
 //! The game knows nothing of it: App turns what is clicked into where the player looks
 //! (`angles`), and the way to walk into their `Player.Input` (`apply`).
@@ -22,19 +23,23 @@ const Orbit = @This();
 
 pub const min_distance = 4.0;
 pub const max_distance = 48.0;
-/// how far (blocks, level) an unlocked camera may go from the player, as the terrain
-/// loads around them
+/// how far (blocks, level, and up) an unlocked camera may go from the player, as the
+/// terrain loads around them
 pub const max_pan = 64.0;
+/// how far up and down the ground and a ceiling are looked for, in blocks
+const search = 64;
+/// what an unlocked focus in a cave goes up over, in blocks; higher walls stop it
+const cave_step = 3;
 /// how far from the camera the mouse can point at something
 pub const pick_reach = 192.0;
 const min_pitch = -85.0;
 const max_pitch = 10.0;
 /// how much closer (or further) one notch of the wheel goes
 const zoom_step = 0.88;
-/// how quickly the camera moves out to its distance, and an unlocked focus up and down
-/// with the ground (1/s)
+/// how quickly the camera moves out to its distance, and an unlocked focus over what is
+/// higher than it and back (1/s)
 const ease_rate = 10.0;
-/// kept between the camera and the block behind it
+/// kept between the camera and the block behind it, and an unlocked focus and a ceiling
 const clearance = 0.25;
 
 pub const Mode = enum {
@@ -48,6 +53,11 @@ pub const Mode = enum {
 
 /// what the camera looks at
 focus: Pos = .{ 0, 0, 0 },
+/// where an unlocked focus goes back to after passing over something higher
+height: f64 = 0,
+/// an unlocked focus ran into a hill (or a tree) and is on its way up to its top, past
+/// any caves in it
+climbing: bool = false,
 /// degrees, as `Camera`
 yaw: f32 = 0,
 pitch: f32 = -45,
@@ -67,6 +77,7 @@ rotating: bool = false,
 pub fn enter(self: *Orbit, eye: Camera) void {
     self.* = .{
         .focus = eye.position,
+        .height = eye.position[1],
         .yaw = eye.yaw,
         .distance = self.distance,
         .shown = min_distance,
@@ -97,23 +108,55 @@ pub fn heading(self: *const Orbit, forward: f32, right: f32) Vec3 {
 }
 
 /// Moves on by a frame of `dt` seconds. Locked, the focus is the player's `eye`;
-/// unlocked, it moves along `pan` (a `heading`), over the ground.
+/// unlocked, it moves along `pan`: a `heading`, with 1 up or -1 down. It keeps its
+/// height over caves and cliffs, and goes over what is higher.
 pub fn update(self: *Orbit, world: anytype, eye: Pos, pan: Vec3, dt: f32) void {
     const ease = 1 - @exp(-ease_rate * dt);
     if (self.locked) {
         self.focus = eye;
+        self.height = eye[1];
+        self.climbing = false;
     } else {
         // about a screen a second, however far out
         const speed = 6 + self.distance;
-        self.focus += @floatCast(math.scale(pan, speed * dt));
+        const from = self.focus;
+        const was_free = !solidAt(world, from);
+        const in_open = was_free and
+            ceilingAbove(world, from) == std.math.inf(f64);
+        self.focus[0] += pan[0] * speed * dt;
+        self.focus[2] += pan[2] * speed * dt;
         const off = self.focus - eye;
         const away = @sqrt(off[0] * off[0] + off[2] * off[2]);
         if (away > max_pan) {
             self.focus[0] = eye[0] + off[0] * max_pan / away;
             self.focus[2] = eye[2] + off[2] * max_pan / away;
         }
-        const height = groundBelow(world, self.focus) + Player.eye_height;
-        self.focus[1] += (height - self.focus[1]) * ease;
+        const y = self.focus[1];
+        // from the open it goes over a hill; in a cave, a wall stops it
+        if (was_free and !self.climbing and solidAt(world, self.focus)) {
+            if (in_open) {
+                self.climbing = true;
+            } else if (groundBelow(world, self.focus) - from[1] > cave_step) self.focus = from;
+        }
+        // over what is right below, so on the way down it doesn't go into a hill
+        const lowest = Player.eye_height + if (self.climbing)
+            surfaceAt(world, self.focus)
+        else
+            groundBelow(world, self.focus);
+        // near enough: it only gets ever closer
+        if (y > lowest - 0.05) self.climbing = false;
+        if (pan[1] > 0) {
+            const ceiling = if (self.climbing)
+                std.math.inf(f64)
+            else
+                ceilingAbove(world, self.focus);
+            const highest = @min(eye[1] + max_pan, ceiling - clearance);
+            self.height = @max(y, @min(y + pan[1] * speed * dt, highest));
+            self.focus[1] = self.height;
+        } else if (pan[1] < 0 and y > lowest) {
+            self.height = @max(y + pan[1] * speed * dt, lowest);
+            self.focus[1] = self.height;
+        } else self.focus[1] += (@max(self.height, lowest) - y) * ease;
     }
     const room = self.roomBehind(world);
     // in at once, so no block is ever in between, but out smoothly
@@ -154,7 +197,6 @@ fn groundBelow(world: anytype, p: Pos) f64 {
     const x: i32 = @intFromFloat(@floor(p[0]));
     const z: i32 = @intFromFloat(@floor(p[2]));
     var y: i32 = @intFromFloat(@floor(p[1]));
-    const search = 64;
     if (world.isSolid(x, y, z)) {
         for (0..search) |_| {
             y += 1;
@@ -165,6 +207,42 @@ fn groundBelow(world: anytype, p: Pos) f64 {
         y -= 1;
     }
     return @floatFromInt(y);
+}
+
+fn solidAt(world: anytype, p: Pos) bool {
+    return world.isSolid(
+        @intFromFloat(@floor(p[0])),
+        @intFromFloat(@floor(p[1])),
+        @intFromFloat(@floor(p[2])),
+    );
+}
+
+/// The top of the highest ground at `p`, whatever is under it.
+fn surfaceAt(world: anytype, p: Pos) f64 {
+    const x: i32 = @intFromFloat(@floor(p[0]));
+    const z: i32 = @intFromFloat(@floor(p[2]));
+    var y = @as(i32, @intFromFloat(@floor(p[1]))) + search;
+    for (0..2 * search) |_| {
+        if (world.isSolid(x, y - 1, z)) break;
+        y -= 1;
+    }
+    return @floatFromInt(y);
+}
+
+/// The underside of the rock over `p`, as far as an unlocked camera can go. Trees don't
+/// count, so it can go up out of them.
+fn ceilingAbove(world: anytype, p: Pos) f64 {
+    const x: i32 = @intFromFloat(@floor(p[0]));
+    const z: i32 = @intFromFloat(@floor(p[2]));
+    var y: i32 = @intFromFloat(@floor(p[1]));
+    // on its way out of a hill, nothing holds it back
+    if (world.isSolid(x, y, z)) return std.math.inf(f64);
+    for (0..search) |_| {
+        y += 1;
+        const id = world.getBlock(x, y, z) orelse continue;
+        if (id.isSolid() and !id.isTree()) return @floatFromInt(y);
+    }
+    return std.math.inf(f64);
 }
 
 /// What the left button does at once, if anything: breaks (or hits), or in build mode
@@ -280,11 +358,102 @@ test "keys move the camera only while it is unlocked" {
     try testing.expectEqual(eye, orbit.focus);
 }
 
-test "an unlocked camera follows the ground" {
-    const eye: Pos = .{ 0.5, Player.eye_height, 0.5 };
-    var orbit: Orbit = .{ .focus = .{ 0.5, 20, 0.5 }, .locked = false };
-    for (0..200) |_| orbit.update(TestWorld{}, eye, .{ 0, 0, 0 }, 0.05);
+/// Ground below y = 0, with a cave 30 deep that is open to the sky for x in 10..20, a
+/// hill 12 high for x in 30..40 with a cave from y = 2 to 6 for x in 32..38, a tree 8 high at
+/// x = 50, and a ceiling at y = 10 from x = 60 on.
+const HillWorld = struct {
+    pub fn getBlock(_: HillWorld, x: i32, y: i32, _: i32) ?BlockId {
+        if (x >= 10 and x < 20 and y >= -30 and y < 0) return .air;
+        if (y < 0) return .stone;
+        if (x >= 30 and x < 40 and y < 12) {
+            return if (x >= 32 and x < 38 and y >= 2 and y < 6) .air else .stone;
+        }
+        if (x == 50 and y < 8) return .leaves;
+        if (x >= 60 and y == 10) return .stone;
+        return .air;
+    }
+
+    pub fn isSolid(self: HillWorld, x: i32, y: i32, z: i32) bool {
+        return self.getBlock(x, y, z).?.isSolid();
+    }
+};
+
+/// Unlocked over (`x`, 0), `up` over the player's eye at x = 25.
+fn unlockedAt(x: f64, up: f64) Orbit {
+    const y = Player.eye_height + up;
+    return .{ .focus = .{ x, y, 0.5 }, .height = y, .locked = false, .distance = 10 };
+}
+
+const hill_eye: Pos = .{ 25.5, Player.eye_height, 0.5 };
+
+fn runFor(orbit: *Orbit, pan: Vec3, seconds: f32) void {
+    const dt = 1.0 / 60.0;
+    var t: f32 = 0;
+    while (t < seconds) : (t += dt) orbit.update(HillWorld{}, hill_eye, pan, dt);
+}
+
+test "an unlocked camera keeps its height over a cave" {
+    // unlocked where the player stands, and panned over the hole and beyond
+    var orbit: Orbit = .{ .distance = 10 };
+    orbit.update(HillWorld{}, hill_eye, .{ 0, 0, 0 }, 0.01);
+    orbit.locked = false;
+    while (orbit.focus[0] > 0) {
+        orbit.update(HillWorld{}, hill_eye, .{ -1, 0, 0 }, 1.0 / 60.0);
+        try testing.expectApproxEqAbs(Player.eye_height, orbit.focus[1], 1e-3);
+    }
+    // and waiting there
+    orbit = unlockedAt(15.5, 5);
+    runFor(&orbit, .{ 0, 0, 0 }, 3);
+    try testing.expectApproxEqAbs(Player.eye_height + 5, orbit.focus[1], 1e-3);
+}
+
+test "an unlocked camera goes over a hill, not into it, and back to its height" {
+    var orbit = unlockedAt(28.5, 0);
+    var highest: f64 = 0;
+    while (orbit.focus[0] < 44) {
+        orbit.update(HillWorld{}, hill_eye, .{ 0.2, 0, 0 }, 1.0 / 60.0);
+        highest = @max(highest, orbit.focus[1]);
+    }
+    try testing.expectApproxEqAbs(12 + Player.eye_height, highest, 0.1);
+    runFor(&orbit, .{ 0, 0, 0 }, 2);
+    try testing.expectApproxEqAbs(Player.eye_height, orbit.focus[1], 1e-2);
+
+    // on top, the height it had is that of the cave inside: it stays out
+    orbit = unlockedAt(35.5, 12);
+    orbit.height = 4;
+    runFor(&orbit, .{ 0, 0, 0 }, 3);
+    try testing.expectApproxEqAbs(12 + Player.eye_height, orbit.focus[1], 1e-2);
+}
+
+test "an unlocked camera moves up and down, to the ground, a ceiling and its limit" {
+    // it stays where it's let go
+    var orbit = unlockedAt(25.5, 0);
+    runFor(&orbit, .{ 0, 1, 0 }, 0.5);
+    const there = orbit.focus[1];
+    try testing.expectApproxEqAbs(Player.eye_height + 8, there, 0.5);
+    runFor(&orbit, .{ 0, 0, 0 }, 2);
+    try testing.expectApproxEqAbs(there, orbit.focus[1], 1e-6);
+    runFor(&orbit, .{ 0, 1, 0 }, 20);
+    try testing.expectApproxEqAbs(hill_eye[1] + max_pan, orbit.focus[1], 1e-3);
+    runFor(&orbit, .{ 0, -1, 0 }, 20);
     try testing.expectApproxEqAbs(Player.eye_height, orbit.focus[1], 1e-3);
+    // into the cave through its opening
+    orbit = unlockedAt(15.5, 0);
+    runFor(&orbit, .{ 0, -1, 0 }, 5);
+    try testing.expectApproxEqAbs(-30 + Player.eye_height, orbit.focus[1], 1e-3);
+    // under the ceiling
+    orbit = unlockedAt(65.5, 0);
+    runFor(&orbit, .{ 0, 1, 0 }, 5);
+    try testing.expectApproxEqAbs(10 - clearance, orbit.focus[1], 1e-3);
+    // in the hill's cave, its wall stops it instead of sending it out
+    orbit = unlockedAt(35.5, 2);
+    runFor(&orbit, .{ 1, 0, 0 }, 2);
+    try testing.expect(orbit.focus[0] > 37 and orbit.focus[0] < 38);
+    try testing.expectApproxEqAbs(2 + Player.eye_height, orbit.focus[1], 1e-2);
+    // but up through a tree
+    orbit = unlockedAt(50.5, 0);
+    runFor(&orbit, .{ 0, 1, 0 }, 1);
+    try testing.expect(orbit.focus[1] > 10);
 }
 
 test "a wall brings the camera in, grass doesn't, and it eases back out" {

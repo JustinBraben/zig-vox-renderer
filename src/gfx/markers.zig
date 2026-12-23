@@ -123,10 +123,7 @@ fn groundAt(world: anytype, x: f64, y: f64, z: f64) f64 {
 
 fn isGround(world: anytype, x: i32, y: i32, z: i32) bool {
     const id = world.getBlock(x, y, z) orelse return false;
-    return switch (id) {
-        .log, .leaves, .palm_log, .palm_fronds => false,
-        else => id.isSolid(),
-    };
+    return id.isSolid() and !id.isTree();
 }
 
 const testing = std.testing;

@@ -71,6 +71,14 @@ pub const BlockId = enum(u8) {
         return self.layer() == .opaque_cube;
     }
 
+    /// Whether trees are made of it.
+    pub fn isTree(self: BlockId) bool {
+        return switch (self) {
+            .log, .leaves, .palm_log, .palm_fronds => true,
+            else => false,
+        };
+    }
+
     /// Grass and flowers: drawn as a cross, walked through, and they need ground under them.
     pub fn isPlant(self: BlockId) bool {
         return self.layer() == .plant;

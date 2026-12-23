@@ -58,7 +58,8 @@ In the third-person camera with the free mouse (the last F5 view):
 | Middle mouse (hold) | Turn the camera |
 | Mouse wheel | Zoom |
 | W A S D | Walk, relative to the view; with the camera unlocked, move the camera instead |
-| C | Unlock the camera from the player, or lock it to them again |
+| Space, Ctrl | Jump, or fly up and down; with the camera unlocked, raise and lower the camera instead (not Ctrl in blueprint mode, where it removes blocks) |
+| C | Unlock the camera from the player, or lock it to them again. Unlocked, it keeps its height over caves and valleys, and goes over hills and trees in its way |
 | B | Build mode, on or off: the left mouse button places, eats and opens, as the right one does in first person |
 | Shift + right mouse | Walk there after what the player was told before |
 | Shift + left mouse | Break the block, or in build mode place the block in hand, after what the player was told before; they walk within reach first |

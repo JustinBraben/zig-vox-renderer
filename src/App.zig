@@ -1227,7 +1227,12 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
     var look_at: ?@Vector(3, f64) = null;
     if (self.playing) {
         // unlocked, the keys move the camera instead
-        if (self.orbit.locked) wish = self.orbit.heading(input.forward, input.right);
+        if (self.orbit.locked) {
+            wish = self.orbit.heading(input.forward, input.right);
+        } else {
+            move.jump = false;
+            move.up = 0;
+        }
         if (math.length(wish) > 0 or self.actions.has(.teleport)) {
             if (self.orders.len > 0 or self.blueprint.building) self.clearOrders();
         } else {
@@ -1269,6 +1274,17 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
     }
     Orbit.apply(&move, wish, .{ .yaw = camera.yaw, .pitch = camera.pitch }, body.flying);
     return move;
+}
+
+/// How the keys move an unlocked camera up (1) or down (-1). In blueprint mode Ctrl takes
+/// blocks off the plan, so it doesn't also lower the camera.
+fn panUp(self: *const App, input: Player.Input) f32 {
+    const by_ctrl = switch (self.bindings.get(.descend)) {
+        .key => |key| key == .left_ctrl or key == .right_ctrl,
+        else => false,
+    };
+    if (self.orbit.mode == .blueprint and by_ctrl) return @max(input.up, 0);
+    return input.up;
 }
 
 /// Says how building the blueprint went, now that it's over.
@@ -1790,7 +1806,7 @@ pub fn iterate(self: *App) !bool {
 
     if (self.orbiting()) {
         const pan = if (self.playing and running)
-            self.orbit.heading(input.forward, input.right)
+            self.orbit.heading(input.forward, input.right) + math.Vec3{ 0, self.panUp(input), 0 }
         else
             math.Vec3{ 0, 0, 0 };
         self.orbit.update(world, camera.position, pan, @min(dt_ms, 250) / 1000);
