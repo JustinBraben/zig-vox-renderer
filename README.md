@@ -45,11 +45,11 @@ The sun, the sky and the light change with the time of day, with stars at night:
 | G | Switch between survival and creative |
 | F | Toggle flying (creative) |
 | P | Toggle peaceful (no shades) |
-| F5 | First person, third person from behind, from in front, and from further away with the mouse free (see below) |
+| F5 | Change the camera: third person from further away with the mouse free (the default, see below), first person, from behind, from in front. The one used last is remembered |
 | / | Open the command line (see Commands) |
 | Esc | Open the pause menu |
 
-In the third-person camera with the free mouse (the last F5 view):
+In the third-person camera with the free mouse (the default view):
 
 | Input | Action |
 | --- | --- |
@@ -177,7 +177,7 @@ Players wear Minecraft-format skins: 64×64 PNGs (or old 64×32 ones), like thos
 
 - **Get one:** `zig build skin -- https://www.planetminecraft.com/skin/neku-sakuraba-3926760/` follows the page's Download link and saves `assets/skins/neku-sakuraba.png`. Planet Minecraft often turns scripts away (403); then press Download on the page and run `zig build skin -- ~/Downloads/<file>.png neku-sakuraba`. A direct PNG URL works too.
 - **Wear it:** pick it in the **Skin** row of the pause menu (or the Join screen). The choice is remembered in `saves/skin.txt`.
-- **See it:** press F5 for third person, or open the inventory (E): your figure stands beside the crafting grid (beside the panel in creative) and looks at the mouse.
+- **See it:** use one of the third-person cameras (F5), or open the inventory (E): your figure stands beside the crafting grid (beside the panel in creative) and looks at the mouse.
 - **In multiplayer:** your skin's PNG is sent to everyone in the game, so they see it without having the file.
 - **Arms:** slim (3-pixel "Alex") arms are told from the pixels; end the file name in `-slim` or `-classic` to choose.
 
@@ -281,6 +281,7 @@ Done items stay for ten commits after the one that finished them, then come off 
 | [ ] | Third-person camera: cut away roofs, trees and caves that hide the player | |
 | [ ] | Third-person camera: in caves, hide the parts the player hasn't reached yet, so the view from further away doesn't spoil them | |
 | [ ] | Third-person camera: load terrain around an unlocked camera, not only around the player | |
+| [ ] | Consider a camera picker in the Graphics or Controls menus | |
 | [ ] | Third-person camera: keep moving around with the inventory open; it snaps to the top left or is dragged anywhere, and minimizes to look around until clicked | |
 | [ ] | Make the inventory more see-through | |
 | [ ] | Use our ECS wherever it fits; look at moving blueprints and orders onto it | |

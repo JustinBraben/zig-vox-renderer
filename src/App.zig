@@ -242,8 +242,6 @@ breaking: bool,
 view: Camera,
 /// every player skin in use: the built-in one, the player's own, and the others'
 skins: *skin.Library,
-/// first person, or one of the others (F5)
-view_mode: cameras.View,
 /// the player's walk, for their figure's swing, and where their feet were last frame
 own_walk: figures.Walk,
 own_feet: @Vector(3, f64),
@@ -531,7 +529,12 @@ pub fn init(
     self.bindings = loadControls(io, gpa, self.saves_dir);
     // the first frame remakes the swapchain if VSync or the render scale differ; the
     // benchmark and recordings keep the settings their arguments gave
-    if (self.bench == null and self.record == null) self.settings.applyGraphics(loadGraphics(io, gpa, self.saves_dir));
+    if (self.bench == null and self.record == null) {
+        self.settings.applyGraphics(loadGraphics(io, gpa, self.saves_dir));
+    } else {
+        // and are seen from the player's eye
+        self.settings.camera_view = .first;
+    }
     self.menu.skins = self.assets.listSkins() catch |err| blk: {
         log.err("listing assets/skins failed: {t}", .{err});
         break :blk &.{};
@@ -598,7 +601,6 @@ pub fn init(
     }
     self.in_world = self.worldOnly();
     self.autostart = .none;
-    self.view_mode = .first;
     self.orbit = .{};
     self.orders = .{};
     self.drag = null;
@@ -987,7 +989,7 @@ fn uploadSkins(self: *App) void {
 
 /// The camera drawn from: the player's eye in first person.
 fn viewCamera(self: *const App) Camera {
-    return switch (self.view_mode) {
+    return switch (self.settings.camera_view) {
         .first => self.camera,
         .behind => FirstPerson.outside(&self.world, self.camera, .behind),
         .front => FirstPerson.outside(&self.world, self.camera, .front),
@@ -998,7 +1000,7 @@ fn viewCamera(self: *const App) Camera {
 /// Whether the third-person camera and its free mouse steer the player now. The
 /// benchmarks and recordings steer them on their own.
 fn orbiting(self: *const App) bool {
-    return self.view_mode == .orbit and !self.worldOnly() and self.record == null;
+    return self.settings.camera_view == .orbit and !self.worldOnly() and self.record == null;
 }
 
 /// What the mouse points at in the last frame's picture.
@@ -1386,12 +1388,13 @@ fn drawRoute(self: *const App, batch: *sprites.Batch, now_ns: i128) void {
     }
 }
 
-/// Changes how the world is seen.
+/// Changes how the world is seen, now and the next time the game starts.
 fn setView(self: *App, view: cameras.View) void {
     // the button that stops it may be another one in the new view
     if (self.game.break_held) self.queue(.break_stop);
     self.resetOrbit();
-    self.view_mode = view;
+    self.settings.camera_view = view;
+    saveGraphics(self.io, self.gpa, self.saves_dir, &self.settings);
     self.updateMouse();
     if (self.orbiting()) self.centerMouse();
 }
@@ -1922,7 +1925,7 @@ pub fn iterate(self: *App) !bool {
     const item_light: ItemLight = .{ .world = world, .daylight = settings.daylight() };
     game.drawEntities(&batch, view.position, self.physics_time / physics_dt, item_light);
     if (self.session) |session| session.drawPlayers(&batch, view.position, self.skins, item_light);
-    if (self.view_mode != .first and self.in_world and menu.screen != .title) {
+    if (self.settings.camera_view != .first and self.in_world and menu.screen != .title) {
         figures.draw(
             &batch,
             .world(@floatCast(self.own_feet - view.position), camera.yaw),
@@ -2236,7 +2239,7 @@ pub fn iterate(self: *App) !bool {
         // the outline's pipeline, for the crosshair
         self.outline.bind(cmd, &self.voxel, frame_index);
     }
-    if (self.playing and self.view_mode == .first) self.outline.drawCrosshair(cmd, swap_extent);
+    if (self.playing and self.settings.camera_view == .first) self.outline.drawCrosshair(cmd, swap_extent);
     self.overlay.draw(cmd, &self.voxel, frame_index, swap_extent, .screen, hud_range);
     if (figure_rect) |r| if (figure_range.count > 0) {
         // within the window, as clearing must be
@@ -3010,7 +3013,7 @@ fn actionPressed(self: *App, action: controls.Action) void {
         .toggle_fly => self.queue(.toggle_fly),
         .toggle_mode => self.queue(.{ .set_mode = if (game.mode == .creative) .survival else .creative }),
         .toggle_peaceful => self.queue(.{ .set_peaceful = !game.peaceful }),
-        .camera_view => self.setView(self.view_mode.next()),
+        .camera_view => self.setView(self.settings.camera_view.next()),
         .camera_lock => if (self.orbiting()) {
             self.orbit.locked = !self.orbit.locked;
         },
