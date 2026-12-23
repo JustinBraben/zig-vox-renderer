@@ -275,16 +275,16 @@ pub fn angles(eye: Pos, point: Pos) Angles {
     };
 }
 
-/// Sets `input` to move level along `wish` (in the world, at most 1 long) while the
-/// player looks along `look`: walking and flying go by where they look. What `input`
-/// has for up and down stays.
+/// Sets `input` to move along `wish` (in the world, at most 1 long) while the player
+/// looks along `look`: walking and flying go by where they look. Walking, only the level
+/// part of `wish` counts; flying, the rest adds to what `input` has for up and down.
 pub fn apply(input: *Player.Input, wish: Vec3, look: Angles, flying: bool) void {
     input.forward = math.dot(wish, math.fromDirection(look.yaw, 0));
     input.right = math.dot(wish, math.fromDirection(look.yaw + 90, 0));
     if (flying) {
         // flying forward climbs or dives along the look: undo that
         const pitch = std.math.degreesToRadians(look.pitch);
-        input.up -= input.forward * @tan(pitch);
+        input.up += wish[1] - input.forward * @tan(pitch);
         input.forward /= @cos(pitch);
     }
 }

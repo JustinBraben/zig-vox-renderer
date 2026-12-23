@@ -1,24 +1,27 @@
 //! What the player was told to do in the third-person camera: places to walk to, blocks
 //! to break and blocks to place, done one at a time, in order.
 //!
-//! Like `WalkTo` it only makes input: each physics step it says which way to go, where
+//! The player finds their way with a `Route`, a component of theirs while they go
+//! somewhere.
+//!
+//! This only makes input: each physics step it says which way to go, where
 //! to look and which `Command` to give, and App puts that in the step's `TickInput`. The
 //! game checks everything again, so an order can fail, and the next one goes on.
 
 const std = @import("std");
 const math = @import("../math.zig");
 const Player = @import("../Player.zig");
-const raycast = @import("../world.zig").raycast;
 const BlockId = @import("../world.zig").BlockId;
 const Game = @import("Game.zig");
-const WalkTo = @import("WalkTo.zig");
+const Route = @import("Route.zig");
+const pathfind = @import("pathfind.zig");
 const ItemId = @import("item.zig").ItemId;
 const Command = @import("input.zig").Command;
 const Pos = @Vector(3, f64);
 
 const Orders = @This();
 
-pub const groundUnder = WalkTo.groundUnder;
+pub const groundUnder = pathfind.groundUnder;
 
 pub const capacity = 256;
 
@@ -58,9 +61,11 @@ pub const Order = union(enum) {
 
 /// What to do in one physics step.
 pub const Step = struct {
-    /// the way to go, level and 1 long, or zero to stand still
+    /// the way to go, 1 long, or zero to stay; level unless flying
     heading: math.Vec3 = .{ 0, 0, 0 },
     jump: bool = false,
+    /// the fastest to fly, so as not to fly past where the player is going
+    max_speed: f32 = Route.max_speed,
     /// a point to look at
     look: ?Pos = null,
     command: ?Command = null,
@@ -80,9 +85,8 @@ pause: f64 = 0,
 current: Current = .{},
 
 const Current = struct {
-    walk: ?WalkTo = null,
-    /// the walk is over; the player is as close as they get
-    walked: bool = false,
+    /// once the player is as close as they get, whether that is where they were going
+    went: ?bool = null,
     /// seconds since the last press, and without getting anywhere
     since_press: f64 = press_seconds,
     idle: f64 = 0,
@@ -105,7 +109,9 @@ pub fn add(self: *Orders, order: Order) bool {
     return true;
 }
 
-pub fn clear(self: *Orders) void {
+/// Forgets the orders, and the way the player of `game` was going.
+pub fn clear(self: *Orders, game: *Game) void {
+    _ = game.registry.remove(Route, game.player);
     self.len = 0;
     self.last = null;
     self.pause = 0;
@@ -159,14 +165,14 @@ pub fn Overlay(comptime World: type) type {
 const Outcome = enum { going, done, failed };
 
 /// What the player does in the next physics step of `dt` seconds.
-pub fn step(self: *Orders, world: anytype, game: *const Game, dt: f64) Step {
+pub fn step(self: *Orders, world: anytype, game: *Game, dt: f64) !Step {
     var out: Step = .{};
     const pos = game.bodyConst().motion.position;
     if (self.last) |last| {
         const d = pos - last;
         if (@sqrt(@reduce(.Add, d * d)) > teleport_distance) {
             if (self.digging() and game.break_held) out.command = .break_stop;
-            self.clear();
+            self.clear(game);
             return out;
         }
     }
@@ -180,9 +186,15 @@ pub fn step(self: *Orders, world: anytype, game: *const Game, dt: f64) Step {
     const order = self.buf[0];
     self.current.since_press += dt;
     const outcome = switch (order) {
-        .walk => |cell| if (self.approach(world, game, cell, dt, &out)) Outcome.going else .done,
-        .dig => |cell| self.dig(world, game, cell, dt, &out),
-        .place => |p| self.place(world, game, p, dt, &out),
+        .walk => |cell| if (try self.approach(
+            world,
+            game,
+            walkGoal(world, game, cell),
+            dt,
+            &out,
+        )) Outcome.going else if (self.current.went.?) Outcome.done else Outcome.failed,
+        .dig => |cell| try self.dig(world, game, cell, dt, &out),
+        .place => |p| try self.place(world, game, p, dt, &out),
     };
     if (outcome == .going) return out;
 
@@ -191,45 +203,81 @@ pub fn step(self: *Orders, world: anytype, game: *const Game, dt: f64) Step {
     std.mem.copyForwards(Order, self.buf[0 .. self.len - 1], self.buf[1..self.len]);
     self.len -= 1;
     self.current = .{};
+    _ = game.registry.remove(Route, game.player);
     self.pause = if (order == .walk) 0 else pause_seconds;
     return out;
 }
 
-/// Walks on towards `cell`; false once the walk is over.
+/// Goes on towards `goal`; false once there, or as close as it gets.
 fn approach(
     self: *Orders,
     world: anytype,
-    game: *const Game,
-    cell: [3]i32,
+    game: *Game,
+    goal: pathfind.Goal,
     dt: f64,
     out: *Step,
-) bool {
-    if (self.current.walked) return false;
+) !bool {
+    if (self.current.went != null) return false;
     const player = game.bodyConst();
-    if (self.current.walk == null) self.current.walk = .init(world, player, cell);
-    if (self.current.walk.?.step(world, player, dt)) |next| {
-        out.heading = next.heading;
-        out.jump = next.jump;
-        return true;
+    const registry = &game.registry;
+    var route = registry.tryGet(Route, game.player) orelse
+        try registry.emplace(Route, game.player, .init(player, goal));
+    // the player started or stopped flying on the way
+    if ((route.mode == .fly) != player.flying) route.* = .init(player, goal);
+    var next = route.follow(world, player, dt);
+    if (next == .search) {
+        try route.search(&game.finder, game.allocator, world, player, pathfind.default_limit);
+        next = route.follow(world, player, dt);
     }
-    self.current.walked = true;
-    return false;
+    switch (next) {
+        .go => |steer| {
+            out.heading = steer.heading;
+            out.jump = steer.jump;
+            out.max_speed = steer.speed;
+            return true;
+        },
+        // only the start of a way was found; on with it in the next step
+        .search => return true,
+        .arrived, .short => {
+            self.current.went = next == .arrived;
+            _ = registry.remove(Route, game.player);
+            return false;
+        },
+    }
+}
+
+/// Where to go to walk to `cell`: on foot, the ground under it.
+fn walkGoal(world: anytype, game: *const Game, cell: [3]i32) pathfind.Goal {
+    const flying = game.bodyConst().flying;
+    return .{ .stand = if (flying) cell else groundUnder(world, cell) };
+}
+
+/// Where to go to break or place the block `cell`.
+fn reachGoal(cell: [3]i32, sight: bool) pathfind.Goal {
+    return .{
+        .reach = .{
+            .cell = cell,
+            // the player stops a little off the middle of a block
+            .distance = Game.block_reach - reach_slack - 0.3,
+            .sight = sight,
+        },
+    };
 }
 
 fn dig(
     self: *Orders,
     world: anytype,
-    game: *const Game,
+    game: *Game,
     cell: [3]i32,
     dt: f64,
     out: *Step,
-) Outcome {
+) !Outcome {
     if (world.getBlock(cell[0], cell[1], cell[2])) |id| if (!id.isTargetable()) return .done;
     const eye = eyeAfter(game.bodyConst(), dt);
     // once it's being dug, all of the reach will do
     const reach: f32 = Game.block_reach - @as(f32, if (game.break_held) 0 else reach_slack);
-    const spot = visibleSpot(world, eye, cell, reach) orelse
-        return if (self.approach(world, game, cell, dt, out)) .going else .failed;
+    const spot = pathfind.visibleSpot(world, eye, cell, reach) orelse
+        return if (try self.approach(world, game, reachGoal(cell, true), dt, out)) .going else .failed;
     out.look = spot;
 
     // creative breaks on a press, survival while the button is held
@@ -246,11 +294,11 @@ fn dig(
 fn place(
     self: *Orders,
     world: anytype,
-    game: *const Game,
+    game: *Game,
     p: Order.Place,
     dt: f64,
     out: *Step,
-) Outcome {
+) !Outcome {
     const player = game.bodyConst();
     const block = p.item.block() orelse return .failed;
     if (world.getBlock(p.cell[0], p.cell[1], p.cell[2])) |id| if (id == block) return .done;
@@ -260,9 +308,9 @@ fn place(
         .occupied, .no_item, .no_support => return .failed,
     }
     if (Game.cellDistance(player.eye(1), p.cell) > Game.block_reach - reach_slack and
-        self.approach(world, game, p.cell, dt, out)) return .going;
+        try self.approach(world, game, reachGoal(p.cell, false), dt, out)) return .going;
     if (check == .too_far) return .failed;
-    out.look = center(p.cell);
+    out.look = pathfind.center(p.cell);
     if (check == .in_player) {
         self.current.stepping_out += dt;
         out.heading = wayOut(world, player, p.cell) orelse return .failed;
@@ -282,39 +330,10 @@ fn eyeAfter(player: *const Player, dt: f64) Pos {
     return player.eye(1) + player.motion.velocity * @as(Pos, @splat(dt));
 }
 
-fn center(cell: [3]i32) Pos {
-    return .{
-        @as(f64, @floatFromInt(cell[0])) + 0.5,
-        @as(f64, @floatFromInt(cell[1])) + 0.5,
-        @as(f64, @floatFromInt(cell[2])) + 0.5,
-    };
-}
-
-/// A point of the block `cell` that is seen from `eye`, nothing in between.
-fn visibleSpot(world: anytype, eye: Pos, cell: [3]i32, reach: f32) ?Pos {
-    const middle = center(cell);
-    const offsets = [_]Pos{
-        .{ 0, 0, 0 },
-        .{ 0, 0.45, 0 },
-        .{ 0.45, 0, 0 },
-        .{ -0.45, 0, 0 },
-        .{ 0, 0, 0.45 },
-        .{ 0, 0, -0.45 },
-        .{ 0, -0.45, 0 },
-    };
-    for (offsets) |offset| {
-        const spot = middle + offset;
-        const dir = math.normalize(@as(math.Vec3, @floatCast(spot - eye)));
-        const hit = raycast.cast(world, eye, dir, reach) orelse continue;
-        if (std.meta.eql(hit.block, cell)) return spot;
-    }
-    return null;
-}
-
 /// The way that gets the player out of `cell` soonest, with room to stand there.
 fn wayOut(world: anytype, player: *const Player, cell: [3]i32) ?math.Vec3 {
     const pos = player.motion.position;
-    const from = pos - center(cell);
+    const from = pos - pathfind.center(cell);
     const feet: i32 = @intFromFloat(@floor(pos[1] + 1e-3));
     var best: ?math.Vec3 = null;
     var best_score: f64 = -std.math.inf(f64);
@@ -346,10 +365,11 @@ pub fn playOrders(orders: *Orders, world: *TestWorld, game: *Game, seconds: f64)
     var look: Orbit.Angles = .{ .yaw = 0, .pitch = 0 };
     var t: f64 = 0;
     while (t < seconds and orders.len > 0) : (t += test_dt) {
-        const next = orders.step(world, game, test_dt);
+        const next = try orders.step(world, game, test_dt);
         if (next.look) |point| look = Orbit.angles(eyeAfter(game.bodyConst(), test_dt), point);
         var tick: TickInput = .{ .yaw = look.yaw, .pitch = look.pitch };
         tick.move.jump = next.jump;
+        tick.move.fly_speed = @min(tick.move.fly_speed, next.max_speed);
         Orbit.apply(&tick.move, next.heading, look, game.bodyConst().flying);
         if (next.command) |command| _ = tick.add(command);
         if (next.ended) |ended| done += @intFromBool(ended.done);
@@ -450,6 +470,59 @@ test "what can't be done is skipped" {
     try testing.expectEqual(.dirt, world.getBlock(3, 20, 3).?);
 }
 
+test "a walk to where there is no way ends as close as it gets" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame(&world, .survival);
+    defer game.deinit();
+    for (0..3) |y| for (0..3) |x| for (0..3) |z| {
+        try world.setBlock(@intCast(x + 5), @intCast(y), @intCast(z), .stone);
+    };
+    var orders: Orders = .{};
+    _ = orders.add(.{ .walk = .{ 6, 3, 1 } });
+    try testing.expectEqual(0, try playOrders(&orders, &world, &game, 30));
+    try testing.expectEqual(0, orders.len);
+    try testing.expect(!game.registry.has(Route, game.player));
+    try testing.expect(game.bodyConst().motion.position[0] > 3);
+}
+
+test "the player goes around a wall to break a block behind it" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame(&world, .survival);
+    defer game.deinit();
+    for (0..3) |y| for (0..13) |z| {
+        try world.setBlock(3, @intCast(y), @as(i32, @intCast(z)) - 6, .stone);
+    };
+    try world.setBlock(5, 0, 0, .dirt);
+    var orders: Orders = .{};
+    _ = orders.add(.{ .dig = .{ 5, 0, 0 } });
+    try testing.expectEqual(1, try playOrders(&orders, &world, &game, 20));
+    try testing.expectEqual(.air, world.getBlock(5, 0, 0).?);
+    try testing.expectEqual(.stone, world.getBlock(3, 1, 0).?);
+}
+
+test "flying, the player hovers where they are told to, and reaches blocks up high" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame(&world, .creative);
+    defer game.deinit();
+    game.body().setFlying(true);
+    try world.setBlock(12, 20, 3, .dirt);
+    var orders: Orders = .{};
+    _ = orders.add(.{ .walk = .{ -6, 9, 4 } });
+    try testing.expectEqual(1, try playOrders(&orders, &world, &game, 10));
+    const pos = game.bodyConst().motion.position;
+    try testing.expectApproxEqAbs(-5.5, pos[0], 0.2);
+    try testing.expectApproxEqAbs(9, pos[1], 0.2);
+    try testing.expectApproxEqAbs(4.5, pos[2], 0.2);
+
+    _ = orders.add(.{ .dig = .{ 12, 20, 3 } });
+    try testing.expectEqual(1, try playOrders(&orders, &world, &game, 10));
+    try testing.expectEqual(.air, world.getBlock(12, 20, 3).?);
+    try testing.expect(game.bodyConst().flying);
+}
+
 test "the player steps out of the way of a block" {
     var world: TestWorld = .{};
     defer world.deinit();
@@ -469,8 +542,8 @@ test "a teleport forgets the orders" {
     defer game.deinit();
     var orders: Orders = .{};
     _ = orders.add(.{ .walk = .{ 9, 0, 0 } });
-    _ = orders.step(&world, &game, test_dt);
+    _ = try orders.step(&world, &game, test_dt);
     game.body().motion.position[0] += 20;
-    _ = orders.step(&world, &game, test_dt);
+    _ = try orders.step(&world, &game, test_dt);
     try testing.expectEqual(0, orders.len);
 }

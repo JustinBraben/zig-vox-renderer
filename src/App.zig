@@ -71,6 +71,7 @@ const commands = @import("game.zig").commands;
 const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
 const Orders = @import("game.zig").Orders;
+const pathfind = @import("game.zig").pathfind;
 const Blueprint = @import("game.zig").Blueprint;
 const ItemId = @import("game.zig").ItemId;
 const game_input = @import("game.zig").input;
@@ -1134,17 +1135,20 @@ fn order(self: *App, new: Orders.Order) void {
 /// The player stops what they were told to do, and building the blueprint.
 fn clearOrders(self: *App) void {
     if (self.orders.digging() and self.game.break_held) self.queue(.break_stop);
-    self.orders.clear();
+    self.orders.clear(&self.game);
     self.blueprint.building = false;
 }
 
 /// The right button in the third-person camera: the player walks to the block pointed
-/// at, with Shift after what they were told before.
+/// at, with Shift after what they were told before. Flying, they hover there.
 fn orbitWalk(self: *App) void {
     const hit = self.pointed().hit orelse return;
     if (!modHeld(c.SDL_KMOD_SHIFT)) self.clearOrders();
     const cell = if (hit.id.isSolid()) hit.adjacent() else hit.block;
-    self.order(.{ .walk = Orders.groundUnder(&self.world, cell) });
+    self.order(.{ .walk = if (self.game.bodyConst().flying)
+        pathfind.roomAt(&self.world, cell)
+    else
+        Orders.groundUnder(&self.world, cell) });
 }
 
 /// The left button in the third-person camera: breaks, places or plans, by its mode;
@@ -1256,16 +1260,20 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
                 } else self.sayBuilt();
             }
             if (self.orders.len > 0) {
-                const next = self.orders.step(&self.world, &self.game, physics_dt);
+                const next = try self.orders.step(&self.world, &self.game, physics_dt);
                 wish = next.heading;
                 look_at = next.look;
                 move.jump = move.jump or next.jump;
+                move.fly_speed = @min(move.fly_speed, next.max_speed);
                 // Shift adds orders, so it can't also mean sprinting here
                 move.sprint = false;
                 if (next.command) |command| self.queue(command);
                 if (next.ended) |ended| switch (ended.order) {
                     .place => |p| if (p.planned) self.blueprint.ended(p.cell, ended.done),
-                    else => {},
+                    .walk => if (!ended.done) {
+                        self.banner.show("You picked quite a spot didn't you?");
+                    },
+                    .dig => {},
                 };
             }
         }
@@ -1280,7 +1288,7 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
         const look = Orbit.angles(eye, point);
         camera.yaw = look.yaw;
         camera.pitch = look.pitch;
-    } else if (math.length(wish) > 0) {
+    } else if (math.length(.{ wish[0], 0, wish[2] }) > 0.01) {
         const share: f32 = 1 - @exp(-turn_rate * physics_dt);
         const ahead = std.math.radiansToDegrees(std.math.atan2(wish[0], -wish[2]));
         camera.yaw = Orbit.turn(camera.yaw, ahead, share);
@@ -1464,35 +1472,91 @@ fn markerSeconds(now_ns: i128) f64 {
     return wrapped / std.time.ns_per_s;
 }
 
-/// The way the player walks: a dashed line to each stop, with a ring where they were
-/// told to walk to. The way to a block to place is drawn when it's out of reach; to one
-/// to break, `drawOrders` draws a line.
+/// The way the player goes, with a ring where they were told to go: first the way they
+/// found, then straight to each later stop, whose way isn't known yet. A dashed line
+/// along the ground, or a dotted one through the air when flying. The way to a later
+/// block to place is drawn when it's out of reach; to one to break, `drawOrders` draws
+/// a line.
 fn drawRoute(self: *const App, batch: *sprites.Batch, now_ns: i128) void {
     const seconds = markerSeconds(now_ns);
+    const flying = self.game.bodyConst().flying;
     // wide enough to see from further away
     const half_width = 0.04 + self.orbit.shown * 0.003;
     var from = self.own_feet;
     for (self.orders.items(), 0..) |next, i| {
-        const cell = Orders.groundUnder(&self.world, next.target());
-        const stop: @Vector(3, f64) = .{
-            @as(f64, @floatFromInt(cell[0])) + 0.5,
-            @floatFromInt(cell[1]),
-            @as(f64, @floatFromInt(cell[2])) + 0.5,
-        };
-        const d = stop - from;
-        if (next != .walk and @sqrt(d[0] * d[0] + d[2] * d[2]) < reach) continue;
-        if (next == .dig) {
-            from = stop;
-            continue;
-        }
+        const target = next.target();
+        const stop = pathfind.spot(
+            .walk,
+            if (flying) target else Orders.groundUnder(&self.world, target),
+        );
         const style: markers.Style = .{
             .half_width = half_width,
             .color = sprites.rgba(140, 230, 255, if (i == 0) 240 else 150),
         };
-        markers.line(batch, &self.world, self.view.position, from, stop, style, seconds);
         if (next == .walk) markers.ring(batch, self.view.position, stop, 0.42, style);
+        if (i == 0) if (self.game.route()) |route| {
+            from = self.drawWay(batch, route.ahead(), from, flying, style, seconds);
+            // it may end short of the stop, or go on with another search
+            if (next != .walk or route.end != .search) continue;
+        };
+        const d = stop - from;
+        if (next != .walk and @sqrt(d[0] * d[0] + d[2] * d[2]) < reach) continue;
+        if (next != .dig) self.drawLeg(batch, from, stop, flying, style, seconds);
         from = stop;
     }
+}
+
+/// Draws the way through `cells`, with one line for each straight piece; returns where
+/// it ends.
+fn drawWay(
+    self: *const App,
+    batch: *sprites.Batch,
+    cells: []const pathfind.Cell,
+    start: @Vector(3, f64),
+    flying: bool,
+    style: markers.Style,
+    seconds: f64,
+) @Vector(3, f64) {
+    var from = start;
+    for (cells, 0..) |cell, i| {
+        if (i > 0 and i + 1 < cells.len) {
+            const before = cells[i - 1];
+            const after = cells[i + 1];
+            if (cell[0] - before[0] == after[0] - cell[0] and
+                cell[1] - before[1] == after[1] - cell[1] and
+                cell[2] - before[2] == after[2] - cell[2]) continue;
+        }
+        const to = pathfind.spot(.walk, cell);
+        self.drawLeg(batch, from, to, flying, style, seconds);
+        from = to;
+    }
+    return from;
+}
+
+/// One straight line of the way, between where the feet are.
+fn drawLeg(
+    self: *const App,
+    batch: *sprites.Batch,
+    from: @Vector(3, f64),
+    to: @Vector(3, f64),
+    flying: bool,
+    style: markers.Style,
+    seconds: f64,
+) void {
+    if (!flying) {
+        markers.line(batch, &self.world, self.view.position, from, to, style, seconds);
+        return;
+    }
+    const alpha = @as(f32, @floatFromInt(style.color >> 24)) / 255;
+    markers.dottedLine(
+        batch,
+        self.view.position,
+        from,
+        to,
+        .{ 140.0 / 255.0, 230.0 / 255.0, 1 },
+        alpha,
+        seconds,
+    );
 }
 
 /// Changes how the world is seen, now and the next time the game starts.

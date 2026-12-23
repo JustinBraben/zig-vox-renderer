@@ -29,7 +29,9 @@ const Entity = entities.Entity;
 const Registry = entities.Registry;
 const Body = entities.Body;
 const Health = entities.Health;
+const Route = entities.Route;
 const Hunger = entities.Hunger;
+const Finder = @import("pathfind.zig").Finder;
 const sprites = @import("../gfx.zig").sprites;
 const crafting = @import("crafting.zig");
 const smelting = @import("smelting.zig");
@@ -169,6 +171,8 @@ registry: Registry,
 /// the player's entity: a `Body`, a `Health` and a `Hunger`; it is never destroyed
 player: Entity,
 mobs: Mobs = .{},
+/// finds the ways for every `Route` (Route.zig), the player's and the shades'
+finder: Finder = .{},
 /// counts down after the player hits something
 attack_timer: f32 = 0,
 containers: Containers = .{},
@@ -244,6 +248,7 @@ pub fn digest(self: *const Game) u64 {
 
 pub fn deinit(self: *Game) void {
     self.registry.deinit();
+    self.finder.deinit(self.allocator);
     self.containers.deinit(self.allocator);
 }
 
@@ -262,6 +267,11 @@ pub fn body(self: *Game) *Player {
 
 pub fn bodyConst(self: *const Game) *const Player {
     return self.registry.storageConst(Body).getConst(self.player).?;
+}
+
+/// The way the player is going, if they were told to go somewhere (Orders.zig).
+pub fn route(self: *const Game) ?*const Route {
+    return self.registry.storageConst(Route).getConst(self.player);
 }
 
 pub fn health(self: *Game) *Health {
@@ -360,6 +370,7 @@ pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
     self.attack_timer = @max(self.attack_timer - @as(f32, @floatCast(dt)), 0);
     const ev = try self.mobs.step(
         &self.registry,
+        &self.finder,
         world,
         self.body().*,
         self.mode == .survival and !self.peaceful,

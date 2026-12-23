@@ -57,7 +57,7 @@ In the third-person camera with the free mouse (the default view):
 | Input | Action |
 | --- | --- |
 | Left mouse | Break the block (or hit the shade) under the mouse, within the player's usual reach |
-| Right mouse | Walk there: straight at it, jumping steps of one block, stopping before drops of more than 3 |
+| Right mouse | Go there. Walking, the player finds a way around what's in between: up steps of one block, down drops of at most 3, and through water. With no way there, they go as close as they can. Flying, they find a way through the air and hover at the spot, or go straight through the blocks when there is no way around |
 | Middle mouse (hold) | Turn the camera |
 | Mouse wheel | Zoom |
 | W A S D | Walk, relative to the view; with the camera unlocked, move the camera instead |
@@ -71,9 +71,9 @@ In the third-person camera with the free mouse (the default view):
 | H | Show or hide the controls listed on screen: on the left, or in blueprint mode on the right. Each is remembered |
 | Esc | Stop what the player was told to do; then leave the mode; then the pause menu |
 
-The outline shows the block a click would break, or in build mode where the block would go. A dashed line runs along the ground to each place the player will walk to, with a ring at the stop. Blocks told to break are tinted lighter: the next one is the brightest, each later one a bit softer, and they brighten as the ones before them are done. A dotted line runs from the player through the blocks in the order they are done, and shows through terrain. While Shift is held, the block under the mouse and the way to it are shown faintly, as a click would add them. The debug window (F3) can change the tint, under Blocks to break. A click without Shift, walking with the keys, a teleport or dying ends the orders. While doing them the player doesn't sprint.
+The outline shows the block a click would break, or in build mode where the block would go. A dashed line runs along the ground on the way the player found, and straight on to each later stop, whose way isn't known until they set off for it; a ring marks each stop. When flying, the line is dotted and goes through the air. Blocks told to break are tinted lighter: the next one is the brightest, each later one a bit softer, and they brighten as the ones before them are done. A dotted line runs from the player through the blocks in the order they are done, and shows through terrain. While Shift is held, the block under the mouse and the way to it are shown faintly, as a click would add them. The debug window (F3) can change the tint, under Blocks to break. A click without Shift, walking with the keys, a teleport or dying ends the orders. While doing them the player doesn't sprint.
 
-**Blueprint mode** plans a structure before it's built. Pick a block from the row above the hotbar (every kind you carry) or with 1-9, then click to add see-through blocks, or drag to fill a line or a rectangle; hold Ctrl to take them off again. These controls are listed on the right of the screen; H hides them, and that is remembered. Planning uses nothing up, and the list under the controls shows what the plan needs against what you carry; when it is long, the mouse wheel over it scrolls it. Enter has the player build it from their inventory, from the bottom up. Blocks they don't carry, can't reach, or that something is in the way of turn red and stay planned; Enter tries them again. The player walks straight, builds no scaffolding and digs nothing out of the way. The blueprint (up to 1024 blocks) is saved with the world.
+**Blueprint mode** plans a structure before it's built. Pick a block from the row above the hotbar (every kind you carry) or with 1-9, then click to add see-through blocks, or drag to fill a line or a rectangle; hold Ctrl to take them off again. These controls are listed on the right of the screen; H hides them, and that is remembered. Planning uses nothing up, and the list under the controls shows what the plan needs against what you carry; when it is long, the mouse wheel over it scrolls it. Enter has the player build it from their inventory, from the bottom up. Blocks they don't carry, can't reach, or that something is in the way of turn red and stay planned; Enter tries them again. The player finds their way to each block, but builds no scaffolding and digs nothing out of the way. The blueprint (up to 1024 blocks) is saved with the world.
 
 In the inventory and other screens:
 
@@ -111,7 +111,7 @@ Peaceful is separate, so Easy and Peaceful together make the gentlest survival.
 
 ## Shades
 
-In survival, shades come out wherever it is dark: in caves, and everywhere at night. They wander until you come within about 20 blocks, then walk after you (a little slower than you walk) and hit for a heart and a half, knocking you back. Hit them back with left click: a hand takes 16 hits, an axe a few, a sword fewest (wood and gold 4 damage, stone 5, iron 6, crystal 7). Swords and other tools wear one use per hit. A shade drops up to two coal. Daylight under the open sky burns them away, light from lamps keeps them from spawning, and they vanish once you are far away. In creative they leave you alone. **Peaceful** (P, or the checkbox in the pause menu) keeps survival as it is but without shades: turning it on clears away any around and no more spawn until you turn it off. It lasts until you quit and isn't saved with the world. Shades aren't saved.
+In survival, shades come out wherever it is dark: in caves, and everywhere at night. They wander until you come within about 20 blocks, then walk after you (a little slower than you walk), finding a way around what's in between, and hit for a heart and a half, knocking you back. Hit them back with left click: a hand takes 16 hits, an axe a few, a sword fewest (wood and gold 4 damage, stone 5, iron 6, crystal 7). Swords and other tools wear one use per hit. A shade drops up to two coal. Daylight under the open sky burns them away, light from lamps keeps them from spawning, and they vanish once you are far away. In creative they leave you alone. **Peaceful** (P, or the checkbox in the pause menu) keeps survival as it is but without shades: turning it on clears away any around and no more spawn until you turn it off. It lasts until you quit and isn't saved with the world. Shades aren't saved.
 
 ## Armor
 
@@ -210,7 +210,7 @@ The ink lines can be turned off with **Ink outlines** on the Graphics screen. Th
 
 ## Entities (ECS)
 
-Shades and dropped items live in a small entity component system, `src/ecs.zig`, modeled on EnTT. An entity is a 32-bit handle (20-bit index, 12-bit version), so a handle to a destroyed entity stays invalid after its index is reused. Each component type is kept in its own sparse set, packed for fast iteration. Unlike EnTT, the component types are fixed when the registry type is made, so storages are found at compile time, and asking for a type that isn't registered is a compile error:
+The player, shades, dropped items, chests and furnaces live in a small entity component system, `src/ecs.zig`, modeled on EnTT. An entity is a 32-bit handle (20-bit index, 12-bit version), so a handle to a destroyed entity stays invalid after its index is reused. Each component type is kept in its own sparse set, packed for fast iteration. Unlike EnTT, the component types are fixed when the registry type is made, so storages are found at compile time, and asking for a type that isn't registered is a compile error:
 
 ```zig
 pub const Registry = ecs.Registry(.{ Body, Shade, Item });
@@ -225,7 +225,9 @@ while (it.next()) |e| {
 }
 ```
 
-Views walk from the back of the smallest storage among their components, so the current entity can be destroyed or lose components mid-walk. Zero-sized structs work as tags. The game's registry and its component list are in `src/game/entities.zig`; `Game` owns it and passes it to the systems in `Mobs.zig` and `Items.zig`. The player, chests and furnaces aren't entities.
+Views walk from the back of the smallest storage among their components, so the current entity can be destroyed or lose components mid-walk. Zero-sized structs work as tags. The game's registry and its component list are in `src/game/entities.zig`; `Game` owns it and passes it to the systems in `Mobs.zig` and `Items.zig`.
+
+Whoever is going somewhere has a `Route` next to their `Body`: the player on the way to what they were told to do, and shades going around something. It holds the blocks to go through (`src/game/Route.zig`), found with A* over the blocks (`src/game/pathfind.zig`), with one set of moves for walking and another for flying. `Route.follow` turns it into the direction for each physics step, and says when to search again. The player still moves only through their `TickInput`, so replays and multiplayer don't need to know about it. A search looks at a set number of blocks and never at the clock, so that replays come out the same.
 
 ## Hot reloading
 
@@ -268,11 +270,7 @@ Done items are at the top. They stay for twenty commits after the one that finis
 
 | Done | Item | Finished in |
 | --- | --- | --- |
-| [x] | A command-line parser (`Args.zig`) with `--help` | 7d751a9 |
-| [x] | Multiplayer: send each tick's `TickInput` to the host, for prediction | 5c1215e |
-| [x] | Deterministic chunk streaming, so replays don't depend on what has loaded | 02771cc |
-| [x] | Inventory-screen clicks as `click_slot` commands through the action queue | 8210fbc |
-| [x] | Chat commands (teleport, give, ...) through the action queue, so replays have them | 8210fbc |
+| [x] | Pathfinding: find a way around obstacles, for walking to a click, queued orders, building blueprints and what comes later | 6599ff5 |
 | [ ] | Save shades with the world | |
 | [ ] | Try hot reloading on Linux | |
 | [ ] | LAN multiplayer: host and join, shared blocks, see each other | |
@@ -285,7 +283,8 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
 | [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
-| [ ] | Pathfinding: find a way around obstacles, for walking to a click, queued orders, building blueprints and what comes later | |
+| [ ] | Pathfinding: look over whether a flying click should hover at the clicked spot, or keep the player's height | |
+| [ ] | Shades: dumb down their pathfinding, perhaps smarter the higher the difficulty | |
 | [ ] | Blocks to break: decide on the tint's color (warm white for now; try others in the debug window) | |
 | [ ] | Blocks to break: consider numbers on them if the order is still unclear, though they may look ugly | |
 | [ ] | Third-person camera: cut away roofs, trees and caves that hide the player | |
