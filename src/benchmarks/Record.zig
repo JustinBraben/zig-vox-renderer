@@ -12,25 +12,19 @@ const Buffer = @import("../gfx.zig").Buffer;
 const Swapchain = @import("../gfx.zig").Swapchain;
 const VkMemory = @import("dvui_vulkan_renderer").VkMemory;
 const Bench = @import("Bench.zig");
+const Args = @import("../Args.zig");
 
 const Record = @This();
 
-pub const Scene = enum {
-    /// the title screen, turning around once
-    title,
-    /// the path of `--bench=fly`
-    fly,
-    /// a day and a night from one spot, noon to noon
-    day,
+pub const Scene = @import("../Args.zig").Scene;
 
-    /// Frames saved. The title's change all over, so fewer keep its GIF small.
-    fn frameCount(scene: Scene) u32 {
-        return switch (scene) {
-            .title => 75,
-            .fly, .day => 100,
-        };
-    }
-};
+/// Frames saved. The title's change all over, so fewer keep its GIF small.
+fn frameCount(scene: Scene) u32 {
+    return switch (scene) {
+        .title => 75,
+        .fly, .day => 100,
+    };
+}
 
 /// the window's size, in points
 pub const window_size = [2]c_int{ 960, 540 };
@@ -54,24 +48,11 @@ stepped: bool = false,
 /// where the frame's pixels are copied to
 pixels: ?Buffer = null,
 
-/// The recording `args` ask for, if any.
-pub fn parseArgs(args: []const [:0]const u8) !?Record {
-    var scene: ?Scene = null;
-    var dir: ?[]const u8 = null;
-    for (args) |arg| {
-        if (std.mem.startsWith(u8, arg, "--record=")) {
-            scene = std.meta.stringToEnum(Scene, arg["--record=".len..]) orelse
-                return error.BadArgument;
-        } else if (std.mem.startsWith(u8, arg, "--record-dir=")) {
-            dir = arg["--record-dir=".len..];
-        }
-    }
+/// The recording `--record=` asks for, if any (`Args.parse` checks it has a directory).
+pub fn fromArgs(args: *const Args) ?Record {
     return .{
-        .scene = scene orelse return null,
-        .dir = dir orelse {
-            std.debug.print("record: --record needs --record-dir=<dir>\n", .{});
-            return error.BadArgument;
-        },
+        .scene = args.record orelse return null,
+        .dir = args.record_dir.?,
     };
 }
 
@@ -88,7 +69,7 @@ pub fn takeStep(self: *Record) f32 {
 
 /// How far through the scene the frame is, from 0 to just under 1, so it loops.
 fn progress(self: *const Record) f32 {
-    const count: f32 = @floatFromInt(self.scene.frameCount());
+    const count: f32 = @floatFromInt(frameCount(self.scene));
     return @as(f32, @floatFromInt(self.index)) / count;
 }
 
@@ -233,7 +214,7 @@ pub fn save(
     self.index += 1;
     self.settled = 0;
     self.stepped = true;
-    if (self.index < self.scene.frameCount()) return false;
+    if (self.index < frameCount(self.scene)) return false;
     std.debug.print("record: saved {d} frames to {s}\n", .{ self.index, self.dir });
     return true;
 }

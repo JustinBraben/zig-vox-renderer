@@ -3,6 +3,7 @@
 //! so only the parts without those are referenced.
 
 test {
+    _ = @import("Args.zig");
     _ = @import("controls.zig");
     _ = @import("ecs.zig");
     _ = @import("math.zig");

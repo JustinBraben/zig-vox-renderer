@@ -142,7 +142,7 @@ One player hosts and others join, over UDP with [client_server](https://github.c
 
 - **Host:** in your world, press Esc and pick **Open to LAN**. The pause menu then shows the port (7777) and how many players are in. Quitting to the title stops the game for everyone.
 - **Join:** on the title screen pick **Join a game**, type a name and the host's IP address (with `:port` if it isn't 7777), and press **Join**. The host's edited chunks load first, then you're in. **Disconnect** in the pause menu leaves. Nothing of a joined world is saved on your side.
-- **From the command line:** `zig build run -- --host` opens the world played last (or a new creative one) to LAN, and `zig build run -- --join=127.0.0.1 --name=alex` joins it, handy for trying it with two windows on one machine.
+- **From the command line:** `zig build run -- --host` opens the world played last (or a new creative one) to LAN, and `zig build run -- --join=127.0.0.1 --name=alex` joins it, handy for trying it with two windows on one machine. `zig build run -- --help` lists every option the game takes.
 
 Everyone builds in the same world and sees each other; the host's world is the one that counts and is saved. Each joined player sends the input of every physics step to the host, which moves a body for them with it: that's where the others see them, drawn smoothly a moment in the past. A joined player still moves themselves at once, without waiting for the host; there's no prediction yet, so where the host's body and theirs part by more than a block (a respawn, a lost step), the host takes their word. A host and a player on different versions of the game refuse each other. The time of day follows the host's. Inventories, health, hunger, shades, dropped items and chests are still each player's own.
 
@@ -254,7 +254,7 @@ Done items stay for ten commits after the one that finished them, then come off 
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
 | [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
-| [x] | Action queue: input becomes per-tick commands, for determinism, replays and tests | 4e17408 |
+| [x] | A command-line parser (`Args.zig`) with `--help` | 7d751a9 |
 | [x] | Inventory-screen clicks as `click_slot` commands through the action queue | 8210fbc |
 | [x] | Chat commands (teleport, give, ...) through the action queue, so replays have them | 8210fbc |
 | [x] | Deterministic chunk streaming, so replays don't depend on what has loaded | 02771cc |

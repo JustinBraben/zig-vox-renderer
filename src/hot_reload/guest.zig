@@ -60,10 +60,12 @@ fn init(ptr: *anyopaque, ctx: *const HostContext) callconv(.c) bool {
         // see src/main.zig
         dvui.Backend.Common.windowsAttachConsole() catch {};
     }
+    // `--help` or a bad option: nothing to start (the host owns the strings)
+    const args = (App.Args.fromCommandLine(ctx.args) catch return false) orelse return false;
     const s = state(ptr);
     s.gpa = ctx.gpa;
     s.startIo();
-    s.app.init(ctx.gpa, s.io(), ctx.environ, ctx.args) catch |err| {
+    s.app.init(ctx.gpa, s.io(), ctx.environ, &args) catch |err| {
         log.err("starting the game failed: {t}", .{err});
         s.threaded.deinit();
         return false;
