@@ -71,6 +71,7 @@ const commands = @import("game.zig").commands;
 const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
 const Orders = @import("game.zig").Orders;
+const pathfind = @import("game.zig").pathfind;
 const Blueprint = @import("game.zig").Blueprint;
 const ItemId = @import("game.zig").ItemId;
 const game_input = @import("game.zig").input;
@@ -1139,12 +1140,15 @@ fn clearOrders(self: *App) void {
 }
 
 /// The right button in the third-person camera: the player walks to the block pointed
-/// at, with Shift after what they were told before.
+/// at, with Shift after what they were told before. Flying, they hover there.
 fn orbitWalk(self: *App) void {
     const hit = self.pointed().hit orelse return;
     if (!modHeld(c.SDL_KMOD_SHIFT)) self.clearOrders();
     const cell = if (hit.id.isSolid()) hit.adjacent() else hit.block;
-    self.order(.{ .walk = Orders.groundUnder(&self.world, cell) });
+    self.order(.{ .walk = if (self.game.bodyConst().flying)
+        pathfind.roomAt(&self.world, cell)
+    else
+        Orders.groundUnder(&self.world, cell) });
 }
 
 /// The left button in the third-person camera: breaks, places or plans, by its mode;
@@ -1260,6 +1264,7 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
                 wish = next.heading;
                 look_at = next.look;
                 move.jump = move.jump or next.jump;
+                move.fly_speed = @min(move.fly_speed, next.max_speed);
                 // Shift adds orders, so it can't also mean sprinting here
                 move.sprint = false;
                 if (next.command) |command| self.queue(command);
@@ -1283,7 +1288,7 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
         const look = Orbit.angles(eye, point);
         camera.yaw = look.yaw;
         camera.pitch = look.pitch;
-    } else if (math.length(wish) > 0) {
+    } else if (math.length(.{ wish[0], 0, wish[2] }) > 0.01) {
         const share: f32 = 1 - @exp(-turn_rate * physics_dt);
         const ahead = std.math.radiansToDegrees(std.math.atan2(wish[0], -wish[2]));
         camera.yaw = Orbit.turn(camera.yaw, ahead, share);

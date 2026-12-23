@@ -369,6 +369,7 @@ pub fn playOrders(orders: *Orders, world: *TestWorld, game: *Game, seconds: f64)
         if (next.look) |point| look = Orbit.angles(eyeAfter(game.bodyConst(), test_dt), point);
         var tick: TickInput = .{ .yaw = look.yaw, .pitch = look.pitch };
         tick.move.jump = next.jump;
+        tick.move.fly_speed = @min(tick.move.fly_speed, next.max_speed);
         Orbit.apply(&tick.move, next.heading, look, game.bodyConst().flying);
         if (next.command) |command| _ = tick.add(command);
         if (next.ended) |ended| done += @intFromBool(ended.done);
@@ -499,6 +500,27 @@ test "the player goes around a wall to break a block behind it" {
     try testing.expectEqual(1, try playOrders(&orders, &world, &game, 20));
     try testing.expectEqual(.air, world.getBlock(5, 0, 0).?);
     try testing.expectEqual(.stone, world.getBlock(3, 1, 0).?);
+}
+
+test "flying, the player hovers where they are told to, and reaches blocks up high" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame(&world, .creative);
+    defer game.deinit();
+    game.body().setFlying(true);
+    try world.setBlock(12, 20, 3, .dirt);
+    var orders: Orders = .{};
+    _ = orders.add(.{ .walk = .{ -6, 9, 4 } });
+    try testing.expectEqual(1, try playOrders(&orders, &world, &game, 10));
+    const pos = game.bodyConst().motion.position;
+    try testing.expectApproxEqAbs(-5.5, pos[0], 0.2);
+    try testing.expectApproxEqAbs(9, pos[1], 0.2);
+    try testing.expectApproxEqAbs(4.5, pos[2], 0.2);
+
+    _ = orders.add(.{ .dig = .{ 12, 20, 3 } });
+    try testing.expectEqual(1, try playOrders(&orders, &world, &game, 10));
+    try testing.expectEqual(.air, world.getBlock(12, 20, 3).?);
+    try testing.expect(game.bodyConst().flying);
 }
 
 test "the player steps out of the way of a block" {

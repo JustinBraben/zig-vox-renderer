@@ -376,6 +376,12 @@ pub fn groundUnder(world: anytype, cell: Cell) Cell {
     return cell;
 }
 
+/// `cell`, or the one under it when only that has room: a ceiling was clicked.
+pub fn roomAt(world: anytype, cell: Cell) Cell {
+    const under = above(cell, -1);
+    return if (!hasRoom(world, cell) and hasRoom(world, under)) under else cell;
+}
+
 pub fn above(cell: Cell, up: i32) Cell {
     return .{ cell[0], cell[1] + up, cell[2] };
 }
@@ -526,6 +532,14 @@ fn fill(world: *TestWorld, lo: Cell, hi: Cell, id: BlockId) !void {
             while (z <= hi[2]) : (z += 1) try world.setBlock(x, y, z, id);
         }
     }
+}
+
+test "a click on a ceiling leaves room for the head" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    try world.setBlock(0, 5, 0, .stone);
+    try testing.expectEqual(Cell{ 0, 3, 0 }, roomAt(&world, .{ 0, 4, 0 }));
+    try testing.expectEqual(Cell{ 0, 0, 0 }, roomAt(&world, .{ 0, 0, 0 }));
 }
 
 test "straight over open ground, and around a wall" {
