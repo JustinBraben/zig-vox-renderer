@@ -29,6 +29,7 @@ const Entity = entities.Entity;
 const Registry = entities.Registry;
 const Body = entities.Body;
 const Health = entities.Health;
+const Route = entities.Route;
 const Hunger = entities.Hunger;
 const Finder = @import("pathfind.zig").Finder;
 const sprites = @import("../gfx.zig").sprites;
@@ -266,6 +267,11 @@ pub fn body(self: *Game) *Player {
 
 pub fn bodyConst(self: *const Game) *const Player {
     return self.registry.storageConst(Body).getConst(self.player).?;
+}
+
+/// The way the player is going, if they were told to go somewhere (Orders.zig).
+pub fn route(self: *const Game) ?*const Route {
+    return self.registry.storageConst(Route).getConst(self.player);
 }
 
 pub fn health(self: *Game) *Health {
