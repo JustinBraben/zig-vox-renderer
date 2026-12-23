@@ -26,6 +26,8 @@ test {
     _ = @import("ui.zig").hud;
     _ = @import("ui.zig").inventory_screen;
     _ = @import("ui.zig").CommandLine;
+    _ = @import("ui.zig").Banner;
+    _ = @import("ui.zig").controls_help;
     _ = @import("ui.zig").menu;
     _ = @import("ui/controls_screen.zig");
     _ = @import("ui/graphics_screen.zig");

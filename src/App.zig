@@ -65,6 +65,8 @@ const menu_ui = @import("ui.zig").menu;
 const widgets = @import("ui.zig").widgets;
 const Font = @import("ui.zig").Font;
 const CommandLine = @import("ui.zig").CommandLine;
+const Banner = @import("ui.zig").Banner;
+const controls_help = @import("ui.zig").controls_help;
 const commands = @import("game.zig").commands;
 const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
@@ -209,6 +211,10 @@ ui_memory: widgets.Memory,
 text_input_on: bool,
 /// the command line (`/`) and the answers shown above the hotbar
 command_line: CommandLine,
+/// says when the mode, peaceful or flying changed
+banner: Banner,
+/// where the player's controls were last drawn; empty when they weren't
+controls_rect: widgets.Rect,
 /// the debug window's Go asked to be taken to the biome `/locate` finds
 travel_pending: bool,
 world: World,
@@ -640,6 +646,8 @@ pub fn init(
     self.ui_memory = .{};
     self.text_input_on = false;
     self.command_line = .{};
+    self.banner = .init(gpa);
+    self.controls_rect = no_rect;
     self.travel_pending = false;
     self.frame_ms = 0;
     self.perf_history = .{};
@@ -694,6 +702,7 @@ pub fn deinit(self: *App) void {
     // tells the other players
     if (self.session) |session| session.destroy();
 
+    self.banner.deinit();
     self.blueprint.deinit();
     self.game.deinit();
     self.lod.deinit();
@@ -743,6 +752,8 @@ pub fn deinit(self: *App) void {
 /// Hot reload: called on the running code just before the host swaps in a new build.
 /// The world's workers run this build's code, so they stop until `reloaded`.
 pub fn beforeReload(self: *App) void {
+    // its timer points at this build's code
+    self.banner.clear();
     self.world.stopWorkers();
     self.lod.stopWorkers();
     // the network's receive task too: the host joins every thread before the swap
@@ -1089,6 +1100,7 @@ fn pointedPlan(self: *const App) ?raycast.Hit {
 /// it would put a block; when placing with Shift (for the orders) or in blueprint mode,
 /// however far.
 fn outlinedCell(self: *const App) ?[3]i32 {
+    if (self.orbiting() and self.controls_rect.contains(self.mouse)) return null;
     if (self.orbiting()) switch (self.orbit.mode) {
         .blueprint => {
             if (self.drag != null or self.plan_column.contains(self.mouse)) return null;
@@ -1379,6 +1391,7 @@ fn drawOrders(self: *const App, batch: *sprites.Batch, now_ns: i128) OrderMarks 
     const orders = self.orders.items();
     const adding: ?[3]i32 = blk: {
         if (self.orbit.mode != .normal or !modHeld(c.SDL_KMOD_SHIFT)) break :blk null;
+        if (self.controls_rect.contains(self.mouse)) break :blk null;
         const hit = self.pointed().hit orelse break :blk null;
         break :blk if (self.orders.digs(hit.block)) null else hit.block;
     };
@@ -1826,6 +1839,8 @@ pub fn iterate(self: *App) !bool {
     // the mouse let go (a screen or window opened, or another app) stops digging; once,
     // since no step may run for a while (a menu open)
     if (!self.playing and game.break_held and !self.actions.has(.break_stop)) self.queue(.break_stop);
+    if (running) self.banner.update(@intFromFloat(@min(dt_ms, 250) * std.time.ns_per_ms));
+    const modes_before: Modes = .of(game);
     // the blocks the player changes, for the other players
     var edit_buf: [32]net.protocol.Edit = undefined;
     var edits: std.ArrayList(net.protocol.Edit) = .initBuffer(&edit_buf);
@@ -1888,6 +1903,7 @@ pub fn iterate(self: *App) !bool {
         });
         events.closed_screen = (try game.applyCommands(tick)).closed_screen;
     }
+    if (self.in_world and !self.worldOnly()) self.announce(modes_before);
     if (events.closed_screen and game.screen == null and menu.screen == null) {
         self.setPlaying(true);
     }
@@ -2090,6 +2106,7 @@ pub fn iterate(self: *App) !bool {
             .time = 0,
         };
         const names = menu.screen == null;
+        self.controls_rect = no_rect;
         if (game.screen) |screen| {
             const layout = inventory_screen.Layout.init(
                 width,
@@ -2132,6 +2149,10 @@ pub fn iterate(self: *App) !bool {
         };
         if (names and game.screen == null and self.in_world and self.orbiting()) {
             self.orbitNote(&ui, width, height);
+        }
+        if (names and game.screen == null and self.in_world and self.loading == null) {
+            self.drawControls(&batch, &ui, height);
+            if (self.banner.text()) |text| _ = hud.banner(&ui, width, height, text);
         }
         if (menu.screen == null and self.in_world) {
             self.command_line.draw(&ui, hud.messagesBottom(height), now_ns);
@@ -2517,6 +2538,7 @@ pub fn iterate(self: *App) !bool {
                 self.last_column = null;
             }
             restorePlayer(world, camera, settings, game, &self.blueprint);
+            self.banner.clear();
             self.in_world = true;
             self.resetOrbit();
             // written now, so the world is listed even if the game doesn't exit cleanly
@@ -2699,6 +2721,7 @@ const NetContext = struct {
         app.game.setMode(if (w.creative) .creative else .survival);
         // nothing is saved for a joined world, so this starts a new player
         restorePlayer(&app.world, &app.camera, &app.settings, &app.game, &app.blueprint);
+        app.banner.clear();
         app.in_world = true;
         app.resetOrbit();
     }
@@ -3139,8 +3162,13 @@ fn actionPressed(self: *App, action: controls.Action) void {
                 self.blueprint.toggleBuilding();
             }
         },
-        .blueprint_help => if (orbit and self.orbit.mode == .blueprint) {
-            self.settings.blueprint_help = !self.settings.blueprint_help;
+        .blueprint_help => {
+            const settings = &self.settings;
+            const shown = if (orbit and self.orbit.mode == .blueprint)
+                &settings.blueprint_help
+            else
+                &settings.controls_help;
+            shown.* = !shown.*;
         },
         .debug_window => self.settings.show_debug = !self.settings.show_debug,
         .command => {
@@ -3168,6 +3196,8 @@ fn orbitPressed(self: *App, button: c.SDL_MouseButtonEvent) void {
     const density = c.SDL_GetWindowPixelDensity(self.window);
     // hidden while turning the camera, the mouse is where it was before
     if (!self.orbit.rotating) self.mouse = .{ button.x * density, button.y * density };
+    // not onto what the controls hide, though the camera still turns
+    if (button.button != c.SDL_BUTTON_MIDDLE and self.controls_rect.contains(self.mouse)) return;
     switch (button.button) {
         c.SDL_BUTTON_LEFT => self.orbitUse(),
         c.SDL_BUTTON_RIGHT => self.orbitWalk(),
@@ -3231,6 +3261,63 @@ fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
     if (out.end > 0) _ = hud.modeNote(ui, width, height, out.buffered());
 }
 
+/// nothing drawn there
+const no_rect: widgets.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+
+/// What the banner says the changes of.
+const Modes = struct {
+    mode: @FieldType(Game, "mode"),
+    peaceful: bool,
+    flying: bool,
+
+    fn of(game: *const Game) Modes {
+        return .{
+            .mode = game.mode,
+            .peaceful = game.peaceful,
+            .flying = game.bodyConst().flying,
+        };
+    }
+};
+
+/// Shows a banner for what changed since `before`, whatever changed it.
+fn announce(self: *App, before: Modes) void {
+    const now: Modes = .of(&self.game);
+    if (now.mode != before.mode) {
+        // survival also ends flying, which goes without saying
+        self.banner.show(switch (now.mode) {
+            .creative => "Creative mode",
+            .survival => "Survival mode",
+        });
+    } else if (now.peaceful != before.peaceful) {
+        self.banner.show(if (now.peaceful) "Peaceful on" else "Peaceful off");
+    } else if (now.flying != before.flying) {
+        if (!now.flying) return self.banner.show("Flying off");
+        var keys: [2][16]u8 = undefined;
+        var buf: [96]u8 = undefined;
+        self.banner.show(std.fmt.bufPrint(&buf, "Flying on: {s} up, {s} down", .{
+            self.bindings.get(.jump).name(&keys[0]),
+            self.bindings.get(.descend).name(&keys[1]),
+        }) catch "Flying on");
+    }
+}
+
+/// The player's controls on the left; blueprint mode has its own on the right.
+fn drawControls(self: *App, batch: *sprites.Batch, ui: *widgets.Ui, height: f32) void {
+    const orbit = self.orbiting();
+    if (orbit and self.orbit.mode == .blueprint) return;
+    var list: controls_help.List = .{};
+    list.build(&self.bindings, .{
+        .orbit = orbit,
+        .build = self.orbit.mode == .build,
+        .locked = self.orbit.locked,
+        .creative = self.game.mode == .creative,
+        .flying = self.game.bodyConst().flying,
+        .shown = self.settings.controls_help,
+    });
+    self.controls_rect = hud.controlsRect(height, hud.helpBoxSize(ui, list.lines()));
+    hud.helpBox(batch, ui, self.controls_rect, list.lines());
+}
+
 /// Blueprint mode's palette, and on the right its controls and what the plan takes.
 fn drawPlanHud(
     self: *App,
@@ -3283,13 +3370,13 @@ fn drawPlanHud(
     self.plan_column = .init(
         width,
         height,
-        hud.blueprintHelpSize(ui, lines),
+        hud.helpBoxSize(ui, lines),
         needs.len,
         kinds.len,
     );
     // the list may have become shorter
     self.plan_scroll = self.plan_column.scrolled(self.plan_scroll, 0, needs.len);
-    hud.blueprintHelp(batch, ui, self.plan_column.help, lines);
+    hud.helpBox(batch, ui, self.plan_column.help, lines);
     hud.needList(
         batch,
         ui,

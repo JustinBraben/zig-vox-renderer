@@ -124,6 +124,23 @@ pub fn modeNote(ui: *widgets.Ui, width: f32, height: f32, note: []const u8) widg
     return r;
 }
 
+/// A short announcement (ui/Banner.zig), under where `modeNote` goes. Returns its box.
+pub fn banner(ui: *widgets.Ui, width: f32, height: f32, str: []const u8) widgets.Rect {
+    const u = unit(height);
+    const w = @round(ui.font.measure(str, ui.px(banner_size)) + ui.px(40));
+    const r: widgets.Rect = .{
+        .x = @floor((width - w) / 2),
+        .y = (4 + slot + 4) * u + @round(ui.px(28)) + 4 * u,
+        .w = w,
+        .h = @round(ui.px(40)),
+    };
+    ui.batch.rect(r, .{ .top = widgets.rgba(10, 12, 18, 200), .radius = ui.px(8) });
+    ui.textCentered(r, banner_size, widgets.theme.warning, str);
+    return r;
+}
+
+const banner_size = 20;
+
 /// The kinds of block carried, in the order of the slots, for blueprint mode's palette.
 pub fn blockKinds(inventory: *const Inventory, buf: *[Inventory.size]game.ItemId) []game.ItemId {
     var len: usize = 0;
@@ -177,11 +194,11 @@ pub fn palette(
     }
 }
 
-/// How dark the boxes of blueprint mode's column are: the world shows through, and the
+/// How dark the boxes of the controls and of blueprint mode's list are: the world shows through, and the
 /// text has a shadow to stay readable over sand and snow.
 const plan_box = rgba(0, 0, 0, 165);
 
-/// A line of `blueprintHelp`: the keys, and what they do.
+/// A line of `helpBox`: the keys, and what they do.
 pub const HelpLine = struct {
     keys: []const u8,
     does: []const u8,
@@ -197,7 +214,7 @@ pub const PlanColumn = struct {
     /// how many of the list's kinds fit at once
     rows: usize = 0,
 
-    /// `help_size` is `blueprintHelpSize`, and `needs` how many kinds the list has. The
+    /// `help_size` is `helpBoxSize`, and `needs` how many kinds the list has. The
     /// column ends above the palette of `palette_kinds`. The help is always whole; the
     /// list has the rest.
     pub fn init(
@@ -253,8 +270,8 @@ pub const PlanColumn = struct {
     }
 };
 
-/// The size of the box `blueprintHelp` draws.
-pub fn blueprintHelpSize(ui: *const widgets.Ui, lines: []const HelpLine) [2]f32 {
+/// The size of the box `helpBox` draws.
+pub fn helpBoxSize(ui: *const widgets.Ui, lines: []const HelpLine) [2]f32 {
     const size = ui.px(widgets.theme.body_size);
     var does_w: f32 = 0;
     for (lines) |line| does_w = @max(does_w, ui.font.measure(line.does, size));
@@ -276,8 +293,21 @@ fn helpKeysWidth(ui: *const widgets.Ui, lines: []const HelpLine) f32 {
     return w;
 }
 
-/// Blueprint mode's controls in `r` (`PlanColumn.help`).
-pub fn blueprintHelp(
+/// Where the player's controls go, `size` (`helpBoxSize`) big: at the top left, which
+/// leaves the most room for the messages at the bottom left.
+pub fn controlsRect(height: f32, size: [2]f32) widgets.Rect {
+    const margin = 4 * unit(height);
+    return .{
+        .x = margin,
+        .y = margin,
+        .w = size[0],
+        .h = size[1],
+    };
+}
+
+/// A list of controls in `r`: the player's (`controlsRect`), or blueprint mode's
+/// (`PlanColumn.help`).
+pub fn helpBox(
     batch: *Batch,
     ui: *widgets.Ui,
     r: widgets.Rect,
@@ -719,6 +749,26 @@ test "the target banner is centered at the top and fits the name" {
     const note = modeNote(&ui, 1600, 900, "Build mode");
     try std.testing.expect(note.y >= short.y + short.h);
     try std.testing.expectApproxEqAbs(800, note.x + note.w / 2, 1);
+    // and a banner under that, at any size
+    for ([_][2]f32{ .{ 640, 360 }, .{ 1600, 900 }, .{ 3840, 2160 } }) |size| {
+        const w, const h = size;
+        ui.scale = textScale(h);
+        const above = modeNote(&ui, w, h, "Build mode");
+        const under = banner(&ui, w, h, "Creative mode");
+        try std.testing.expect(under.y >= above.y + above.h);
+        try std.testing.expectApproxEqAbs(w / 2, under.x + under.w / 2, 1);
+    }
+}
+
+test "the controls fit above the messages' end, however many there are" {
+    const most: f32 = @import("controls_help.zig").max_lines;
+    for ([_][2]f32{ .{ 640, 360 }, .{ 1280, 720 }, .{ 1600, 900 }, .{ 3840, 2160 } }) |size| {
+        const w, const h = size;
+        const scale = textScale(h);
+        const r = controlsRect(h, .{ 360 * scale, (most * help_row + help_pad) * scale });
+        try std.testing.expect(r.x >= 0 and r.x + r.w <= w);
+        try std.testing.expect(r.y >= 0 and r.y + r.h <= messagesBottom(h));
+    }
 }
 
 test "the palette shows each kind of block once, and finds what's clicked" {

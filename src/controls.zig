@@ -100,7 +100,7 @@ const infos = blk: {
         .build_mode => .{ .name = "Build mode (third person)", .category = .game, .default = .{ .key = .b } },
         .blueprint_mode => .{ .name = "Blueprint mode (third person)", .category = .game, .default = .{ .key = .v } },
         .build_blueprint => .{ .name = "Build / pause blueprint (third person)", .category = .game, .default = .{ .key = .enter } },
-        .blueprint_help => .{ .name = "Show / hide blueprint controls", .category = .game, .default = .{ .key = .h } },
+        .blueprint_help => .{ .name = "Show / hide controls on screen", .category = .game, .default = .{ .key = .h } },
         .pause => .{ .name = "Pause / close", .category = .game, .fixed = "Esc" },
         .debug_window => .{ .name = "Debug window", .category = .game, .default = .{ .key = .f3 } },
         .command => .{ .name = "Command line (creative)", .category = .game, .default = .{ .key = .slash } },

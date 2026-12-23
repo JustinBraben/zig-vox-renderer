@@ -83,7 +83,9 @@ lod_budget: i32 = 8,
 
 master_volume: f32 = 0.5,
 
-/// show the controls on screen in blueprint mode
+/// show the player's controls on screen, outside blueprint mode
+controls_help: bool = true,
+/// show blueprint mode's
 blueprint_help: bool = true,
 /// how the world is seen (F5)
 camera_view: cameras.View = .orbit,
@@ -125,7 +127,8 @@ pub const Graphics = struct {
     fog_enabled: bool = defaults.fog_enabled,
     ao_enabled: bool = defaults.ao_enabled,
     skybox: bool = defaults.skybox,
-    /// not on the Graphics screen: a key changes it (`controls.Action.blueprint_help`)
+    /// not on the Graphics screen: a key changes them (`controls.Action.blueprint_help`)
+    controls_help: bool = defaults.controls_help,
     blueprint_help: bool = defaults.blueprint_help,
     /// likewise (`controls.Action.camera_view`)
     camera_view: cameras.View = defaults.camera_view,
@@ -228,6 +231,7 @@ test "graphics.zon round trips, and partial or odd files still load" {
     settings.render_distance = 12;
     settings.fog_enabled = false;
     settings.blueprint_help = false;
+    settings.controls_help = false;
     settings.camera_view = .behind;
     var buf: [1024]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buf);
@@ -246,6 +250,7 @@ test "graphics.zon round trips, and partial or odd files still load" {
         ".{ .render_distance = 99, .render_scale = 0.12, .shiny = true }",
     );
     try testing.expectEqual(true, partial.vsync);
+    try testing.expectEqual(true, partial.controls_help);
     // one from before the camera was remembered starts with the third-person one
     try testing.expectEqual(cameras.View.orbit, partial.camera_view);
     var applied: Settings = .{};

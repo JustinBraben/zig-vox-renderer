@@ -46,8 +46,11 @@ The sun, the sky and the light change with the time of day, with stars at night:
 | F | Toggle flying (creative) |
 | P | Toggle peaceful (no shades) |
 | F5 | Change the camera: third person from further away with the mouse free (the default, see below), first person, from behind, from in front. The one used last is remembered |
+| H | Show or hide the controls listed on the left of the screen (remembered) |
 | / | Open the command line (see Commands) |
 | Esc | Open the pause menu |
+
+Switching between survival and creative, peaceful, or flying shows a banner at the top of the screen for five seconds.
 
 In the third-person camera with the free mouse (the default view):
 
@@ -65,7 +68,7 @@ In the third-person camera with the free mouse (the default view):
 | Shift + left mouse | Break the block, or in build mode place the block in hand, after what the player was told before; they walk within reach first |
 | V | Blueprint mode, on or off (see below) |
 | Enter | Build the blueprint, or pause building it |
-| H | Show or hide the controls listed on screen in blueprint mode |
+| H | Show or hide the controls listed on screen: on the left, or in blueprint mode on the right. Each is remembered |
 | Esc | Stop what the player was told to do; then leave the mode; then the pause menu |
 
 The outline shows the block a click would break, or in build mode where the block would go. A dashed line runs along the ground to each place the player will walk to, with a ring at the stop. Blocks told to break are tinted lighter: the next one is the brightest, each later one a bit softer, and they brighten as the ones before them are done. A dotted line runs from the player through the blocks in the order they are done, and shows through terrain. While Shift is held, the block under the mouse and the way to it are shown faintly, as a click would add them. The debug window (F3) can change the tint, under Blocks to break. A click without Shift, walking with the keys, a teleport or dying ends the orders. While doing them the player doesn't sprint.
@@ -300,3 +303,4 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | Blueprints: consider using blocks from chests within a nearby radius | |
 | [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |
 | [ ] | Review the pickup, hurt, eating and block-breaking sounds | |
+| [ ] | Think about slowing down animation for walking when flying. Or a different animation altogether | |
