@@ -210,7 +210,7 @@ The ink lines can be turned off with **Ink outlines** on the Graphics screen. Th
 
 ## Entities (ECS)
 
-The player, shades, dropped items, chests and furnaces live in a small entity component system, `src/ecs.zig`, modeled on EnTT. An entity is a 32-bit handle (20-bit index, 12-bit version), so a handle to a destroyed entity stays invalid after its index is reused. Each component type is kept in its own sparse set, packed for fast iteration. Unlike EnTT, the component types are fixed when the registry type is made, so storages are found at compile time, and asking for a type that isn't registered is a compile error:
+Players, shades, dropped items, chests and furnaces live in a small entity component system, `src/ecs.zig`, modeled on EnTT. An entity is a 32-bit handle (20-bit index, 12-bit version), so a handle to a destroyed entity stays invalid after its index is reused. Each component type is kept in its own sparse set, packed for fast iteration. Unlike EnTT, the component types are fixed when the registry type is made, so storages are found at compile time, and asking for a type that isn't registered is a compile error:
 
 ```zig
 pub const Registry = ecs.Registry(.{ Body, Shade, Item });
@@ -225,7 +225,7 @@ while (it.next()) |e| {
 }
 ```
 
-Views walk from the back of the smallest storage among their components, so the current entity can be destroyed or lose components mid-walk. Zero-sized structs work as tags. The game's registry and its component list are in `src/game/entities.zig`; `Game` owns it and passes it to the systems in `Mobs.zig` and `Items.zig`.
+Views walk from the back of the smallest storage among their components, so the current entity can be destroyed or lose components mid-walk. Zero-sized structs work as tags. The game's registry and its component list are in `src/game/entities.zig`; `Game` owns it and passes it to the systems in `Mobs.zig` and `Items.zig`. Each player is a `Body`, `Health`, `Hunger` and `Seat` (their mode, inventory and open screen): `Game.tickPlayer` steps one of them by their input, and `Game.stepWorld` steps what is no one's, the shades going after whichever player is nearest.
 
 Whoever is going somewhere has a `Route` next to their `Body`: the player on the way to what they were told to do, and shades going around something. It holds the blocks to go through (`src/game/Route.zig`), found with A* over the blocks (`src/game/pathfind.zig`), with one set of moves for walking and another for flying. `Route.follow` turns it into the direction for each physics step, and says when to search again. The player still moves only through their `TickInput`, so replays and multiplayer don't need to know about it. A search looks at a set number of blocks and never at the clock, so that replays come out the same.
 
@@ -271,9 +271,9 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | Done | Item | Finished in |
 | --- | --- | --- |
 | [x] | Pathfinding: find a way around obstacles, for walking to a click, queued orders, building blueprints and what comes later | 6599ff5 |
+| [x] | LAN multiplayer: host and join, shared blocks, see each other | d352907 |
 | [ ] | Save shades with the world | |
 | [ ] | Try hot reloading on Linux | |
-| [ ] | LAN multiplayer: host and join, shared blocks, see each other | |
 | [ ] | Multiplayer: share shades, dropped items, chests and furnaces | |
 | [ ] | Multiplayer: the host moves everyone, with prediction on the clients | |
 | [ ] | Multiplayer: a dedicated server without a window | |

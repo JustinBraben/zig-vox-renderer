@@ -331,7 +331,7 @@ fn testGame() !Game {
     var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     game.setPeaceful(true);
     game.setMode(.survival);
-    game.inventory = .{};
+    game.seat().inventory = .{};
     return game;
 }
 
@@ -397,7 +397,7 @@ test "the lowest and nearest block with support comes first" {
     defer world.deinit();
     var game = try testGame();
     defer game.deinit();
-    game.inventory.slots[0] = .of(.planks, 9);
+    game.seat().inventory.slots[0] = .of(.planks, 9);
     var plan: Blueprint = .init(testing.allocator);
     defer plan.deinit();
     _ = try plan.put(.{ 3, 1, 0 }, .planks);
@@ -428,8 +428,8 @@ test "the player builds a small hut from their inventory" {
     defer world.deinit();
     var game = try testGame();
     defer game.deinit();
-    game.inventory.slots[3] = .of(.planks, 40);
-    game.inventory.slots[30] = .of(.glass, 1);
+    game.seat().inventory.slots[3] = .of(.planks, 40);
+    game.seat().inventory.slots[30] = .of(.glass, 1);
     var plan: Blueprint = .init(testing.allocator);
     defer plan.deinit();
     // walls 5 by 4 and 2 high, with a door and a window
@@ -458,8 +458,8 @@ test "the player builds a small hut from their inventory" {
     try testing.expectEqual(total, built);
     try testing.expectEqual(0, plan.count());
     try testing.expectEqual(.glass, world.getBlock(8, 1, 1).?);
-    try testing.expectEqual(0, game.inventory.slots[30].count);
-    try testing.expectEqual(40 - (total - 1), game.inventory.slots[3].count);
+    try testing.expectEqual(0, game.seat().inventory.slots[30].count);
+    try testing.expectEqual(40 - (total - 1), game.seat().inventory.slots[3].count);
 }
 
 test "a plan reads back the same, and a damaged one is an error" {

@@ -125,8 +125,8 @@ fn play(gpa: std.mem.Allocator, io: std.Io, data: []const u8) !Outcome {
         .position = player.motion.position,
         .health = @intCast(game.healthConst().points),
         .hunger = @intCast(game.hungerConst().points),
-        .creative = game.mode == .creative,
-        .selected = game.inventory.selected,
+        .creative = game.seat().mode == .creative,
+        .selected = game.seat().inventory.selected,
         .digest = game.digest(),
     };
 }

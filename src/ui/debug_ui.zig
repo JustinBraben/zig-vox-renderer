@@ -96,7 +96,7 @@ pub fn draw(
             defer row.deinit();
             dvui.labelNoFmt(@src(), "Travel to", .{}, .{ .gravity_y = 0.5 });
             _ = dvui.dropdown(@src(), &biome_entries, .{ .choice = &travel_choice }, .{}, .{});
-            if (game.mode != .creative) {
+            if (game.seat().mode != .creative) {
                 dvui.labelNoFmt(@src(), "(creative only)", .{}, .{ .gravity_y = 0.5 });
             } else if (dvui.button(@src(), "Go", .{}, .{})) {
                 actions.go_to_biome = travel_choice;
@@ -208,13 +208,13 @@ pub fn draw(
             dvui.labelNoFmt(@src(), "Mode", .{}, .{ .gravity_y = 0.5 });
             if (dvui.radio(
                 @src(),
-                game.mode == .survival,
+                game.seat().mode == .survival,
                 "Survival",
                 .{},
             )) push(queue, .{ .set_mode = .survival });
             if (dvui.radio(
                 @src(),
-                game.mode == .creative,
+                game.seat().mode == .creative,
                 "Creative",
                 .{},
             )) push(queue, .{ .set_mode = .creative });
@@ -238,13 +238,13 @@ pub fn draw(
                 push(queue, .{ .set_difficulty = @fromBackingInt(@intCast(choice)) });
             }
         }
-        if (game.mode == .survival) dvui.label(
+        if (game.seat().mode == .survival) dvui.label(
             @src(),
             "health {d} / {d}",
             .{ game.health().points, Game.max_health },
             .{},
         );
-        if (game.mode == .survival) dvui.label(
+        if (game.seat().mode == .survival) dvui.label(
             @src(),
             "hunger {d} / {d}",
             .{ game.hunger().points, Game.max_hunger },
@@ -261,7 +261,7 @@ pub fn draw(
             .{ v[0], v[1], v[2], if (player.on_ground) " (on ground)" else "" },
             .{},
         );
-        if (game.inventory.held()) |held| {
+        if (game.seat().inventory.held()) |held| {
             dvui.label(@src(), "holding: {s}", .{held.name()}, .{});
         } else {
             dvui.labelNoFmt(@src(), "holding: nothing", .{}, .{});
@@ -288,7 +288,7 @@ pub fn draw(
             .{ l >> 4, l & 0xf },
             .{},
         );
-        if (game.mode == .creative) {
+        if (game.seat().mode == .creative) {
             var flying = game.body().flying;
             if (dvui.checkbox(@src(), &flying, "Fly (F)", .{})) push(queue, .{ .set_flying = flying });
             dvui.labelNoFmt(@src(), "Put in the selected slot:", .{}, .{});
@@ -296,7 +296,7 @@ pub fn draw(
             defer grid.deinit();
             for (ItemId.all, 0..) |id, i| {
                 if (dvui.button(@src(), @tagName(id), .{}, .{ .id_extra = i, .margin = .all(1) })) {
-                    push(queue, .{ .set_slot = .{ .slot = @intCast(game.inventory.selected), .item = id } });
+                    push(queue, .{ .set_slot = .{ .slot = @intCast(game.seat().inventory.selected), .item = id } });
                 }
             }
         }

@@ -1134,7 +1134,7 @@ fn order(self: *App, new: Orders.Order) void {
 
 /// The player stops what they were told to do, and building the blueprint.
 fn clearOrders(self: *App) void {
-    if (self.orders.digging() and self.game.break_held) self.queue(.break_stop);
+    if (self.orders.digging() and self.game.seat().break_held) self.queue(.break_stop);
     self.orders.clear(&self.game);
     self.blueprint.building = false;
 }
@@ -1189,7 +1189,7 @@ fn orbitRelease(self: *App) void {
 fn startDrag(self: *App) void {
     const ext = windowExtent(self.window);
     var buf: [@import("game.zig").Inventory.size]ItemId = undefined;
-    const kinds = hud.blockKinds(&self.game.inventory, &buf);
+    const kinds = hud.blockKinds(&self.game.seat().inventory, &buf);
     if (hud.paletteAt(
         kinds.len,
         @floatFromInt(ext.width),
@@ -1211,13 +1211,13 @@ fn startDrag(self: *App) void {
 }
 
 fn heldBlock(self: *const App) ?ItemId {
-    const item = self.game.inventory.held() orelse return null;
+    const item = self.game.seatConst().inventory.held() orelse return null;
     return if (item.block() != null) item else null;
 }
 
 /// The block that blueprint mode plans with.
 fn planItem(self: *const App) ?ItemId {
-    if (self.plan_item) |item| if (self.game.inventory.countOf(item) > 0) return item;
+    if (self.plan_item) |item| if (self.game.seatConst().inventory.countOf(item) > 0) return item;
     return self.heldBlock();
 }
 
@@ -1562,7 +1562,7 @@ fn drawLeg(
 /// Changes how the world is seen, now and the next time the game starts.
 fn setView(self: *App, view: cameras.View) void {
     // the button that stops it may be another one in the new view
-    if (self.game.break_held) self.queue(.break_stop);
+    if (self.game.seat().break_held) self.queue(.break_stop);
     self.resetOrbit();
     self.settings.camera_view = view;
     saveGraphics(self.io, self.gpa, self.saves_dir, &self.settings);
@@ -1663,7 +1663,7 @@ pub fn iterate(self: *App) !bool {
             event.type != c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) continue;
         // while playing or in the inventory, input belongs to the game rather than dvui;
         // in a menu, to the menu
-        const in_screen = game.screen != null;
+        const in_screen = game.seat().screen != null;
         const in_menu = menu.screen != null;
         if (self.command_line.open and !in_menu and self.commandLineEvent(event)) continue;
         // with the mouse free while playing, it can also use the debug windows
@@ -1683,7 +1683,7 @@ pub fn iterate(self: *App) !bool {
                 self.setPlaying(false);
             },
             c.SDL_EVENT_MOUSE_BUTTON_DOWN => {
-                if (game.screen) |screen| {
+                if (game.seat().screen) |screen| {
                     const button: ?@import("game.zig").Inventory.Button = switch (event.button.button) {
                         c.SDL_BUTTON_LEFT => .left,
                         c.SDL_BUTTON_RIGHT => .right,
@@ -1697,7 +1697,7 @@ pub fn iterate(self: *App) !bool {
                             @floatFromInt(ext.width),
                             @floatFromInt(ext.height),
                             screen,
-                            game.mode == .creative,
+                            game.seat().mode == .creative,
                         );
                         const shift = c.SDL_GetModState() & c.SDL_KMOD_SHIFT != 0;
                         if (layout.hitTest(self.mouse[0], self.mouse[1])) |slot| self.queue(.{ .click_slot = .{
@@ -1902,7 +1902,7 @@ pub fn iterate(self: *App) !bool {
     }
     // the mouse let go (a screen or window opened, or another app) stops digging; once,
     // since no step may run for a while (a menu open)
-    if (!self.playing and game.break_held and !self.actions.has(.break_stop)) self.queue(.break_stop);
+    if (!self.playing and game.seat().break_held and !self.actions.has(.break_stop)) self.queue(.break_stop);
     if (running) self.banner.update(@intFromFloat(@min(dt_ms, 250) * std.time.ns_per_ms));
     const modes_before: Modes = .of(game);
     // the blocks the player changes, for the other players
@@ -1968,7 +1968,7 @@ pub fn iterate(self: *App) !bool {
         events.closed_screen = (try game.applyCommands(tick)).closed_screen;
     }
     if (self.in_world and !self.worldOnly()) self.announce(modes_before);
-    if (events.closed_screen and game.screen == null and menu.screen == null) {
+    if (events.closed_screen and game.seat().screen == null and menu.screen == null) {
         self.setPlaying(true);
     }
     camera.position = game.body().eye(self.physics_time / physics_dt);
@@ -2002,7 +2002,7 @@ pub fn iterate(self: *App) !bool {
         if (self.target != null and mob.distance < self.target.?.distance) self.target = null;
     }
     // a screen just opened (E, or right click on a crafting table) frees the mouse
-    if (game.screen != null and self.playing) {
+    if (game.seat().screen != null and self.playing) {
         self.setPlaying(false);
         // the mouse was hidden, so it starts in the middle
         if (!self.orbiting()) self.centerMouse();
@@ -2021,7 +2021,7 @@ pub fn iterate(self: *App) !bool {
                 .pitch = camera.pitch,
                 .flying = body.flying,
             },
-            .creative = game.mode == .creative,
+            .creative = game.seat().mode == .creative,
             .spawn = game.spawn,
             .time_of_day = settings.time_of_day,
         });
@@ -2142,13 +2142,13 @@ pub fn iterate(self: *App) !bool {
     batch.vertices = all_vertices;
     const hud_first = batch.len;
     if (!self.worldOnly() and menu.screen != .title) hud.build(&batch, @floatFromInt(swap_extent.width), @floatFromInt(swap_extent.height), .{
-        .inventory = &game.inventory,
-        .survival = game.mode == .survival,
+        .inventory = &game.seat().inventory,
+        .survival = game.seat().mode == .survival,
         .health = game.health().points,
         .max_health = Game.max_health,
         .hunger = game.hunger().points,
         .max_hunger = Game.max_hunger,
-        .armor = game.inventory.armorPoints(),
+        .armor = game.seat().inventory.armorPoints(),
         .hurt = game.health().hurt_timer / Game.hurt_seconds,
     });
     // the player's figure on the inventory screen, with depth, and the stack carried
@@ -2171,12 +2171,12 @@ pub fn iterate(self: *App) !bool {
         };
         const names = menu.screen == null;
         self.controls_rect = no_rect;
-        if (game.screen) |screen| {
+        if (game.seat().screen) |screen| {
             const layout = inventory_screen.Layout.init(
                 width,
                 height,
                 screen,
-                game.mode == .creative,
+                game.seat().mode == .creative,
             );
             const hovered = inventory_screen.build(
                 &batch,
@@ -2211,10 +2211,10 @@ pub fn iterate(self: *App) !bool {
         } else if (names) if (self.target) |hit| {
             _ = hud.targetBanner(&batch, &ui, width, height, hit.id);
         };
-        if (names and game.screen == null and self.in_world and self.orbiting()) {
+        if (names and game.seat().screen == null and self.in_world and self.orbiting()) {
             self.orbitNote(&ui, width, height);
         }
-        if (names and game.screen == null and self.in_world and self.loading == null) {
+        if (names and game.seat().screen == null and self.in_world and self.loading == null) {
             self.drawControls(&batch, &ui, height);
             if (self.banner.text()) |text| _ = hud.banner(&ui, width, height, text);
         }
@@ -2491,7 +2491,7 @@ pub fn iterate(self: *App) !bool {
     });
     if (!self.worldOnly() and menu.screen == null) perf.draw(&self.perf_history, &settings.show_perf);
     if (debug_was_open and !settings.show_debug and !settings.show_perf and
-        !self.playing and self.in_world and menu.screen == null and game.screen == null and
+        !self.playing and self.in_world and menu.screen == null and game.seat().screen == null and
         !self.command_line.open)
     {
         self.setPlaying(true);
@@ -2756,7 +2756,7 @@ fn leaveGame(self: *App, screen: menu_ui.Screen, now_ns: i128) !void {
         restorePlayer(world, &self.camera, &self.settings, &self.game, &self.blueprint);
     }
     self.in_world = false;
-    self.game.screen = null;
+    self.game.seat().screen = null;
     menu.new_seed = menu_ui.seedFrom(now_ns);
     menu.screen = screen;
     self.setPlaying(false);
@@ -2838,7 +2838,7 @@ const InputLog = struct {
             .seed = seed,
             .position = game.bodyConst().motion.position,
             .spawn = game.spawn,
-            .creative = game.mode == .creative,
+            .creative = game.seatConst().mode == .creative,
             .flying = game.bodyConst().flying,
             .peaceful = game.peaceful,
             .difficulty = game.difficulty,
@@ -2948,8 +2948,9 @@ fn saveGame(
 ) void {
     world.saveAll() catch |err| log.err("saving the world failed: {t}", .{err});
     // what's in an open screen's crafting grid and on the cursor counts as carried
-    var inventory = game.inventory;
-    for (game.craft ++ [1]@import("game.zig").Stack{game.cursor}) |stack| _ = inventory.addStack(stack);
+    const seat = game.seatConst();
+    var inventory = seat.inventory;
+    for (seat.craft ++ [1]@import("game.zig").Stack{seat.cursor}) |stack| _ = inventory.addStack(stack);
     const player = game.bodyConst();
     world.savePlayer(.{
         .position = player.motion.position,
@@ -2957,7 +2958,7 @@ fn saveGame(
         .pitch = camera.pitch,
         .flying = player.flying,
         .time_of_day = settings.time_of_day,
-        .creative = game.mode == .creative,
+        .creative = seat.mode == .creative,
         .health = game.healthConst().points,
         .hunger = game.hungerConst().points,
         .inventory = inventory,
@@ -3018,14 +3019,14 @@ fn restorePlayer(
     blueprint: *Blueprint,
 ) void {
     restoreBlueprint(world, blueprint);
-    game.mining = null;
-    game.break_held = false;
+    game.seat().mining = null;
+    game.seat().break_held = false;
     // shades, dropped items, chests and furnaces; the save brings all but the shades back
     game.clearEntities();
-    game.screen = null;
-    game.craft = @splat(.{});
-    game.cursor = .{};
-    game.container = null;
+    game.seat().screen = null;
+    game.seat().craft = @splat(.{});
+    game.seat().cursor = .{};
+    game.seat().container = null;
     game.health().hurt_timer = 0;
     restoreEntities(world, game);
     // shades are gone, so the player's body stays put from here on
@@ -3035,8 +3036,8 @@ fn restorePlayer(
         camera.position = player.eye(1);
         game.health().* = .full(Game.max_health);
         game.hunger().* = .{ .points = Game.max_hunger };
-        game.inventory = .{};
-        game.setMode(game.mode);
+        game.seat().inventory = .{};
+        game.setMode(game.seat().mode);
         game.setPeaceful(false);
         game.setDifficulty(.medium);
         game.seedRandom(world.terrain.seed);
@@ -3049,12 +3050,12 @@ fn restorePlayer(
     settings.time_of_day = saved.time_of_day;
     game.health().points = if (saved.health == 0) Game.max_health else @min(saved.health, Game.max_health);
     game.hunger().* = .{ .points = @min(saved.hunger, Game.max_hunger) };
-    game.inventory = saved.inventory;
+    game.seat().inventory = saved.inventory;
     game.setMode(if (saved.creative) .creative else .survival);
     game.setPeaceful(saved.peaceful);
     game.setDifficulty(saved.difficulty);
     if (saved.random) |random| game.setRandomState(random) else game.seedRandom(world.terrain.seed);
-    if (game.mode == .creative) player.setFlying(saved.flying);
+    if (game.seat().mode == .creative) player.setFlying(saved.flying);
 }
 
 /// On the terrain near the origin, away from cave entrances.
@@ -3202,7 +3203,7 @@ fn actionPressed(self: *App, action: controls.Action) void {
         .throw_item => self.queue(.throw),
         .inventory => self.queue(.open_inventory),
         .toggle_fly => self.queue(.toggle_fly),
-        .toggle_mode => self.queue(.{ .set_mode = if (game.mode == .creative) .survival else .creative }),
+        .toggle_mode => self.queue(.{ .set_mode = if (game.seat().mode == .creative) .survival else .creative }),
         .toggle_peaceful => self.queue(.{ .set_peaceful = !game.peaceful }),
         .camera_view => self.setView(self.settings.camera_view.next()),
         .camera_lock => if (self.orbiting()) {
@@ -3330,13 +3331,13 @@ const no_rect: widgets.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
 
 /// What the banner says the changes of.
 const Modes = struct {
-    mode: @FieldType(Game, "mode"),
+    mode: Game.Mode,
     peaceful: bool,
     flying: bool,
 
     fn of(game: *const Game) Modes {
         return .{
-            .mode = game.mode,
+            .mode = game.seatConst().mode,
             .peaceful = game.peaceful,
             .flying = game.bodyConst().flying,
         };
@@ -3374,7 +3375,7 @@ fn drawControls(self: *App, batch: *sprites.Batch, ui: *widgets.Ui, height: f32)
         .orbit = orbit,
         .build = self.orbit.mode == .build,
         .locked = self.orbit.locked,
-        .creative = self.game.mode == .creative,
+        .creative = self.game.seat().mode == .creative,
         .flying = self.game.bodyConst().flying,
         .shown = self.settings.controls_help,
     });
@@ -3390,7 +3391,7 @@ fn drawPlanHud(
     width: f32,
     height: f32,
 ) void {
-    const inventory = &self.game.inventory;
+    const inventory = &self.game.seat().inventory;
     var kinds_buf: [@import("game.zig").Inventory.size]ItemId = undefined;
     const kinds = hud.blockKinds(inventory, &kinds_buf);
     hud.palette(
@@ -3449,7 +3450,7 @@ fn drawPlanHud(
         self.plan_scroll,
         needs,
         inventory,
-        self.game.mode == .creative,
+        self.game.seat().mode == .creative,
     );
 }
 
@@ -3496,7 +3497,7 @@ fn closeCommandLine(self: *App) void {
 /// to someone's game, whose answer comes back to `applyCommandResult`. With `travel`,
 /// the player is taken to whatever `/locate` finds.
 fn submitCommand(self: *App, line: []const u8, travel: bool) void {
-    const creative = self.game.mode == .creative;
+    const creative = self.game.seat().mode == .creative;
     self.travel_pending = travel;
     if (self.session) |session| if (!session.isHost()) {
         session.sendCommand(line, creative);

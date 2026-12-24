@@ -1,6 +1,7 @@
 //! The game's entities, all in one registry (ecs.zig) that `Game` owns:
 //!
-//! - the player: `Body` + `Health` + `Hunger`, whose handle `Game` keeps (Game.zig), and
+//! - players: `Body` + `Health` + `Hunger` + `Seat`, the local one's handle kept by
+//!   `Game` (Game.zig), and
 //!   a `Route` while they go somewhere they were told to (Orders.zig)
 //! - shades: `Body` + `Shade` + `Health` + `Lifetime`, and a `Route` while they go
 //!   around something (Mobs.zig)
@@ -24,6 +25,8 @@ pub const Shade = @import("Mobs.zig").Shade;
 pub const Item = @import("Items.zig").Item;
 pub const Chest = Containers.Chest;
 pub const Furnace = Containers.Furnace;
+/// A player's mode, inventory and open screen (Game.zig).
+pub const Seat = @import("Game.zig").Seat;
 
 /// Health points out of `max`, and the red flash and stagger after being hurt.
 pub const Health = struct {
@@ -105,4 +108,5 @@ pub const Registry = ecs.Registry(.{
     Item,
     Chest,
     Furnace,
+    Seat,
 });

@@ -160,34 +160,45 @@ pub const Events = struct {
     died: bool = false,
 };
 
+/// A player's own part of the game, next to their `Body`, `Health` and `Hunger`: their
+/// mode, inventory and what they are doing with it. Every player has one, the local
+/// player and, on a host, each joined player.
+pub const Seat = struct {
+    mode: Mode = .survival,
+    inventory: Inventory = .{},
+    /// counts down after the player hits something
+    attack_timer: f32 = 0,
+    /// position of the chest or furnace whose screen is open
+    container: ?[3]i32 = null,
+    mining: ?Mining = null,
+    /// the break button is down (`tick`'s `break_start` until `break_stop`): survival digs
+    break_held: bool = false,
+    screen: ?Screen = null,
+    /// the crafting grid, row by row, `screen.gridWidth()` wide
+    craft: [9]Stack = @splat(.{}),
+    /// the stack carried by the mouse in a screen
+    cursor: Stack = .{},
+};
+
 allocator: Allocator,
-mode: Mode = .survival,
 /// no shades: none spawn and any around are gone (survival is otherwise unchanged)
 peaceful: bool = false,
 difficulty: Difficulty = .medium,
-inventory: Inventory = .{},
-/// the player, shades, dropped items, chests and furnaces (entities.zig)
+/// the players, shades, dropped items, chests and furnaces (entities.zig)
 registry: Registry,
-/// the player's entity: a `Body`, a `Health` and a `Hunger`; it is never destroyed
+/// the player acted for: the local player's entity, or while `tickPlayer` runs for
+/// another player, theirs. `body`, `health`, `seat` and the rest are this player's.
+/// A `Body`, a `Health`, a `Hunger` and a `Seat`
 player: Entity,
+/// the player at this game's window, which is never destroyed; null on a dedicated
+/// server
+local: ?Entity,
 mobs: Mobs = .{},
-/// finds the ways for every `Route` (Route.zig), the player's and the shades'
+/// finds the ways for every `Route` (Route.zig), the players' and the shades'
 finder: Finder = .{},
-/// counts down after the player hits something
-attack_timer: f32 = 0,
 containers: Containers = .{},
-/// position of the chest or furnace whose screen is open
-container: ?[3]i32 = null,
-mining: ?Mining = null,
-/// the break button is down (`tick`'s `break_start` until `break_stop`): survival digs
-break_held: bool = false,
-/// where the player comes back after dying
+/// where players come back after dying
 spawn: Pos,
-screen: ?Screen = null,
-/// the crafting grid, row by row, `screen.gridWidth()` wide
-craft: [9]Stack = @splat(.{}),
-/// the stack carried by the mouse in a screen
-cursor: Stack = .{},
 rng: std.Random.DefaultPrng,
 
 /// A game with the player standing at `spawn`.
@@ -198,10 +209,12 @@ pub fn init(allocator: Allocator, spawn: Pos) !Game {
     _ = try registry.emplace(Body, player, .init(spawn));
     _ = try registry.emplace(Health, player, .full(max_health));
     _ = try registry.emplace(Hunger, player, .{ .points = max_hunger });
+    _ = try registry.emplace(Seat, player, .{});
     return .{
         .allocator = allocator,
         .registry = registry,
         .player = player,
+        .local = player,
         .spawn = spawn,
         .rng = .init(0x5eed),
     };
@@ -233,7 +246,7 @@ pub fn setRandomState(self: *Game, state: RandomState) void {
 /// whether two games came out the same (`zig build replay`, `--record-input`).
 pub fn digest(self: *const Game) u64 {
     var hash: std.hash.Wyhash = .init(0);
-    for (self.inventory.slots ++ self.inventory.armor) |slot| {
+    for (self.seatConst().inventory.slots ++ self.seatConst().inventory.armor) |slot| {
         hash.update(std.mem.asBytes(&@backingInt(slot.item)));
         hash.update(std.mem.asBytes(&slot.count));
         hash.update(std.mem.asBytes(&slot.durability));
@@ -274,6 +287,16 @@ pub fn route(self: *const Game) ?*const Route {
     return self.registry.storageConst(Route).getConst(self.player);
 }
 
+/// The player's own state: their mode, inventory and open screen. Good until a seat is
+/// next added or removed (a player joining or leaving).
+pub fn seat(self: *Game) *Seat {
+    return self.registry.get(Seat, self.player);
+}
+
+pub fn seatConst(self: *const Game) *const Seat {
+    return self.registry.storageConst(Seat).getConst(self.player).?;
+}
+
 pub fn health(self: *Game) *Health {
     return self.registry.get(Health, self.player);
 }
@@ -291,11 +314,11 @@ pub fn hungerConst(self: *const Game) *const Hunger {
 }
 
 pub fn setMode(self: *Game, mode: Mode) void {
-    self.mode = mode;
-    self.mining = null;
+    self.seat().mode = mode;
+    self.seat().mining = null;
     switch (mode) {
         .survival => self.body().setFlying(false),
-        .creative => self.inventory.fillEmpty(),
+        .creative => self.seat().inventory.fillEmpty(),
     }
 }
 
@@ -310,28 +333,43 @@ pub fn setPeaceful(self: *Game, peaceful: bool) void {
 }
 
 /// One fixed step, after the player's: shades and dropped items running out of time,
-/// fall damage, dropped items, healing, dying. `world` as for `Items.step`.
+/// fall damage, dropped items, healing, dying. `world` as for `Items.step`. With more
+/// than one player, `stepEntities` once and `stepPlayer` for each.
 pub fn step(self: *Game, world: anytype, dt: f64) Events {
-    var events: Events = .{};
-    // first, since a shade going can move the player's body; nothing after adds or
+    self.stepEntities(world, dt);
+    return self.stepPlayer(dt);
+}
+
+/// One fixed step of what isn't anyone's: shades and dropped items running out of time,
+/// dropped items falling, furnaces burning. `world` as for `Items.step`.
+pub fn stepEntities(self: *Game, world: anytype, dt: f64) void {
+    // first, since a shade going can move a player's body; nothing after adds or
     // removes a body
     entities.expire(&self.registry, @floatCast(dt));
+    Items.step(&self.registry, world, dt);
+    Containers.step(&self.registry, @floatCast(dt));
+}
+
+/// One fixed step of the player acted for (`player`), after they moved: fall damage,
+/// picking up dropped items, hunger, healing, dying.
+pub fn stepPlayer(self: *Game, dt: f64) Events {
+    var events: Events = .{};
     const player = self.body();
     const hp = self.health();
     const food = self.hunger();
-    if (player.takeLanding()) |fall| {
-        if (self.mode == .survival and fall > safe_fall) self.hurt(@intFromFloat(@ceil(fall - safe_fall)));
-    }
-    Items.step(&self.registry, world, dt);
-    Containers.step(&self.registry, @floatCast(dt));
-    events.picked = Items.collect(&self.registry, player, &self.inventory);
-
+    const own = self.seat();
     const seconds: f32 = @floatCast(dt);
+    own.attack_timer = @max(own.attack_timer - seconds, 0);
+    if (player.takeLanding()) |fall| {
+        if (own.mode == .survival and fall > safe_fall) self.hurt(@intFromFloat(@ceil(fall - safe_fall)));
+    }
+    events.picked = Items.collect(&self.registry, player, &own.inventory);
+
     hp.tick(seconds);
-    if (self.mode == .survival and self.difficulty == .easy) {
+    if (own.mode == .survival and self.difficulty == .easy) {
         food.points = max_hunger;
         food.exhaustion = 0;
-    } else if (self.mode == .survival and !player.flying) {
+    } else if (own.mode == .survival and !player.flying) {
         const d = player.motion.moved();
         const moved: f32 = @floatCast(@sqrt(d[0] * d[0] + d[2] * d[2]));
         const speed = moved / seconds;
@@ -345,7 +383,7 @@ pub fn step(self: *Game, world: anytype, dt: f64) Events {
     if (hp.dead()) {
         self.respawn();
         events.died = true;
-    } else if (self.mode != .survival) {
+    } else if (own.mode != .survival) {
         food.regen_timer = 0;
     } else if (!hp.isFull() and food.points >= regen_hunger) {
         food.regen_timer += seconds;
@@ -364,29 +402,87 @@ pub fn step(self: *Game, world: anytype, dt: f64) Events {
     return events;
 }
 
-/// One fixed step of the shades (Mobs.zig), after the player's: they spawn, chase and
-/// hit in survival unless peaceful. `world` as for `Mobs.step`; `daylight` 0 at night to 1 by day.
+/// the most players a game has: the host and everyone joined
+pub const max_players = 32;
+
+/// One fixed step of the shades (Mobs.zig), after the players': they spawn, chase and
+/// hit players in survival unless peaceful. `world` as for `Mobs.step`; `daylight` 0 at
+/// night to 1 by day.
 pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
-    self.attack_timer = @max(self.attack_timer - @as(f32, @floatCast(dt)), 0);
-    const ev = try self.mobs.step(
+    var targets: [max_players]Mobs.Target = undefined;
+    var who: [max_players]Entity = undefined;
+    var n: usize = 0;
+    {
+        var it = self.registry.view(.{ Seat, Body });
+        while (it.next()) |e| {
+            if (n == max_players) break;
+            targets[n] = .{
+                .body = it.get(Body, e).*,
+                .hostile = it.get(Seat, e).mode == .survival and !self.peaceful,
+            };
+            who[n] = e;
+            n += 1;
+        }
+    }
+    var events: [max_players]Mobs.Events = @splat(.{});
+    try self.mobs.stepAround(
         &self.registry,
         &self.finder,
         world,
-        self.body().*,
-        self.mode == .survival and !self.peaceful,
+        targets[0..n],
         .{ .daylight = daylight },
         dt,
+        events[0..n],
     );
-    if (ev.damage == 0) return;
-    const damage = if (self.difficulty == .hard)
-        @as(u32, @intFromFloat(@ceil(@as(f32, @floatFromInt(ev.damage)) * hard_damage)))
-    else
-        ev.damage;
-    self.hurt(self.inventory.absorb(damage));
-    // shades spawning or going away may have moved the player's body
-    const player = self.body();
-    player.motion.velocity += ev.knock;
-    player.on_ground = false;
+    const acting = self.player;
+    defer self.player = acting;
+    for (who[0..n], events[0..n]) |e, ev| {
+        if (ev.damage == 0) continue;
+        self.player = e;
+        const damage = if (self.difficulty == .hard)
+            @as(u32, @intFromFloat(@ceil(@as(f32, @floatFromInt(ev.damage)) * hard_damage)))
+        else
+            ev.damage;
+        self.hurt(self.seat().inventory.absorb(damage));
+        // shades spawning or going away may have moved the player's body
+        const player = self.body();
+        player.motion.velocity += ev.knock;
+        player.on_ground = false;
+    }
+}
+
+/// One fixed step of the world without a player of its own (a dedicated server), or
+/// between the players' steps: `stepEntities`, then `stepMobs`.
+pub fn stepWorld(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
+    self.stepEntities(world, dt);
+    try self.stepMobs(world, daylight, dt);
+}
+
+/// Adds a player at `at`, in `mode`, with a full health and stomach and nothing
+/// carried, for a player joining. They're acted for with `tickPlayer`.
+pub fn addPlayer(self: *Game, at: Pos, mode: Mode) !Entity {
+    const e = try self.registry.create();
+    errdefer self.registry.destroy(e);
+    var body_init: Body = .init(at);
+    body_init.setFlying(false);
+    _ = try self.registry.emplace(Body, e, body_init);
+    _ = try self.registry.emplace(Health, e, .full(max_health));
+    _ = try self.registry.emplace(Hunger, e, .{ .points = max_hunger });
+    _ = try self.registry.emplace(Seat, e, .{ .mode = mode });
+    if (mode == .creative) self.registry.get(Seat, e).inventory.fillEmpty();
+    return e;
+}
+
+/// Takes away a player who left. Not the local one.
+pub fn removePlayer(self: *Game, e: Entity) void {
+    std.debug.assert(self.local == null or !self.local.?.eql(e));
+    if (self.player.eql(e)) self.player = self.local orelse e;
+    self.registry.destroy(e);
+}
+
+/// How many players there are.
+pub fn playerCount(self: *const Game) usize {
+    return self.registry.len(Seat);
 }
 
 /// What happened in a `tick`, for the sounds.
@@ -448,9 +544,9 @@ pub fn applyCommands(self: *Game, in: input.TickInput) !Presses {
     for (in.commands()) |command| switch (command) {
         .break_start => {
             presses.clicked = true;
-            self.break_held = true;
+            self.seat().break_held = true;
         },
-        .break_stop => self.break_held = false,
+        .break_stop => self.seat().break_held = false,
         .place => presses.use = true,
         .pick => presses.pick = true,
         .throw => presses.throw = true,
@@ -459,22 +555,22 @@ pub fn applyCommands(self: *Game, in: input.TickInput) !Presses {
             presses.build_count += 1;
         },
         .select_slot => |slot| if (slot < Inventory.hotbar) {
-            self.inventory.selected = slot;
+            self.seat().inventory.selected = slot;
         },
-        .scroll => |dir| self.inventory.scroll(dir),
-        .open_inventory => if (self.screen == null) self.openScreen(.inventory),
-        .toggle_fly => if (self.mode == .creative) self.body().setFlying(!self.body().flying),
+        .scroll => |dir| self.seat().inventory.scroll(dir),
+        .open_inventory => if (self.seat().screen == null) self.openScreen(.inventory),
+        .toggle_fly => if (self.seat().mode == .creative) self.body().setFlying(!self.body().flying),
         .set_mode => |mode| self.setMode(mode),
         .set_peaceful => |on| self.setPeaceful(on),
         .set_difficulty => |difficulty| self.setDifficulty(difficulty),
-        .set_flying => |on| if (self.mode == .creative) self.body().setFlying(on),
+        .set_flying => |on| if (self.seat().mode == .creative) self.body().setFlying(on),
         .set_slot => |set| if (set.slot < Inventory.hotbar) {
-            self.inventory.slots[set.slot] = .of(set.item, 1);
+            self.seat().inventory.slots[set.slot] = .of(set.item, 1);
         },
-        .click_slot => |click| if (self.screen != null) {
+        .click_slot => |click| if (self.seat().screen != null) {
             self.clickSlot(click.slot, click.button, click.shift);
         },
-        .close_screen => if (self.screen != null) {
+        .close_screen => if (self.seat().screen != null) {
             try self.closeScreen(math.fromDirection(in.yaw, in.pitch));
             presses.closed_screen = true;
         },
@@ -483,7 +579,7 @@ pub fn applyCommands(self: *Game, in: input.TickInput) !Presses {
             const flying = player.flying;
             player.* = .init(to);
             player.setFlying(flying);
-            self.mining = null;
+            self.seat().mining = null;
         },
     };
     return presses;
@@ -504,26 +600,78 @@ pub fn tick(
     var events: TickEvents = .{};
     const presses = try self.applyCommands(in);
     events.closed_screen = presses.closed_screen;
-    const clicked = presses.clicked;
-    const use_held = presses.use;
-    const pick_target = presses.pick;
-    const throw_held = presses.throw;
-
-    var move = in.move;
-    move.sprint = move.sprint and self.canSprint();
     const health_before = self.health().points;
-    self.body().step(world, move, in.yaw, in.pitch, dt);
+    self.moveBy(world, in, dt);
     const stepped = self.step(world, dt);
     events.picked = stepped.picked > 0;
     events.died = stepped.died;
     try self.stepMobs(world, daylight, dt);
     events.hurt = events.died or self.health().points < health_before;
+    try self.act(world, in, presses, dt, &events);
+    return events;
+}
 
-    // what the player looks at once moved; a screen open stops them doing anything there
-    if (self.screen != null) {
-        self.break_held = false;
+/// One fixed step of player `who` alone with their `in`put, as `tick` steps the local
+/// player but without the world's part (`stepWorld`), which runs once for everyone:
+/// for a host moving a joined player by their steps.
+pub fn tickPlayer(
+    self: *Game,
+    world: anytype,
+    who: Entity,
+    in: input.TickInput,
+    dt: f64,
+) !TickEvents {
+    const acting = self.player;
+    self.player = who;
+    defer self.player = acting;
+    var events: TickEvents = .{};
+    const presses = try self.applyCommands(in);
+    events.closed_screen = presses.closed_screen;
+    const health_before = self.health().points;
+    self.moveBy(world, in, dt);
+    const stepped = self.stepPlayer(dt);
+    events.picked = stepped.picked > 0;
+    events.died = stepped.died;
+    events.hurt = events.died or self.health().points < health_before;
+    try self.act(world, in, presses, dt, &events);
+    return events;
+}
+
+/// Only the commands of a step for player `who` (`applyCommands`), as `tickPlayer` for
+/// a step that waits for the world to load.
+pub fn commandsFor(self: *Game, who: Entity, in: input.TickInput) !Presses {
+    const acting = self.player;
+    self.player = who;
+    defer self.player = acting;
+    return self.applyCommands(in);
+}
+
+/// The player acted for moves by `in`.
+fn moveBy(self: *Game, world: anytype, in: input.TickInput, dt: f64) void {
+    var movement = in.move;
+    movement.sprint = movement.sprint and self.canSprint();
+    self.body().step(world, movement, in.yaw, in.pitch, dt);
+}
+
+/// What the player acted for does at what they look at once moved: breaking, placing,
+/// picking, throwing and hitting, by the `presses` of `in`.
+fn act(
+    self: *Game,
+    world: anytype,
+    in: input.TickInput,
+    presses: Presses,
+    dt: f64,
+    events: *TickEvents,
+) !void {
+    const clicked = presses.clicked;
+    const use_held = presses.use;
+    const pick_target = presses.pick;
+    const throw_held = presses.throw;
+    // a screen open stops them doing anything there
+    if (self.seat().screen != null) {
+        self.seat().break_held = false;
         _ = try self.dig(world, null, false, false, @floatCast(dt));
-        return events;
+        return;
     }
     const eye = self.body().eye(1);
     const forward = math.fromDirection(in.yaw, in.pitch);
@@ -532,13 +680,13 @@ pub fn tick(
     if (self.mobAt(eye, forward, block_reach)) |mob| {
         if (target == null or mob.distance < target.?.distance) {
             target = null;
-            if (clicked and mob.distance <= attack_reach and self.attack_timer == 0) {
+            if (clicked and mob.distance <= attack_reach and self.seat().attack_timer == 0) {
                 try self.attack(mob.entity, forward);
                 events.hit = true;
             }
         }
     }
-    events.dug = try self.dig(world, target, self.break_held, clicked, @floatCast(dt));
+    events.dug = try self.dig(world, target, self.seat().break_held, clicked, @floatCast(dt));
     if (use_held and !events.dug) {
         const fed = .{ self.hunger().points, self.health().points };
         events.placed = try self.use(world, target);
@@ -549,7 +697,6 @@ pub fn tick(
     }
     if (pick_target) if (target) |hit| self.pick(hit);
     if (throw_held) try self.throwHeld(forward);
-    return events;
 }
 
 /// The shade the player looks at from `origin` along `dir` (unit length), within `reach`.
@@ -572,12 +719,12 @@ pub fn drawEntities(
 /// The player hits `shade` with the held item, the way it looks (`forward`):
 /// harder with a sword, which wears like a tool does. A shade killed drops some coal.
 pub fn attack(self: *Game, shade: Entity, forward: math.Vec3) !void {
-    if (self.attack_timer > 0) return;
-    self.attack_timer = attack_cooldown;
-    self.mining = null;
+    if (self.seat().attack_timer > 0) return;
+    self.seat().attack_timer = attack_cooldown;
+    self.seat().mining = null;
     const tool = self.heldTool();
-    const damage: u8 = if (self.mode == .creative) Mobs.max_health else if (tool) |t| t.attack() else item.hand_attack;
-    if (tool != null and self.mode == .survival) self.wearHeld();
+    const damage: u8 = if (self.seat().mode == .creative) Mobs.max_health else if (tool) |t| t.attack() else item.hand_attack;
+    if (tool != null and self.seat().mode == .survival) self.wearHeld();
     self.exhaust(exhaustion_dig);
     const at = Mobs.hit(&self.registry, shade, damage, forward) orelse return;
     const coal = self.rng.random().uintAtMost(u8, shade_coal);
@@ -605,14 +752,14 @@ fn exhaust(self: *Game, amount: f32) void {
 
 /// Whether the player may sprint: always in creative, in survival unless too hungry.
 pub fn canSprint(self: *const Game) bool {
-    return self.mode == .creative or self.hungerConst().points > sprint_hunger;
+    return self.seatConst().mode == .creative or self.hungerConst().points > sprint_hunger;
 }
 
 /// Eats one of the held food in survival, if it would fill some hunger or give back
 /// some health. Returns whether it did.
 pub fn eat(self: *Game) bool {
-    if (self.mode != .survival) return false;
-    const id = self.inventory.held() orelse return false;
+    if (self.seat().mode != .survival) return false;
+    const id = self.seat().inventory.held() orelse return false;
     const food = id.food() orelse return false;
     const hp = self.health();
     const stomach = self.hunger();
@@ -620,7 +767,7 @@ pub fn eat(self: *Game) bool {
     if (stomach.points >= max_hunger and !heals) return false;
     stomach.points = @min(max_hunger, stomach.points + food.hunger);
     hp.heal(food.health);
-    _ = self.inventory.takeOne();
+    _ = self.seat().inventory.takeOne();
     return true;
 }
 
@@ -634,7 +781,7 @@ fn respawn(self: *Game) void {
     self.body().* = .init(self.spawn);
     self.health().points = max_health;
     self.hunger().* = .{ .points = max_hunger };
-    self.mining = null;
+    self.seat().mining = null;
 }
 
 /// The chests, furnaces and dropped items, as saved in `entities.dat`: the containers
@@ -666,12 +813,12 @@ pub fn dig(
     dt: f32,
 ) !bool {
     const hit = target orelse {
-        self.mining = null;
+        self.seat().mining = null;
         return false;
     };
     const b = hit.block;
-    if (self.mode == .creative) {
-        self.mining = null;
+    if (self.seat().mode == .creative) {
+        self.seat().mining = null;
         if (!clicked) return false;
         try world.setBlock(b[0], b[1], b[2], .air);
         try self.spillContainer(b);
@@ -679,20 +826,20 @@ pub fn dig(
         return true;
     }
     if (!held) {
-        self.mining = null;
+        self.seat().mining = null;
         return false;
     }
     var mining: Mining = .{ .block = b };
-    if (self.mining) |m| {
+    if (self.seat().mining) |m| {
         if (std.meta.eql(m.block, b)) mining = m;
     }
     const tool = self.heldTool();
     mining.progress += dt / breakTime(hit.id, tool);
     if (mining.progress < 1) {
-        self.mining = mining;
+        self.seat().mining = mining;
         return false;
     }
-    self.mining = null;
+    self.seat().mining = null;
     try world.setBlock(b[0], b[1], b[2], .air);
     try self.spillContainer(b);
     try self.uprootAbove(world, b);
@@ -718,7 +865,7 @@ fn uprootAbove(self: *Game, world: anytype, b: [3]i32) !void {
     const id = world.getBlock(above[0], above[1], above[2]) orelse return;
     if (!id.isPlant()) return;
     try world.setBlock(above[0], above[1], above[2], .air);
-    if (self.mode == .creative) return;
+    if (self.seat().mode == .creative) return;
     if (ItemId.dropOf(id)) |drop| try self.dropAt(above, .of(drop, 1));
 }
 
@@ -735,8 +882,8 @@ fn dropAt(self: *Game, b: [3]i32, stack: Stack) !void {
 fn spillContainer(self: *Game, b: [3]i32) !void {
     const entity = self.containers.take(b) orelse return;
     defer self.registry.destroy(entity);
-    if (self.container) |open| {
-        if (std.meta.eql(open, b)) self.container = null;
+    if (self.seat().container) |open| {
+        if (std.meta.eql(open, b)) self.seat().container = null;
     }
     // spawning items doesn't move the container's slots
     for (Containers.slots(&self.registry, entity)) |stack| {
@@ -745,13 +892,13 @@ fn spillContainer(self: *Game, b: [3]i32) !void {
 }
 
 fn heldTool(self: *const Game) ?Tool {
-    const id = self.inventory.held() orelse return null;
+    const id = self.seatConst().inventory.held() orelse return null;
     return id.tool();
 }
 
 /// One use off the held tool, which breaks when it's worn out.
 fn wearHeld(self: *Game) void {
-    const slot = self.inventory.selectedSlot();
+    const slot = self.seat().inventory.selectedSlot();
     slot.durability -|= 1;
     if (slot.durability == 0) slot.* = .{};
 }
@@ -778,7 +925,7 @@ fn fits(id: BlockId, tool: ?Tool) bool {
 
 /// The crack stage (0..`Tile.crack_stages`) of the block being broken, if any.
 pub fn crack(self: *const Game) ?struct { block: [3]i32, stage: usize } {
-    const m = self.mining orelse return null;
+    const m = self.seatConst().mining orelse return null;
     return .{ .block = m.block, .stage = @intFromFloat(m.progress * 10) };
 }
 
@@ -790,7 +937,7 @@ pub fn use(self: *Game, world: anytype, target: ?raycast.Hit) !bool {
         if (hit.id == .crafting_table or Containers.Kind.of(hit.id) != null) return self.place(world, hit);
     }
     if (self.eat()) return false;
-    if (self.inventory.wear(self.inventory.selected)) return false;
+    if (self.seat().inventory.wear(self.seat().inventory.selected)) return false;
     return self.place(world, target orelse return false);
 }
 
@@ -805,7 +952,7 @@ pub fn place(self: *Game, world: anytype, hit: raycast.Hit) !bool {
     if (Containers.Kind.of(hit.id)) |kind| {
         // one placed before containers had contents (or lost with a damaged save) starts empty
         _ = try self.containers.getOrCreate(&self.registry, hit.block, hit.id);
-        self.container = hit.block;
+        self.seat().container = hit.block;
         self.openScreen(switch (kind) {
             .chest => .chest,
             .furnace => .furnace,
@@ -813,15 +960,24 @@ pub fn place(self: *Game, world: anytype, hit: raycast.Hit) !bool {
         return false;
     }
     if (std.meta.eql(hit.normal, .{ 0, 0, 0 })) return false;
-    const id = (self.inventory.held() orelse return false).block() orelse return false;
+    const id = (self.seat().inventory.held() orelse return false).block() orelse return false;
     // grass and flowers make way, like air
     const p = if (hit.id.isPlant()) hit.block else hit.adjacent();
     if (world.getBlock(p[0], p[1], p[2]) == null) return false;
     if (id.isPlant() and !onSoil(world, p)) return false;
-    if (id.isSolid() and self.body().intersectsBlock(p[0], p[1], p[2])) return false;
+    if (id.isSolid() and self.anyoneIn(p)) return false;
     try self.putBlock(world, p, id);
-    if (self.mode == .survival) _ = self.inventory.takeOne();
+    if (self.seat().mode == .survival) _ = self.seat().inventory.takeOne();
     return true;
+}
+
+/// Whether any player stands in block `p`.
+fn anyoneIn(self: *const Game, p: [3]i32) bool {
+    var it = self.registry.viewConst(.{ Seat, Body });
+    while (it.next()) |e| {
+        if (it.get(Body, e).intersectsBlock(p[0], p[1], p[2])) return true;
+    }
+    return false;
 }
 
 fn putBlock(self: *Game, world: anytype, p: [3]i32, id: BlockId) !void {
@@ -854,7 +1010,7 @@ pub const BuildCheck = enum {
 /// `world.getBlock(x, y, z) ?BlockId`, null where it isn't loaded, which is too far.
 pub fn checkBuild(self: *const Game, world: anytype, cell: [3]i32, what: ItemId) BuildCheck {
     const id = what.block() orelse return .no_item;
-    if (self.inventory.countOf(what) == 0) return .no_item;
+    if (self.seatConst().inventory.countOf(what) == 0) return .no_item;
     const there = world.getBlock(cell[0], cell[1], cell[2]) orelse return .too_far;
     // like air, water, grass and flowers make way
     if (there != .air and there != .water and !there.isPlant()) return .occupied;
@@ -873,7 +1029,7 @@ pub fn checkBuild(self: *const Game, world: anytype, cell: [3]i32, what: ItemId)
     } else return .no_support;
     const player = self.bodyConst();
     if (cellDistance(player.eye(1), cell) > block_reach) return .too_far;
-    if (id.isSolid() and player.intersectsBlock(cell[0], cell[1], cell[2])) return .in_player;
+    if (id.isSolid() and self.anyoneIn(cell)) return .in_player;
     return .ok;
 }
 
@@ -895,7 +1051,7 @@ pub fn cellDistance(eye: Pos, cell: [3]i32) f64 {
 pub fn build(self: *Game, world: anytype, cell: [3]i32, what: ItemId) !bool {
     if (self.checkBuild(world, cell, what) != .ok) return false;
     try self.putBlock(world, cell, what.block().?);
-    if (self.mode == .survival) _ = self.inventory.takeOneOf(what);
+    if (self.seat().mode == .survival) _ = self.seat().inventory.takeOneOf(what);
     return true;
 }
 
@@ -904,22 +1060,22 @@ pub fn build(self: *Game, world: anytype, cell: [3]i32, what: ItemId) !bool {
 pub fn useCell(self: *const Game, hit: raycast.Hit) [3]i32 {
     if (hit.id == .crafting_table or Containers.Kind.of(hit.id) != null) return hit.block;
     if (hit.id.isPlant()) return hit.block;
-    const stack = self.inventory.slots[self.inventory.selected];
+    const stack = self.seatConst().inventory.slots[self.seatConst().inventory.selected];
     if (stack.count == 0 or stack.item.block() == null) return hit.block;
     return hit.adjacent();
 }
 
 /// Creative's pick block: the targeted block into the hotbar.
 pub fn pick(self: *Game, hit: raycast.Hit) void {
-    if (self.mode == .creative) self.inventory.pick(.fromBlock(hit.id));
+    if (self.seat().mode == .creative) self.seat().inventory.pick(.fromBlock(hit.id));
 }
 
 /// Throws one of the selected item the way the player looks.
 pub fn throwHeld(self: *Game, forward: math.Vec3) !void {
-    var one = self.inventory.selectedSlot().*;
+    var one = self.seat().inventory.selectedSlot().*;
     if (one.count == 0) return;
     one.count = 1;
-    if (self.mode == .survival) _ = self.inventory.takeOne();
+    if (self.seat().mode == .survival) _ = self.seat().inventory.takeOne();
     try self.throwStack(forward, one);
 }
 
@@ -931,50 +1087,50 @@ fn throwStack(self: *Game, forward: math.Vec3, stack: Stack) !void {
 }
 
 pub fn openScreen(self: *Game, screen: Screen) void {
-    self.screen = screen;
-    self.mining = null;
-    self.break_held = false;
+    self.seat().screen = screen;
+    self.seat().mining = null;
+    self.seat().break_held = false;
 }
 
 /// Closes the open screen, putting what's in the crafting grid and on the cursor back
 /// in the inventory; what doesn't fit is thrown out in front of the player.
 pub fn closeScreen(self: *Game, forward: math.Vec3) !void {
-    self.screen = null;
-    for (self.craft ++ [1]Stack{self.cursor}) |stack| {
+    self.seat().screen = null;
+    for (self.seat().craft ++ [1]Stack{self.seat().cursor}) |stack| {
         if (stack.count == 0) continue;
         var left = stack;
-        left.count = self.inventory.addStack(stack);
+        left.count = self.seat().inventory.addStack(stack);
         if (left.count > 0) try self.throwStack(forward, left);
     }
-    self.craft = @splat(.{});
-    self.cursor = .{};
-    self.container = null;
+    self.seat().craft = @splat(.{});
+    self.seat().cursor = .{};
+    self.seat().container = null;
 }
 
 /// The slots of the open chest or furnace; empty when none is open.
 pub fn containerSlots(self: *Game) []Stack {
-    const pos = self.container orelse return &.{};
+    const pos = self.seat().container orelse return &.{};
     const entity = self.containers.get(pos) orelse return &.{};
     return Containers.slots(&self.registry, entity);
 }
 
 /// The open furnace, if a furnace is open.
 pub fn openFurnace(self: *Game) ?*Furnace {
-    const pos = self.container orelse return null;
+    const pos = self.seat().container orelse return null;
     const entity = self.containers.get(pos) orelse return null;
     return self.registry.tryGet(Furnace, entity);
 }
 
 /// The open screen's crafting grid.
 pub fn grid(self: *Game) []Stack {
-    const screen = self.screen orelse return self.craft[0..0];
+    const screen = self.seat().screen orelse return self.seat().craft[0..0];
     const w = screen.gridWidth();
-    return self.craft[0 .. w * w];
+    return self.seat().craft[0 .. w * w];
 }
 
 /// What the crafting grid makes, if anything.
 pub fn craftResult(self: *Game) ?Stack {
-    const screen = self.screen orelse return null;
+    const screen = self.seat().screen orelse return null;
     return crafting.match(self.grid(), screen.gridWidth());
 }
 
@@ -985,30 +1141,30 @@ pub fn clickSlot(self: *Game, slot: SlotRef, button: Inventory.Button, shift: bo
         .inventory => |i| {
             if (shift) {
                 if (self.moveToContainer(i)) return;
-                if (self.screen == .inventory and self.inventory.wear(i)) return;
-                self.inventory.quickMove(i);
+                if (self.seat().screen == .inventory and self.seat().inventory.wear(i)) return;
+                self.seat().inventory.quickMove(i);
             } else {
-                Inventory.click(&self.inventory.slots[i], &self.cursor, button);
+                Inventory.click(&self.seat().inventory.slots[i], &self.seat().cursor, button);
             }
         },
         .craft => |i| {
             const s = &self.grid()[i];
             if (shift) {
-                s.count = self.inventory.addStack(s.*);
+                s.count = self.seat().inventory.addStack(s.*);
                 if (s.count == 0) s.* = .{};
             } else {
-                Inventory.click(s, &self.cursor, button);
+                Inventory.click(s, &self.seat().cursor, button);
             }
         },
         .result => self.takeResult(shift),
         .armor => |i| {
-            const s = &self.inventory.armor[i];
+            const s = &self.seat().inventory.armor[i];
             if (shift) {
-                s.count = self.inventory.addStack(s.*);
+                s.count = self.seat().inventory.addStack(s.*);
                 if (s.count == 0) s.* = .{};
-            } else if (self.cursor.count == 0 or Inventory.fitsArmor(self.cursor, i)) {
+            } else if (self.seat().cursor.count == 0 or Inventory.fitsArmor(self.seat().cursor, i)) {
                 // one piece at most: swap with the cursor
-                std.mem.swap(Stack, s, &self.cursor);
+                std.mem.swap(Stack, s, &self.seat().cursor);
             }
         },
         .container => |i| {
@@ -1017,22 +1173,22 @@ pub fn clickSlot(self: *Game, slot: SlotRef, button: Inventory.Button, shift: bo
             const s = &slots[i];
             const is_furnace = self.openFurnace() != null;
             if (shift) {
-                s.count = self.inventory.addStack(s.*);
+                s.count = self.seat().inventory.addStack(s.*);
                 if (s.count == 0) s.* = .{};
             } else if (is_furnace and i == Furnace.output) {
-                takeAll(s, &self.cursor);
-            } else if (is_furnace and i == Furnace.fuel and self.cursor.count > 0 and !smelting.isFuel(self.cursor.item)) {
+                takeAll(s, &self.seat().cursor);
+            } else if (is_furnace and i == Furnace.fuel and self.seat().cursor.count > 0 and !smelting.isFuel(self.seat().cursor.item)) {
                 return;
             } else {
-                Inventory.click(s, &self.cursor, button);
+                Inventory.click(s, &self.seat().cursor, button);
             }
         },
         .palette => |id| {
-            if (self.mode != .creative) return;
+            if (self.seat().mode != .creative) return;
             if (shift) {
-                _ = self.inventory.add(id, id.maxStack());
+                _ = self.seat().inventory.add(id, id.maxStack());
             } else {
-                self.cursor = .of(id, if (button == .left) id.maxStack() else 1);
+                self.seat().cursor = .of(id, if (button == .left) id.maxStack() else 1);
             }
         },
     }
@@ -1044,7 +1200,7 @@ pub fn clickSlot(self: *Game, slot: SlotRef, button: Inventory.Button, shift: bo
 fn moveToContainer(self: *Game, i: usize) bool {
     const slots = self.containerSlots();
     if (slots.len == 0) return false;
-    const stack = &self.inventory.slots[i];
+    const stack = &self.seat().inventory.slots[i];
     if (stack.count == 0) return true;
     const to: []Stack = if (self.openFurnace() != null)
         if (smelting.result(stack.item) != null)
@@ -1077,19 +1233,19 @@ fn takeAll(slot: *Stack, cursor: *Stack) void {
 fn takeResult(self: *Game, shift: bool) void {
     if (!shift) {
         const result = self.craftResult() orelse return;
-        if (self.cursor.count == 0) {
-            self.cursor = result;
-        } else if (self.cursor.stacksWith(result) and self.cursor.roomFor(result.item) >= result.count) {
-            self.cursor.count += result.count;
+        if (self.seat().cursor.count == 0) {
+            self.seat().cursor = result;
+        } else if (self.seat().cursor.stacksWith(result) and self.seat().cursor.roomFor(result.item) >= result.count) {
+            self.seat().cursor.count += result.count;
         } else return;
         crafting.consume(self.grid());
         return;
     }
     for (0..Stack.max) |_| {
         const result = self.craftResult() orelse return;
-        var trial = self.inventory;
+        var trial = self.seat().inventory;
         if (trial.addStack(result) != 0) return;
-        self.inventory = trial;
+        self.seat().inventory = trial;
         crafting.consume(self.grid());
     }
 }
@@ -1160,13 +1316,13 @@ test "survival: digging takes the block's time, and its drop is picked up" {
     try testing.expectEqual(BlockId.dirt, world.getBlock(1, -1, 0).?);
     try testing.expect(try game.dig(&world, target, true, false, 2 * test_dt));
     try testing.expectEqual(BlockId.air, world.getBlock(1, -1, 0).?);
-    try testing.expectEqual(null, game.mining);
+    try testing.expectEqual(null, game.seat().mining);
 
     for (0..120) |_| {
         game.body().step(&world, .{}, 0, 0, test_dt);
         _ = game.step(&world, test_dt);
     }
-    try testing.expectEqual(ItemId.dirt, game.inventory.held().?);
+    try testing.expectEqual(ItemId.dirt, game.seat().inventory.held().?);
     try testing.expectEqual(0, Items.count(&game.registry));
 }
 
@@ -1206,10 +1362,10 @@ test "creative: breaks on click, drops nothing, places without using up" {
     try testing.expect(try game.dig(&world, target, true, true, 0));
     try testing.expectEqual(0, Items.count(&game.registry));
 
-    const held = game.inventory.held().?;
+    const held = game.seat().inventory.held().?;
     try testing.expect(try game.place(&world, hitAt(.{ 3, -1, 2 }, .stone)));
     try testing.expectEqual(held.block().?, world.getBlock(3, 0, 2).?);
-    try testing.expectEqual(held, game.inventory.held().?);
+    try testing.expectEqual(held, game.seat().inventory.held().?);
 }
 
 test "survival: placing uses up blocks, and not inside the player" {
@@ -1219,11 +1375,11 @@ test "survival: placing uses up blocks, and not inside the player" {
     defer game.deinit();
     game.body().* = .init(.{ 0.5, 0, 0.5 });
     try testing.expect(!try game.place(&world, hitAt(.{ 3, -1, 0 }, .stone)));
-    _ = game.inventory.add(.planks, 1);
+    _ = game.seat().inventory.add(.planks, 1);
     try testing.expect(!try game.place(&world, hitAt(.{ 0, -1, 0 }, .stone)));
     try testing.expect(try game.place(&world, hitAt(.{ 3, -1, 0 }, .stone)));
     try testing.expectEqual(BlockId.planks, world.getBlock(3, 0, 0).?);
-    try testing.expectEqual(null, game.inventory.held());
+    try testing.expectEqual(null, game.seat().inventory.held());
 }
 
 test "falls hurt in survival only; dying respawns with full health" {
@@ -1288,34 +1444,34 @@ test "tools: the right one is faster, some blocks need one, and they wear out" {
     defer world.deinit();
     var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     defer game.deinit();
-    game.inventory.slots[0] = .of(.wooden_pickaxe, 1);
-    game.inventory.slots[0].durability = 2;
+    game.seat().inventory.slots[0] = .of(.wooden_pickaxe, 1);
+    game.seat().inventory.slots[0].durability = 2;
     try world.setBlock(1, -1, 0, .iron_ore);
     try testing.expect(try game.dig(&world, hitAt(.{ 1, -1, 0 }, .iron_ore), true, false, 100));
     try testing.expectEqual(0, Items.count(&game.registry));
-    try testing.expectEqual(1, game.inventory.slots[0].durability);
+    try testing.expectEqual(1, game.seat().inventory.slots[0].durability);
     try testing.expect(try game.dig(&world, hitAt(.{ 2, -1, 0 }, .stone), true, false, 100));
     try testing.expectEqual(1, Items.count(&game.registry));
-    try testing.expectEqual(Stack{}, game.inventory.slots[0]);
+    try testing.expectEqual(Stack{}, game.seat().inventory.slots[0]);
 }
 
 test "crafting: grid to cursor, shift-crafting, and closing gives everything back" {
     var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     defer game.deinit();
     game.body().* = .init(.{ 0.5, 0, 0.5 });
-    game.inventory.slots[0] = .of(.log, 3);
+    game.seat().inventory.slots[0] = .of(.log, 3);
     game.openScreen(.inventory);
     game.clickSlot(.{ .inventory = 0 }, .left, false);
     game.clickSlot(.{ .craft = 3 }, .left, false);
     try testing.expectEqual(Stack.of(.planks, 4), game.craftResult().?);
     game.clickSlot(.result, .left, false);
     game.clickSlot(.result, .left, false);
-    try testing.expectEqual(Stack.of(.planks, 8), game.cursor);
-    try testing.expectEqual(Stack.of(.log, 1), game.craft[3]);
+    try testing.expectEqual(Stack.of(.planks, 8), game.seat().cursor);
+    try testing.expectEqual(Stack.of(.log, 1), game.seat().craft[3]);
 
     game.clickSlot(.{ .inventory = 5 }, .left, false);
     game.clickSlot(.result, .left, true);
-    try testing.expectEqual(Stack.of(.planks, 12), game.inventory.slots[5]);
+    try testing.expectEqual(Stack.of(.planks, 12), game.seat().inventory.slots[5]);
     try testing.expectEqual(null, game.craftResult());
 
     // planks in all four slots of the 2×2 grid make a crafting table
@@ -1326,13 +1482,13 @@ test "crafting: grid to cursor, shift-crafting, and closing gives everything bac
     }
     try testing.expectEqual(ItemId.crafting_table, game.craftResult().?.item);
     game.clickSlot(.{ .inventory = 5 }, .left, false);
-    try testing.expectEqual(Stack.of(.planks, 8), game.cursor);
+    try testing.expectEqual(Stack.of(.planks, 8), game.seat().cursor);
 
     try game.closeScreen(.{ 0, 0, 1 });
-    try testing.expectEqual(null, game.screen);
-    try testing.expectEqual(Stack{}, game.cursor);
+    try testing.expectEqual(null, game.seat().screen);
+    try testing.expectEqual(Stack{}, game.seat().cursor);
     var planks: u32 = 0;
-    for (game.inventory.slots) |slot| {
+    for (game.seat().inventory.slots) |slot| {
         if (slot.item == .planks) planks += slot.count;
     }
     try testing.expectEqual(12, planks);
@@ -1345,9 +1501,9 @@ test "a crafting table opens the 3×3 grid instead of being built on" {
     var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     defer game.deinit();
     game.body().* = .init(.{ 0.5, 0, 0.5 });
-    _ = game.inventory.add(.dirt, 1);
+    _ = game.seat().inventory.add(.dirt, 1);
     try testing.expect(!try game.place(&world, hitAt(.{ 3, -1, 0 }, .crafting_table)));
-    try testing.expectEqual(Screen.table, game.screen.?);
+    try testing.expectEqual(Screen.table, game.seat().screen.?);
     try testing.expectEqual(9, game.grid().len);
 }
 
@@ -1357,29 +1513,29 @@ test "a placed chest opens, holds items, and spills them when broken" {
     var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     defer game.deinit();
     game.body().* = .init(.{ 0.5, 0, 0.5 });
-    game.inventory.slots[0] = .of(.chest, 1);
-    game.inventory.slots[1] = .of(.coal, 20);
+    game.seat().inventory.slots[0] = .of(.chest, 1);
+    game.seat().inventory.slots[1] = .of(.coal, 20);
     try testing.expect(try game.place(&world, hitAt(.{ 3, -1, 0 }, .stone)));
     try testing.expectEqual(BlockId.chest, world.getBlock(3, 0, 0).?);
     try testing.expect(game.containers.get(.{ 3, 0, 0 }) != null);
 
     try testing.expect(!try game.place(&world, hitAt(.{ 3, 0, 0 }, .chest)));
-    try testing.expectEqual(Screen.chest, game.screen.?);
+    try testing.expectEqual(Screen.chest, game.seat().screen.?);
     try testing.expectEqual(0, game.grid().len);
     try testing.expectEqual(Containers.chest_size, game.containerSlots().len);
 
     // shift-click in, a click back out
     game.clickSlot(.{ .inventory = 1 }, .left, true);
-    try testing.expectEqual(Stack{}, game.inventory.slots[1]);
+    try testing.expectEqual(Stack{}, game.seat().inventory.slots[1]);
     try testing.expectEqual(Stack.of(.coal, 20), game.containerSlots()[0]);
     game.clickSlot(.{ .container = 0 }, .right, false);
-    try testing.expectEqual(Stack.of(.coal, 10), game.cursor);
+    try testing.expectEqual(Stack.of(.coal, 10), game.seat().cursor);
     game.clickSlot(.{ .container = 5 }, .left, false);
     try testing.expectEqual(Stack.of(.coal, 10), game.containerSlots()[5]);
 
     // closing keeps the contents in the chest
     try game.closeScreen(.{ 0, 0, 1 });
-    try testing.expectEqual(null, game.container);
+    try testing.expectEqual(null, game.seat().container);
     try testing.expectEqual(0, game.containerSlots().len);
     try testing.expectEqual(Stack.of(.coal, 10), game.containerAt(.{ 3, 0, 0 }).?[5]);
 
@@ -1398,12 +1554,12 @@ test "a furnace takes fuel and smeltables by shift-click, and its output can onl
     try world.setBlock(2, 0, 0, .furnace);
     // no entity yet (placed before furnaces had one): opening makes an empty one
     _ = try game.place(&world, hitAt(.{ 2, 0, 0 }, .furnace));
-    try testing.expectEqual(Screen.furnace, game.screen.?);
+    try testing.expectEqual(Screen.furnace, game.seat().screen.?);
     try testing.expect(game.openFurnace() != null);
 
-    game.inventory.slots[0] = .of(.iron_ore, 2);
-    game.inventory.slots[1] = .of(.coal, 3);
-    game.inventory.slots[2] = .of(.dirt, 5);
+    game.seat().inventory.slots[0] = .of(.iron_ore, 2);
+    game.seat().inventory.slots[1] = .of(.coal, 3);
+    game.seat().inventory.slots[2] = .of(.dirt, 5);
     game.clickSlot(.{ .inventory = 0 }, .left, true);
     game.clickSlot(.{ .inventory = 1 }, .left, true);
     // neither smelts nor burns: moves to the backpack as usual
@@ -1411,7 +1567,7 @@ test "a furnace takes fuel and smeltables by shift-click, and its output can onl
     const slots = game.containerSlots();
     try testing.expectEqual(Stack.of(.iron_ore, 2), slots[Furnace.input]);
     try testing.expectEqual(Stack.of(.coal, 3), slots[Furnace.fuel]);
-    try testing.expectEqual(Stack.of(.dirt, 5), game.inventory.slots[Inventory.hotbar]);
+    try testing.expectEqual(Stack.of(.dirt, 5), game.seat().inventory.slots[Inventory.hotbar]);
 
     // dirt doesn't go in as fuel, or anywhere into the output
     game.clickSlot(.{ .inventory = Inventory.hotbar }, .left, false);
@@ -1419,7 +1575,7 @@ test "a furnace takes fuel and smeltables by shift-click, and its output can onl
     try testing.expectEqual(Stack.of(.coal, 3), slots[Furnace.fuel]);
     game.clickSlot(.{ .container = Furnace.output }, .left, false);
     try testing.expectEqual(Stack{}, slots[Furnace.output]);
-    try testing.expectEqual(Stack.of(.dirt, 5), game.cursor);
+    try testing.expectEqual(Stack.of(.dirt, 5), game.seat().cursor);
     game.clickSlot(.{ .inventory = Inventory.hotbar }, .left, false);
 
     for (0..@as(usize, 2 * smelting.smelt_seconds) * 60 + 10) |_| _ = game.step(
@@ -1429,7 +1585,7 @@ test "a furnace takes fuel and smeltables by shift-click, and its output can onl
     try testing.expectEqual(Stack.of(.iron_ingot, 2), slots[Furnace.output]);
     try testing.expectEqual(Stack.of(.coal, 2), slots[Furnace.fuel]);
     game.clickSlot(.{ .container = Furnace.output }, .right, false);
-    try testing.expectEqual(Stack.of(.iron_ingot, 2), game.cursor);
+    try testing.expectEqual(Stack.of(.iron_ingot, 2), game.seat().cursor);
     try testing.expectEqual(Stack{}, slots[Furnace.output]);
 }
 
@@ -1562,23 +1718,23 @@ test "eating fills hunger and uses up the food; a golden apple heals" {
     var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     defer game.deinit();
     game.body().* = .init(.{ 0.5, 0, 0.5 });
-    game.inventory.slots[0] = .of(.apple, 2);
+    game.seat().inventory.slots[0] = .of(.apple, 2);
     // not hungry: nothing happens
     try testing.expect(!try game.use(&world, null));
-    try testing.expectEqual(2, game.inventory.slots[0].count);
+    try testing.expectEqual(2, game.seat().inventory.slots[0].count);
 
     game.hunger().points = 10;
     _ = try game.use(&world, hitAt(.{ 3, -1, 0 }, .stone));
     try testing.expectEqual(14, game.hunger().points);
-    try testing.expectEqual(1, game.inventory.slots[0].count);
+    try testing.expectEqual(1, game.seat().inventory.slots[0].count);
     try testing.expectEqual(BlockId.air, world.getBlock(3, 0, 0).?);
 
-    game.inventory.slots[0] = .of(.golden_apple, 1);
+    game.seat().inventory.slots[0] = .of(.golden_apple, 1);
     game.hunger().points = max_hunger;
     game.hurt(10);
     try testing.expect(game.eat());
     try testing.expectEqual(max_health - 2, game.health().points);
-    try testing.expectEqual(null, game.inventory.held());
+    try testing.expectEqual(null, game.seat().inventory.held());
 }
 
 test "plants: a flower drops and replants on soil only; grass drops nothing" {
@@ -1606,12 +1762,12 @@ test "plants: a flower drops and replants on soil only; grass drops nothing" {
     try testing.expectEqual(2, Items.count(&game.registry));
 
     // a poppy in hand goes on grass, not on stone
-    game.inventory.slots[game.inventory.selected] = .of(.poppy, 2);
+    game.seat().inventory.slots[game.seat().inventory.selected] = .of(.poppy, 2);
     try testing.expect(!try game.place(&world, hitAt(.{ 6, -1, 0 }, .stone)));
     try testing.expect(try game.place(&world, hitAt(.{ 4, -1, 0 }, .grass)));
     try testing.expectEqual(BlockId.poppy, world.getBlock(4, 0, 0).?);
     // a block placed against a plant takes its place
-    game.inventory.slots[game.inventory.selected] = .of(.dirt, 1);
+    game.seat().inventory.slots[game.seat().inventory.selected] = .of(.dirt, 1);
     try testing.expect(try game.place(&world, hitAt(.{ 4, 0, 0 }, .poppy)));
     try testing.expectEqual(BlockId.dirt, world.getBlock(4, 0, 0).?);
 }
@@ -1649,11 +1805,11 @@ test "shades hurt and push the player; swords kill them faster and they drop coa
     var hits: usize = 0;
     while (game.registry.valid(first)) : (hits += 1) {
         try game.attack(first, .{ 1, 0, 0 });
-        game.attack_timer = 0;
+        game.seat().attack_timer = 0;
     }
     try testing.expectEqual(Mobs.max_health, hits);
 
-    game.inventory.slots[0] = .of(.crystal_sword, 1);
+    game.seat().inventory.slots[0] = .of(.crystal_sword, 1);
     Items.clear(&game.registry);
     var drops: usize = 0;
     for (0..20) |_| {
@@ -1661,7 +1817,7 @@ test "shades hurt and push the player; swords kill them faster and they drop coa
         hits = 0;
         while (game.registry.valid(shade)) : (hits += 1) {
             try game.attack(shade, .{ 1, 0, 0 });
-            game.attack_timer = 0;
+            game.seat().attack_timer = 0;
         }
         try testing.expectEqual(3, hits);
     }
@@ -1672,8 +1828,35 @@ test "shades hurt and push the player; swords kill them faster and they drop coa
     try testing.expect(drops > 5 and drops < 40);
     try testing.expectEqual(
         ItemId.crystal_sword.tool().?.durability() - 60,
-        game.inventory.slots[0].durability,
+        game.seat().inventory.slots[0].durability,
     );
+}
+
+test "with two players, shades go for the nearer, and items to whoever walks over them" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    const local = game.player;
+    const other = try game.addPlayer(.{ 20.5, 0, 0.5 }, .survival);
+    try testing.expectEqual(2, game.playerCount());
+    _ = try game.mobs.spawn(&game.registry, .{ 19.5, 0, 0.5 });
+    try game.stepMobs(&world, 1, test_dt);
+    try testing.expectEqual(max_health, game.health().points);
+    try testing.expect(game.player.eql(local));
+    try testing.expectEqual(max_health - Mobs.attack_damage, game.registry.get(Health, other).points);
+
+    _ = try Items.spawn(&game.registry, .of(.planks, 3), .{ 20.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
+    _ = try game.tickPlayer(&world, other, .{}, test_dt);
+    try testing.expectEqual(3, game.registry.get(Seat, other).inventory.countOf(.planks));
+    try testing.expectEqual(0, game.seat().inventory.countOf(.planks));
+
+    // a block doesn't go inside the other player either
+    game.registry.get(Body, other).* = .init(.{ 2.5, 0, 0.5 });
+    game.seat().inventory.slots[0] = .of(.planks, 1);
+    try testing.expectEqual(.in_player, game.checkBuild(&world, .{ 2, 0, 0 }, .planks));
+    game.removePlayer(other);
+    try testing.expectEqual(1, game.playerCount());
 }
 
 test "peaceful clears the shades, and none spawn or hit" {
@@ -1700,29 +1883,29 @@ test "armor goes on by shift-click, right click or the cursor, and softens hits 
     var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     defer game.deinit();
     game.body().* = .init(.{ 0.5, 0, 0.5 });
-    game.inventory.slots[0] = .of(.iron_helmet, 1);
-    game.inventory.slots[1] = .of(.iron_chestplate, 1);
-    game.inventory.slots[Inventory.hotbar] = .of(.iron_leggings, 1);
-    game.inventory.slots[2] = .of(.coal, 5);
+    game.seat().inventory.slots[0] = .of(.iron_helmet, 1);
+    game.seat().inventory.slots[1] = .of(.iron_chestplate, 1);
+    game.seat().inventory.slots[Inventory.hotbar] = .of(.iron_leggings, 1);
+    game.seat().inventory.slots[2] = .of(.coal, 5);
 
     // right click with armor in hand puts it on
     _ = try game.use(&world, null);
-    try testing.expectEqual(ItemId.iron_helmet, game.inventory.armor[0].item);
-    try testing.expectEqual(Stack{}, game.inventory.slots[0]);
+    try testing.expectEqual(ItemId.iron_helmet, game.seat().inventory.armor[0].item);
+    try testing.expectEqual(Stack{}, game.seat().inventory.slots[0]);
 
     game.openScreen(.inventory);
     game.clickSlot(.{ .inventory = Inventory.hotbar }, .left, true);
-    try testing.expectEqual(ItemId.iron_leggings, game.inventory.armor[2].item);
+    try testing.expectEqual(ItemId.iron_leggings, game.seat().inventory.armor[2].item);
     // the wrong piece doesn't go in; the right one does, from the cursor
     game.clickSlot(.{ .inventory = 2 }, .left, false);
     game.clickSlot(.{ .armor = 1 }, .left, false);
-    try testing.expectEqual(Stack{}, game.inventory.armor[1]);
+    try testing.expectEqual(Stack{}, game.seat().inventory.armor[1]);
     game.clickSlot(.{ .inventory = 2 }, .left, false);
     game.clickSlot(.{ .inventory = 1 }, .left, false);
     game.clickSlot(.{ .armor = 1 }, .left, false);
-    try testing.expectEqual(ItemId.iron_chestplate, game.inventory.armor[1].item);
-    try testing.expectEqual(Stack{}, game.cursor);
-    try testing.expectEqual(13, game.inventory.armorPoints());
+    try testing.expectEqual(ItemId.iron_chestplate, game.seat().inventory.armor[1].item);
+    try testing.expectEqual(Stack{}, game.seat().cursor);
+    try testing.expectEqual(13, game.seat().inventory.armorPoints());
 
     // 3 damage through 13 points: 3 * 12 / 25 = 1.44, so 1
     try game.closeScreen(.{ 0, 0, 1 });
@@ -1731,14 +1914,14 @@ test "armor goes on by shift-click, right click or the cursor, and softens hits 
     try testing.expectEqual(max_health - 1, game.health().points);
     try testing.expectEqual(
         ItemId.iron_chestplate.maxDurability().? - 1,
-        game.inventory.armor[1].durability,
+        game.seat().inventory.armor[1].durability,
     );
 
     // shift-click takes it off again
     game.openScreen(.inventory);
     game.clickSlot(.{ .armor = 0 }, .left, true);
-    try testing.expectEqual(Stack{}, game.inventory.armor[0]);
-    try testing.expectEqual(11, game.inventory.armorPoints());
+    try testing.expectEqual(Stack{}, game.seat().inventory.armor[0]);
+    try testing.expectEqual(11, game.seat().inventory.armorPoints());
 }
 
 test "falls go straight through armor" {
@@ -1746,7 +1929,7 @@ test "falls go straight through armor" {
     defer world.deinit();
     var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     defer game.deinit();
-    game.inventory.armor[1] = .of(.iron_chestplate, 1);
+    game.seat().inventory.armor[1] = .of(.iron_chestplate, 1);
     game.body().* = .init(.{ 0.5, 10, 0.5 });
     for (0..120) |_| {
         game.body().step(&world, .{}, 0, 0, test_dt);
@@ -1819,10 +2002,10 @@ test "building checks the place, the reach and what's carried" {
     defer game.deinit();
     game.setPeaceful(true);
     game.setMode(.survival);
-    game.inventory = .{};
-    game.inventory.slots[30] = .of(.planks, 2);
-    game.inventory.slots[31] = .of(.poppy, 1);
-    game.inventory.slots[32] = .of(.coal, 1);
+    game.seat().inventory = .{};
+    game.seat().inventory.slots[30] = .of(.planks, 2);
+    game.seat().inventory.slots[31] = .of(.poppy, 1);
+    game.seat().inventory.slots[32] = .of(.coal, 1);
 
     try testing.expectEqual(.ok, game.checkBuild(&world, .{ 2, 0, 0 }, .planks));
     try testing.expectEqual(.no_item, game.checkBuild(&world, .{ 2, 0, 0 }, .glass));
@@ -1841,7 +2024,7 @@ test "building checks the place, the reach and what's carried" {
     try testing.expect(events.placed);
     try testing.expectEqual(.planks, world.getBlock(2, 0, 0).?);
     try testing.expectEqual(.air, world.getBlock(9, 0, 0).?);
-    try testing.expectEqual(1, game.inventory.slots[30].count);
+    try testing.expectEqual(1, game.seat().inventory.slots[30].count);
 }
 
 test "tick: survival digs the block looked at while the button is held, by steps" {
@@ -1858,7 +2041,7 @@ test "tick: survival digs the block looked at while the button is held, by steps
     _ = try tickWith(&game, &world, .{}, 0, down, &.{.break_start}, 1);
     for (0..steps / 2) |_| _ = try tickWith(&game, &world, .{}, 0, down, &.{}, 1);
     _ = try tickWith(&game, &world, .{}, 0, down, &.{.break_stop}, 1);
-    try testing.expectEqual(null, game.mining);
+    try testing.expectEqual(null, game.seat().mining);
     try testing.expectEqual(BlockId.dirt, world.getBlock(0, -1, 0).?);
 
     // held: broken on the step its time is up, not before
@@ -1886,18 +2069,18 @@ test "tick: commands change the hotbar, the mode and peaceful, and open the inve
         .toggle_fly,
         .{ .set_peaceful = true },
     }, 1);
-    try testing.expectEqual(5, game.inventory.selected);
-    try testing.expectEqual(Mode.creative, game.mode);
+    try testing.expectEqual(5, game.seat().inventory.selected);
+    try testing.expectEqual(Mode.creative, game.seat().mode);
     try testing.expect(game.bodyConst().flying);
     try testing.expect(game.peaceful);
     // back to survival, which can't fly
     _ = try tickWith(&game, &world, .{}, 0, -90, &.{ .{ .set_mode = .survival }, .open_inventory }, 1);
     try testing.expect(!game.bodyConst().flying);
-    try testing.expectEqual(Screen.inventory, game.screen.?);
+    try testing.expectEqual(Screen.inventory, game.seat().screen.?);
     // a screen open: presses do nothing to the world
     _ = try tickWith(&game, &world, .{}, 0, -90, &.{.break_start}, 1);
-    try testing.expect(!game.break_held);
-    try testing.expectEqual(null, game.mining);
+    try testing.expect(!game.seat().break_held);
+    try testing.expectEqual(null, game.seat().mining);
 }
 
 test "tick: creative breaks on the press and places on the next" {
@@ -1913,8 +2096,8 @@ test "tick: creative breaks on the press and places on the next" {
     try testing.expect(events.dug);
     try testing.expectEqual(BlockId.air, world.getBlock(0, 1, -2).?);
     // the stone below, looked at from above: a block goes on top of it
-    game.inventory.selected = 0;
-    game.inventory.slots[0] = .of(.planks, 1);
+    game.seat().inventory.selected = 0;
+    game.seat().inventory.slots[0] = .of(.planks, 1);
     events = try tickWith(&game, &world, .{}, 0, -60, &.{.place}, 1);
     try testing.expect(events.placed);
 }
@@ -1957,7 +2140,7 @@ test "tick: the same steps give the same game" {
     try testing.expectEqual(games[0].bodyConst().motion.position, games[1].bodyConst().motion.position);
     try testing.expectEqual(games[0].healthConst().points, games[1].healthConst().points);
     try testing.expectEqual(games[0].hungerConst().*, games[1].hungerConst().*);
-    try testing.expectEqual(games[0].inventory, games[1].inventory);
+    try testing.expectEqual(games[0].seatConst().inventory, games[1].seatConst().inventory);
     try testing.expectEqual(games[0].randomState(), games[1].randomState());
     try testing.expectEqual(Mobs.count(&games[0].registry), Mobs.count(&games[1].registry));
     try testing.expectEqual(Items.count(&games[0].registry), Items.count(&games[1].registry));
@@ -1989,12 +2172,12 @@ test "tick: clicks in a screen and closing it are commands too" {
     var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     defer game.deinit();
     game.setPeaceful(true);
-    game.inventory.slots[0] = .of(.log, 3);
-    game.inventory.slots[1] = .of(.dirt, 5);
+    game.seat().inventory.slots[0] = .of(.log, 3);
+    game.seat().inventory.slots[1] = .of(.dirt, 5);
 
     // no screen open: a click does nothing
     _ = try tickWith(&game, &world, .{}, 0, 0, &.{clickCommand(.{ .inventory = 0 }, .left, false)}, 1);
-    try testing.expectEqual(Stack{}, game.cursor);
+    try testing.expectEqual(Stack{}, game.seat().cursor);
 
     // logs into the crafting grid, dirt shift-clicked into the backpack, in one step
     var events = try tickWith(&game, &world, .{}, 0, 0, &.{
@@ -2004,16 +2187,16 @@ test "tick: clicks in a screen and closing it are commands too" {
         clickCommand(.{ .inventory = 1 }, .left, true),
     }, 1);
     try testing.expect(!events.closed_screen);
-    try testing.expectEqual(Stack.of(.log, 3), game.craft[3]);
-    try testing.expectEqual(Stack{}, game.inventory.slots[1]);
-    try testing.expectEqual(Stack.of(.dirt, 5), game.inventory.slots[Inventory.hotbar]);
+    try testing.expectEqual(Stack.of(.log, 3), game.seat().craft[3]);
+    try testing.expectEqual(Stack{}, game.seat().inventory.slots[1]);
+    try testing.expectEqual(Stack.of(.dirt, 5), game.seat().inventory.slots[Inventory.hotbar]);
 
     // closing gives the grid back to the inventory
     events = try tickWith(&game, &world, .{}, 0, 0, &.{.close_screen}, 1);
     try testing.expect(events.closed_screen);
-    try testing.expectEqual(null, game.screen);
-    try testing.expectEqual(Stack{}, game.craft[3]);
-    try testing.expectEqual(Stack.of(.log, 3), game.inventory.slots[0]);
+    try testing.expectEqual(null, game.seat().screen);
+    try testing.expectEqual(Stack{}, game.seat().craft[3]);
+    try testing.expectEqual(Stack.of(.log, 3), game.seat().inventory.slots[0]);
     // and again does nothing
     events = try tickWith(&game, &world, .{}, 0, 0, &.{.close_screen}, 1);
     try testing.expect(!events.closed_screen);
@@ -2062,7 +2245,7 @@ test "commands alone, while paused: settings and the hotbar change, nothing move
     try testing.expect(game.peaceful);
     try testing.expectEqual(Difficulty.hard, game.difficulty);
     try testing.expect(game.bodyConst().flying);
-    try testing.expectEqual(Stack.of(.coal, 1), game.inventory.slots[2]);
+    try testing.expectEqual(Stack.of(.coal, 1), game.seat().inventory.slots[2]);
     try testing.expectEqual(Pos{ 0.5, 10, 0.5 }, game.bodyConst().motion.position);
     try testing.expectEqual(0, Items.count(&game.registry));
 }

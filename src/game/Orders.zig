@@ -171,7 +171,7 @@ pub fn step(self: *Orders, world: anytype, game: *Game, dt: f64) !Step {
     if (self.last) |last| {
         const d = pos - last;
         if (@sqrt(@reduce(.Add, d * d)) > teleport_distance) {
-            if (self.digging() and game.break_held) out.command = .break_stop;
+            if (self.digging() and game.seat().break_held) out.command = .break_stop;
             self.clear(game);
             return out;
         }
@@ -199,7 +199,7 @@ pub fn step(self: *Orders, world: anytype, game: *Game, dt: f64) !Step {
     if (outcome == .going) return out;
 
     out.ended = .{ .order = order, .done = outcome == .done };
-    if (order == .dig and game.break_held) out.command = .break_stop;
+    if (order == .dig and game.seat().break_held) out.command = .break_stop;
     std.mem.copyForwards(Order, self.buf[0 .. self.len - 1], self.buf[1..self.len]);
     self.len -= 1;
     self.current = .{};
@@ -275,18 +275,18 @@ fn dig(
     if (world.getBlock(cell[0], cell[1], cell[2])) |id| if (!id.isTargetable()) return .done;
     const eye = eyeAfter(game.bodyConst(), dt);
     // once it's being dug, all of the reach will do
-    const reach: f32 = Game.block_reach - @as(f32, if (game.break_held) 0 else reach_slack);
+    const reach: f32 = Game.block_reach - @as(f32, if (game.seat().break_held) 0 else reach_slack);
     const spot = pathfind.visibleSpot(world, eye, cell, reach) orelse
         return if (try self.approach(world, game, reachGoal(cell, true), dt, out)) .going else .failed;
     out.look = spot;
 
     // creative breaks on a press, survival while the button is held
-    const again = game.mode == .creative and self.current.since_press >= press_seconds;
-    if (!game.break_held or again) {
+    const again = game.seat().mode == .creative and self.current.since_press >= press_seconds;
+    if (!game.seat().break_held or again) {
         out.command = .break_start;
         self.current.since_press = 0;
     }
-    const progress = if (game.mining) |m| std.meta.eql(m.block, cell) else false;
+    const progress = if (game.seat().mining) |m| std.meta.eql(m.block, cell) else false;
     self.current.idle = if (progress) 0 else self.current.idle + dt;
     return if (self.current.idle > patience) .failed else .going;
 }
@@ -383,7 +383,7 @@ fn testGame(world: *TestWorld, mode: Game.Mode) !Game {
     var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
     game.setPeaceful(true);
     game.setMode(mode);
-    game.inventory = .{};
+    game.seat().inventory = .{};
     return game;
 }
 
@@ -392,7 +392,7 @@ test "orders are done in turn" {
     defer world.deinit();
     var game = try testGame(&world, .survival);
     defer game.deinit();
-    game.inventory.slots[20] = .of(.planks, 2);
+    game.seat().inventory.slots[20] = .of(.planks, 2);
     try world.setBlock(8, 0, 0, .dirt);
 
     var orders: Orders = .{};
@@ -407,9 +407,9 @@ test "orders are done in turn" {
     try testing.expectEqual(.air, world.getBlock(8, 0, 0).?);
     try testing.expectEqual(.planks, world.getBlock(8, 0, 8).?);
     // out of the backpack
-    try testing.expectEqual(1, game.inventory.slots[20].count);
+    try testing.expectEqual(1, game.seat().inventory.slots[20].count);
     try testing.expectApproxEqAbs(-3.5, game.body().motion.position[0], 0.5);
-    try testing.expect(!game.break_held);
+    try testing.expect(!game.seat().break_held);
 }
 
 test "the blocks to break move up as the ones before them are done" {
@@ -456,7 +456,7 @@ test "what can't be done is skipped" {
     defer world.deinit();
     var game = try testGame(&world, .survival);
     defer game.deinit();
-    game.inventory.slots[0] = .of(.planks, 1);
+    game.seat().inventory.slots[0] = .of(.planks, 1);
     var orders: Orders = .{};
     // in the air, not carried, too high, and then one that works
     _ = orders.add(.{ .place = .{ .cell = .{ 3, 2, 0 }, .item = .planks } });
@@ -528,7 +528,7 @@ test "the player steps out of the way of a block" {
     defer world.deinit();
     var game = try testGame(&world, .survival);
     defer game.deinit();
-    game.inventory.slots[0] = .of(.planks, 1);
+    game.seat().inventory.slots[0] = .of(.planks, 1);
     var orders: Orders = .{};
     _ = orders.add(.{ .place = .{ .cell = .{ 0, 0, 0 }, .item = .planks } });
     try testing.expectEqual(1, try playOrders(&orders, &world, &game, 5));

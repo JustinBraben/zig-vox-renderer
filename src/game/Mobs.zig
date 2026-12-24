@@ -98,11 +98,11 @@ pub const Env = struct {
     daylight: f32,
 };
 
-/// What the shades did in a step.
+/// What the shades did to a player in a step.
 pub const Events = struct {
-    /// damage dealt to the player
+    /// damage dealt to them
     damage: u32 = 0,
-    /// velocity to add to the player, from the hits
+    /// velocity to add to them, from the hits
     knock: Pos = .{ 0, 0, 0 },
 };
 
@@ -132,12 +132,16 @@ pub fn clear(registry: *Registry) void {
     while (it.next()) |e| registry.destroy(e);
 }
 
+/// A player the shades go by: they spawn and vanish around them, and, `hostile`
+/// (survival, not peaceful), chase and hit them. The body is a copy, since players'
+/// bodies may be in the registry and move as shades come and go.
+pub const Target = struct {
+    body: Player,
+    hostile: bool,
+};
+
 /// Advances every shade one fixed step around `player`; with `hostile` (survival) they
-/// spawn, chase and hit, otherwise they only wander. `world.isSolid`, `world.isWater`
-/// as for the player, and `world.getLight(x, y, z) ?u8` (sky light in the high 4 bits,
-/// block light in the low; null where nothing is loaded). `player` is a copy, since
-/// the player's own body may be in `registry` and move as shades come and go. `finder`
-/// finds their ways around what's in between, for which `world` has a `getBlock`.
+/// spawn, chase and hit, otherwise they only wander. For one player: see `stepAround`.
 pub fn step(
     self: *Mobs,
     registry: *Registry,
@@ -148,33 +152,68 @@ pub fn step(
     env: Env,
     dt: f64,
 ) !Events {
+    var events: [1]Events = .{.{}};
+    try self.stepAround(
+        registry,
+        finder,
+        world,
+        &.{.{ .body = player, .hostile = hostile }},
+        env,
+        dt,
+        &events,
+    );
+    return events[0];
+}
+
+/// Advances every shade one fixed step around the `targets`: they spawn around the
+/// hostile ones, vanish far from all of them, and chase the nearest hostile one they
+/// can. What they do to each target goes in its `events` (as many as `targets`).
+/// `world.isSolid`, `world.isWater` as for the player, and `world.getLight(x, y, z) ?u8`
+/// (sky light in the high 4 bits, block light in the low; null where nothing is
+/// loaded). `finder` finds their ways around what's in between, for which `world` has a
+/// `getBlock`.
+pub fn stepAround(
+    self: *Mobs,
+    registry: *Registry,
+    finder: *Finder,
+    world: anytype,
+    targets: []const Target,
+    env: Env,
+    dt: f64,
+    events: []Events,
+) !void {
+    std.debug.assert(events.len == targets.len);
     const seconds: f32 = @floatCast(dt);
-    if (hostile) {
+    var hostile_count: usize = 0;
+    for (targets) |t| hostile_count += @intFromBool(t.hostile);
+    if (hostile_count > 0) {
         self.spawn_timer += seconds;
         if (self.spawn_timer >= spawn_interval) {
             self.spawn_timer = 0;
             for (0..spawn_tries) |_| {
                 if (count(registry) >= max_count) break;
-                if (self.findSpawn(
-                    world,
-                    player.motion.position,
-                    env,
-                )) |p| _ = try self.spawn(
-                    registry,
-                    p,
-                );
+                // around one of the hostile players (with one, no dice thrown)
+                var pick = if (hostile_count == 1) 0 else self.rng.random().uintLessThan(usize, hostile_count);
+                const center = for (targets) |t| {
+                    if (!t.hostile) continue;
+                    if (pick == 0) break t.body.motion.position;
+                    pick -= 1;
+                } else unreachable;
+                if (self.findSpawn(world, center, env)) |p| _ = try self.spawn(registry, p);
             }
         }
     }
 
     self.searched = false;
-    var events: Events = .{};
     var it = registry.view(.{ Body, Shade, Health });
     while (it.next()) |e| {
         const body = it.get(Body, e);
         const health = it.get(Health, e);
-        const d = player.motion.position - body.motion.position;
-        const far = @sqrt(d[0] * d[0] + d[2] * d[2]) > despawn_distance;
+        var far = true;
+        for (targets) |t| {
+            const d = t.body.motion.position - body.motion.position;
+            if (@sqrt(d[0] * d[0] + d[2] * d[2]) <= despawn_distance) far = false;
+        }
         if (far or health.dead()) {
             registry.destroy(e);
             continue;
@@ -187,14 +226,12 @@ pub fn step(
             it.get(Shade, e),
             health,
             world,
-            &player,
-            hostile,
+            targets,
             env,
             seconds,
-            &events,
+            events,
         );
     }
-    return events;
 }
 
 fn think(
@@ -206,22 +243,32 @@ fn think(
     mob: *Shade,
     health: *Health,
     world: anytype,
-    player: *const Player,
-    hostile: bool,
+    targets: []const Target,
     env: Env,
     seconds: f32,
-    events: *Events,
+    events: []Events,
 ) !void {
     const random = self.rng.random();
     health.tick(seconds);
     mob.attack_timer = @max(mob.attack_timer - seconds, 0);
 
-    const d = player.motion.position - body.motion.position;
-    const flat: f32 = @floatCast(@sqrt(d[0] * d[0] + d[2] * d[2]));
-    const chasing = hostile and !player.flying and flat < chase_distance and @abs(d[1]) < chase_height;
+    // the nearest player it may chase
+    var chased: ?usize = null;
+    var flat: f32 = std.math.inf(f32);
+    var d: Pos = .{ 0, 0, 0 };
+    for (targets, 0..) |*t, i| {
+        if (!t.hostile or t.body.flying) continue;
+        const to = t.body.motion.position - body.motion.position;
+        const across: f32 = @floatCast(@sqrt(to[0] * to[0] + to[2] * to[2]));
+        if (across >= chase_distance or @abs(to[1]) >= chase_height or across >= flat) continue;
+        chased = i;
+        flat = across;
+        d = to;
+    }
     var input: Player.Input = .{};
     var around: ?Route.Steer = null;
-    if (chasing) {
+    if (chased) |i| {
+        const player = &targets[i].body;
         mob.yaw = yawTowards(d);
         // stop just short instead of pushing into the player
         if (flat > 2 * Player.half_width + 0.1) input.forward = chase_speed;
@@ -272,11 +319,12 @@ fn think(
         }
     }
 
-    if (chasing and mob.attack_timer == 0 and inReach(body.motion.position, player.motion.position)) {
+    const i = chased orelse return;
+    if (mob.attack_timer == 0 and inReach(body.motion.position, targets[i].body.motion.position)) {
         mob.attack_timer = attack_cooldown;
-        events.damage += attack_damage;
+        events[i].damage += attack_damage;
         const away = if (flat > 0.01) d / @as(Pos, @splat(flat)) else Pos{ 0, 0, 0 };
-        events.knock += Pos{ away[0] * knockback, knockback_up, away[2] * knockback };
+        events[i].knock += Pos{ away[0] * knockback, knockback_up, away[2] * knockback };
     }
 }
 
