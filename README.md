@@ -287,14 +287,10 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
 | [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
-| [ ] | Pathfinding: look over whether a flying click should hover at the clicked spot, or keep the player's height | |
 | [ ] | Shades: dumb down their pathfinding, perhaps smarter the higher the difficulty | |
-| [ ] | Blocks to break: decide on the tint's color (warm white for now; try others in the debug window) | |
-| [ ] | Blocks to break: consider numbers on them if the order is still unclear, though they may look ugly | |
 | [ ] | Third-person camera: cut away roofs, trees and caves that hide the player | |
 | [ ] | Third-person camera: in caves, hide the parts the player hasn't reached yet, so the view from further away doesn't spoil them | |
 | [ ] | Third-person camera: load terrain around an unlocked camera, not only around the player | |
-| [ ] | Consider a camera picker in the Graphics or Controls menus | |
 | [ ] | Third-person camera: keep moving around with the inventory open; it snaps to the top left or is dragged anywhere, and minimizes to look around until clicked | |
 | [ ] | Make the inventory more see-through | |
 | [ ] | Use our ECS wherever it fits; look at moving blueprints and orders onto it | |
@@ -306,5 +302,4 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | Blueprints: consider using blocks from chests within a nearby radius | |
 | [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |
 | [ ] | Review the pickup, hurt, eating and block-breaking sounds | |
-| [ ] | Think about slowing down animation for walking when flying. Or a different animation altogether | |
 | [ ] | Add options for graphics to have `Fullscreen`, `Borderless`, `Windowed`  | |
