@@ -10,6 +10,14 @@ pub fn build(b: *std.Build) !void {
         "hot",
         "Build a host exe plus the game as a library it reloads when rebuilt",
     ) orelse false;
+    // set per artifact, so it overrides Zig's own -fincremental and -fno-incremental. Not for
+    // the host tools: Zig compiles incremental artifacts on every build, changed or not.
+    const incremental = b.option(
+        bool,
+        "incremental",
+        "Compile the game, server, benchmarks and tests incrementally (default: true)",
+    ) orelse true;
+    const out: OutDirs = .init(b, optimize);
 
     addDocs(b);
 
@@ -78,7 +86,7 @@ pub fn build(b: *std.Build) !void {
     // up the changed ones (src/gfx/AssetWatch.zig). glslc is cached, so an unchanged
     // shader isn't compiled again, and unchanged textures aren't copied again.
     const shaders_step = b.step("shaders", "Compile the shaders and install them");
-    for (shader_sources) |source| shaders_step.dependOn(addShader(b, optimize, source));
+    for (shader_sources) |source| shaders_step.dependOn(addShader(b, optimize, out, source));
     b.getInstallStep().dependOn(shaders_step);
     // tools/fetch_skin.zig: `zig build skin` (below), and installing the skins
     const skin_mod = b.createModule(.{ .root_source_file = b.path("src/gfx/skin.zig") });
@@ -90,8 +98,8 @@ pub fn build(b: *std.Build) !void {
     });
     const fetch_skin = b.addExecutable(.{ .name = "fetch_skin", .root_module = fetch_skin_mod });
     // the player skins in assets/skins go with the textures
-    const textures_install = installTextures(b);
-    textures_install.dependOn(installSkins(b, fetch_skin, null));
+    const textures_install = installTextures(b, out);
+    textures_install.dependOn(installSkins(b, out, fetch_skin, null));
     b.getInstallStep().dependOn(textures_install);
 
     const exe = if (hot)
@@ -99,6 +107,8 @@ pub fn build(b: *std.Build) !void {
             b,
             target,
             optimize,
+            incremental,
+            out,
             game_imports,
             sdl3_lib,
             shaders_step,
@@ -114,11 +124,12 @@ pub fn build(b: *std.Build) !void {
                 .imports = game_imports,
             }),
         });
-        b.installArtifact(exe);
+        exe.incremental = incremental;
+        b.getInstallStep().dependOn(out.addInstall(b, exe));
         break :blk exe;
     };
 
-    addUiFont(b, dvui_dep);
+    addUiFont(b, out, dvui_dep);
 
     // `zig build textures` regenerates the texture packs from tools/gen_textures.zig, then
     // installs the textures
@@ -159,7 +170,7 @@ pub fn build(b: *std.Build) !void {
         "Regenerate the texture packs in assets/textures/packs and install the textures",
     );
     // a separate install from the default one, so a plain `zig build` doesn't regenerate
-    const textures_reinstall = installTextures(b);
+    const textures_reinstall = installTextures(b, out);
     textures_reinstall.dependOn(&update_packs.step);
     textures_step.dependOn(textures_reinstall);
 
@@ -175,7 +186,7 @@ pub fn build(b: *std.Build) !void {
         "skin",
         "Save a Minecraft skin to assets/skins: zig build skin -- <skin page URL | PNG URL | PNG file> [name]",
     );
-    skin_step.dependOn(installSkins(b, fetch_skin, &fetch_skin_run.step));
+    skin_step.dependOn(installSkins(b, out, fetch_skin, &fetch_skin_run.step));
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
@@ -196,6 +207,7 @@ pub fn build(b: *std.Build) !void {
             .imports = game_imports,
         }),
     });
+    replay.incremental = incremental;
     const replay_run = b.addRunArtifact(replay);
     replay_run.addPassthruArgs();
     const replay_step = b.step("replay", "Play recorded input again without a window, and check it plays the same");
@@ -214,11 +226,12 @@ pub fn build(b: *std.Build) !void {
             .imports = game_imports,
         }),
     });
-    const bench_cpu_install = b.addInstallArtifact(bench_cpu, .{});
+    bench_cpu.incremental = incremental;
+    const bench_cpu_install = out.addInstall(b, bench_cpu);
     const bench_cpu_run = b.addRunArtifact(bench_cpu);
     bench_cpu_run.addPassthruArgs();
-    // installed first, so CI can run zig-out/bin/bench_cpu again without rebuilding
-    bench_cpu_run.step.dependOn(&bench_cpu_install.step);
+    // installed first, so CI can run zig-out/ReleaseFast/bin/bench_cpu again without rebuilding
+    bench_cpu_run.step.dependOn(bench_cpu_install);
     const bench_cpu_step = b.step(
         "bench-cpu",
         "Measure the world's loading work without a window or a GPU",
@@ -235,6 +248,7 @@ pub fn build(b: *std.Build) !void {
             .imports = game_imports,
         }),
     });
+    bench_storage.incremental = incremental;
     const bench_storage_step = b.step(
         "bench-storage",
         "Compare ways to store chunks: memory, speed and render distance",
@@ -246,6 +260,7 @@ pub fn build(b: *std.Build) !void {
     const voxel_vert: std.Build.Module.CreateOptions = .{ .root_source_file = b.path("assets/shaders/voxel.vert") };
     bench_cpu.root_module.addAnonymousImport("voxel_vert", voxel_vert);
     const bench_cpu_tests = b.addTest(.{ .root_module = bench_cpu.root_module });
+    bench_cpu_tests.incremental = incremental;
     const test_bench_step = b.step("test-bench", "Run the CPU benchmark's tests");
     test_bench_step.dependOn(&b.addRunArtifact(bench_cpu_tests).step);
 
@@ -261,11 +276,12 @@ pub fn build(b: *std.Build) !void {
             .imports = game_imports,
         }),
     });
-    const server_install = b.addInstallArtifact(server, .{});
+    server.incremental = incremental;
+    const server_install = out.addInstall(b, server);
     const server_run = b.addRunArtifact(server);
     server_run.addPassthruArgs();
-    // run from zig-out/bin, so its saves are the game's
-    server_run.step.dependOn(&server_install.step);
+    // run from the game's folder, so its saves are the game's
+    server_run.step.dependOn(server_install);
     const server_step = b.step("server", "Host a world for LAN players without a window");
     server_step.dependOn(&server_run.step);
 
@@ -285,6 +301,7 @@ pub fn build(b: *std.Build) !void {
         }),
         .filters = if (test_filter) |filter| b.dupeStrings(&.{filter}) else &.{},
     });
+    tests.incremental = incremental;
     // for the mesher's test that voxel.vert has its corner tables
     tests.root_module.addAnonymousImport("voxel_vert", voxel_vert);
     const test_step = b.step("test", "Run unit tests");
@@ -294,6 +311,53 @@ pub fn build(b: *std.Build) !void {
     const gen_textures_tests = b.addTest(.{ .root_module = gen_textures.root_module });
     test_step.dependOn(&b.addRunArtifact(gen_textures_tests).step);
 }
+
+/// Where a build is installed: `zig-out/<mode>/` (`Debug`, `ReleaseFast`, ...), so builds of
+/// different modes don't overwrite each other. Saves are next to the exe, so each has its own.
+const OutDirs = struct {
+    bin: std.Build.InstallDir,
+    lib: std.Build.InstallDir,
+    include: std.Build.InstallDir,
+
+    fn init(b: *std.Build, optimize: std.builtin.OptimizeMode) OutDirs {
+        const mode = switch (optimize) {
+            .debug => "Debug",
+            .safe => "ReleaseSafe",
+            .fast => "ReleaseFast",
+            .small => "ReleaseSmall",
+        };
+        return .{
+            .bin = .{ .custom = b.fmt("{s}/bin", .{mode}) },
+            .lib = .{ .custom = b.fmt("{s}/lib", .{mode}) },
+            .include = .{ .custom = b.fmt("{s}/include", .{mode}) },
+        };
+    }
+
+    /// Like `b.addInstallArtifact`, but into these folders. Returns the install step.
+    fn addInstall(out: OutDirs, b: *std.Build, artifact: *std.Build.Step.Compile) *std.Build.Step {
+        const step = &b.addInstallArtifact(artifact, .{}).step;
+        out.redirect(step);
+        return step;
+    }
+
+    /// Moves an artifact's install step from the default folders into these.
+    fn redirect(out: OutDirs, step: *std.Build.Step) void {
+        const install = step.cast(std.Build.Step.InstallArtifact).?;
+        for ([_]*?std.Build.InstallDir{
+            &install.dest_dir,
+            &install.pdb_dir,
+            &install.implib_dir,
+            &install.h_dir,
+        }) |dir| {
+            dir.* = switch (dir.* orelse continue) {
+                .bin => out.bin,
+                .lib => out.lib,
+                .header => out.include,
+                .prefix, .custom => continue,
+            };
+        }
+    }
+};
 
 /// `zig build docs`: the API docs, from src/root.zig, in `zig-out/docs`. Nothing is
 /// compiled for them, so the root needs none of the game's modules.
@@ -344,6 +408,8 @@ fn addHotReload(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
+    incremental: bool,
+    out: OutDirs,
     game_imports: []const std.Build.Module.Import,
     sdl3_lib: *std.Build.Step.Compile,
     shaders_step: *std.Build.Step,
@@ -365,6 +431,11 @@ fn addHotReload(
         // the host keeps old builds loaded as rl's rollback history (src/hot_reload/host.zig)
         .crash_handling = true,
     });
+    hr.host.incremental = incremental;
+    hr.guest.incremental = incremental;
+    // rl installs both to `bin`
+    out.redirect(hr.host_install);
+    out.redirect(hr.guest_install);
     // the game, as a module: the library's root in src/hot_reload/ can't import
     // ../App.zig by path. Only the game uses dvui and SDL; the host just loads it.
     const app_mod = b.createModule(.{
@@ -384,7 +455,7 @@ fn addHotReload(
     game_step.dependOn(hr.guest_install);
     game_step.dependOn(shaders_step);
     game_step.dependOn(textures_install);
-    b.installArtifact(sdl3_lib);
+    b.getInstallStep().dependOn(out.addInstall(b, sdl3_lib));
     return hr.host;
 }
 
@@ -426,7 +497,7 @@ fn addDvuiVulkanShaders(
 /// Bakes `assets/fonts/Vera.ttf` into the menus' signed-distance font with
 /// tools/gen_font.zig (using the stb_truetype that dvui vendors) and installs it as
 /// `bin/assets/fonts/ui.font`. Rebaked only when the font or the tool changes.
-fn addUiFont(b: *std.Build, dvui_dep: *std.Build.Dependency) void {
+fn addUiFont(b: *std.Build, out: OutDirs, dvui_dep: *std.Build.Dependency) void {
     const stb_truetype = b.addTranslateC(.{
         .root_source_file = dvui_dep.path("vendor/stb/stb_truetype.h"),
         .target = b.graph.host,
@@ -455,15 +526,15 @@ fn addUiFont(b: *std.Build, dvui_dep: *std.Build.Dependency) void {
     const run = b.addRunArtifact(gen_font);
     run.addFileArg(b.path("assets/fonts/Vera.ttf"));
     const baked = run.addOutputFileArg("ui.font");
-    b.getInstallStep().dependOn(&b.addInstallFileWithDir(baked, .bin, "assets/fonts/ui.font").step);
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(baked, out.bin, "assets/fonts/ui.font").step);
 }
 
 /// Copies `assets/textures` to `bin/assets/textures` (see src/Assets.zig). Returns the
 /// install step.
-fn installTextures(b: *std.Build) *std.Build.Step {
+fn installTextures(b: *std.Build, out: OutDirs) *std.Build.Step {
     return &b.addInstallDirectory(.{
         .source_dir = b.path("assets/textures"),
-        .install_dir = .bin,
+        .install_dir = out.bin,
         .install_subdir = "assets/textures",
     }).step;
 }
@@ -473,6 +544,7 @@ fn installTextures(b: *std.Build) *std.Build.Step {
 /// (which may add one). Runs every build, since the build can't see the folder change.
 fn installSkins(
     b: *std.Build,
+    out: OutDirs,
     fetch_skin: *std.Build.Step.Compile,
     after: ?*std.Build.Step,
 ) *std.Build.Step {
@@ -484,14 +556,19 @@ fn installSkins(
     if (after) |step| collect.step.dependOn(step);
     return &b.addInstallDirectory(.{
         .source_dir = dir,
-        .install_dir = .bin,
+        .install_dir = out.bin,
         .install_subdir = "assets/skins",
     }).step;
 }
 
 /// Compiles a GLSL shader to SPIR-V with glslc (from the Vulkan SDK) and installs it
 /// as `bin/assets/shaders/<file name>.spv`, e.g. `voxel.vert.spv`. Returns the install step.
-fn addShader(b: *std.Build, optimize: std.builtin.OptimizeMode, source: []const u8) *std.Build.Step {
+fn addShader(
+    b: *std.Build,
+    optimize: std.builtin.OptimizeMode,
+    out: OutDirs,
+    source: []const u8,
+) *std.Build.Step {
     const name = b.fmt("{s}.spv", .{std.fs.path.basename(source)});
     const glslc = b.addSystemCommand(&.{ "glslc", "--target-env=vulkan1.3" });
     if (optimize != .debug) glslc.addArg("-O") else glslc.addArg("-g");
@@ -503,7 +580,7 @@ fn addShader(b: *std.Build, optimize: std.builtin.OptimizeMode, source: []const 
     glslc.addFileArg(b.path(source));
     return &b.addInstallFileWithDir(
         spv,
-        .bin,
+        out.bin,
         b.fmt("assets/shaders/{s}", .{name}),
     ).step;
 }

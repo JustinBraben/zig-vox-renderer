@@ -42,7 +42,7 @@ jobs:
         - name: Display Zig version
           run: zig version
         - name: Build and test
-          run: zig build test --summary all
+          run: zig build test -Dincremental=false --summary all
 
   nightly_build:
     name: Nightly Zig Compile and run Tests
@@ -65,7 +65,7 @@ jobs:
         - name: Check Nightly build and test
           run: |
             echo "Check Nightly build and test"
-            if zig build test --summary all; then
+            if zig build test -Dincremental=false --summary all; then
               echo -e "\033[0;32mNightly build succeeded.\033[0m"
             else
               echo -e "\033[0;31mNightly build failed.\033[0m"
@@ -92,9 +92,9 @@ jobs:
           with:
             version: 0.17.1
         - name: Test the benchmark
-          run: zig build test-bench --summary all
+          run: zig build test-bench -Dincremental=false --summary all
         - name: Build this change
-          run: zig build bench-cpu -Doptimize=ReleaseFast -- --runs=1
+          run: zig build bench-cpu -Doptimize=ReleaseFast -Dincremental=false -- --runs=1
         - name: Build the base
           id: base
           shell: bash
@@ -118,11 +118,14 @@ jobs:
           shell: bash
           run: |
             mkdir -p bench-results
+            # bases from before builds had a folder per mode have it in zig-out/bin
+            base_bench=../base/zig-out/ReleaseFast/bin/bench_cpu
+            [ -e "$base_bench" ] || base_bench=../base/zig-out/bin/bench_cpu
             for i in 1 2 3; do
               if [ "${{ steps.base.outputs.ready }}" = "true" ]; then
-                ../base/zig-out/bin/bench_cpu --runs=2 --json=bench-results/base-$i.json
+                "$base_bench" --runs=2 --json=bench-results/base-$i.json
               fi
-              zig-out/bin/bench_cpu --runs=2 --json=bench-results/head-$i.json
+              zig-out/ReleaseFast/bin/bench_cpu --runs=2 --json=bench-results/head-$i.json
             done
         - name: Compare
           if: steps.base.outputs.ready == 'true'
@@ -156,12 +159,12 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools glslc xvfb
         - name: Build
-          run: zig build -Doptimize=ReleaseFast
+          run: zig build -Doptimize=ReleaseFast -Dincremental=false
         - name: Run --bench=4 (not a performance number)
           shell: bash
           run: |
             xvfb-run -a -s "-screen 0 1280x720x24" \
-              timeout 600 zig-out/bin/zig_vox_renderer --bench=4 --load-tier=mid 2>&1 | tee bench.log
+              timeout 600 zig-out/ReleaseFast/bin/zig_vox_renderer --bench=4 --load-tier=mid 2>&1 | tee bench.log
             grep -q "bench: steady frame" bench.log
         - name: Keep the log
           if: always()

@@ -8,10 +8,10 @@
             "name": "zig_vox_renderer (Debug)",
             "type": "cppdbg",
             "request": "launch",
-            "program": "${workspaceFolder}/zig-out/bin/zig_vox_renderer",
+            "program": "${workspaceFolder}/zig-out/Debug/bin/zig_vox_renderer",
             "args": [],
             "stopAtEntry": false,
-            "cwd": "${workspaceFolder}/zig-out/bin",
+            "cwd": "${workspaceFolder}/zig-out/Debug/bin",
             "environment": [],
             "preLaunchTask": "build (Debug)",
             "osx": {

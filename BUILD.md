@@ -70,11 +70,15 @@ switch versions with `zvm use --global`. See ZVM's
 zig build run
 ```
 
-Add `-Doptimize=ReleaseFast` for an optimized build. The other build steps:
+Add `-Doptimize=ReleaseFast` for an optimized build. Each mode is installed to its own folder, `zig-out/Debug` (the default), `zig-out/ReleaseFast` and so on, with its own `saves/` next to the executable; copy that folder to play the same worlds in another mode. The `shaders`, `textures`, `skin` and `game` steps install to the same folders, so give them the `-Doptimize` the running game was built with.
+
+The game, server, benchmarks and tests are compiled incrementally, also with LLVM. That's meant for `--watch`, which keeps the compiler running. Without it, Zig compiles them again on every build, even when nothing changed; `-Dincremental=false` uses the cache instead. (Zig's own `-fno-incremental` doesn't turn it off, since `build.zig` sets it.)
+
+The other build steps:
 
 | Command | What it does |
 | --- | --- |
-| `zig build` | Build the game and install it with its assets to `zig-out/bin` |
+| `zig build` | Build the game and install it with its assets to `zig-out/<mode>/bin` |
 | `zig build run` | Build and run the game; arguments for it go after `--` |
 | `zig build test` | Run the unit tests |
 | `zig build shaders` | Compile the shaders and install them |
@@ -90,7 +94,7 @@ Add `-Doptimize=ReleaseFast` for an optimized build. The other build steps:
 
 ## Assets
 
-Shaders and textures are loaded at startup from an `assets/` folder next to the executable. `zig build` installs it to `zig-out/bin/assets` (shaders in `shaders/`, compiled from the GLSL sources in `assets/shaders`, a copy of `assets/textures` in `textures/` with the texture packs, the menus' baked font in `fonts/`), so keep that folder with the executable when moving it.
+Shaders and textures are loaded at startup from an `assets/` folder next to the executable. `zig build` installs it to `zig-out/<mode>/bin/assets` (shaders in `shaders/`, compiled from the GLSL sources in `assets/shaders`, a copy of `assets/textures` in `textures/` with the texture packs, the menus' baked font in `fonts/`), so keep that folder with the executable when moving it.
 
 The texture packs in `assets/textures/packs` are generated procedurally by `tools/gen_textures.zig`; run `zig build textures` to regenerate them after changing the generator (this also installs the textures).
 
@@ -121,6 +125,60 @@ Watch the `game` step, not a plain `zig build -Dhot --watch`: see the note about
 The running game picks up the new build within a moment and logs `game code reloaded`. The `game` step also recompiles any shader that changed, and the game rebuilds its pipelines from the new shaders and logs `shaders reloaded`. Shaders that didn't change aren't compiled again, and the pipelines are left alone. After editing only shaders, `zig build shaders` is enough: the running game notices the new files within a moment. A shader that doesn't compile fails the build, and the game keeps running its old shaders. Textures work the same way: the `game` step also installs any texture that changed, and `zig build textures` regenerates the texture packs and installs them. The game uploads the pack it wears again and logs `textures reloaded`. An image that doesn't load keeps its old texture. Use the `game` step, not a plain `zig build -Dhot`: on Windows the running exe can't be overwritten, so a full build fails with `AccessDenied` as soon as anything in the host changed.
 
 `-Dhot` builds a small host exe (`zig_vox_renderer_hot`) that loads the game as a library (`vox_game.dll`) next to it, with SDL3 as a DLL too. Plain `zig build` and `zig build run` are unchanged and build the usual single exe. Hot reloading uses the [rl](https://github.com/JustinBraben/rl) library, which is only fetched for `-Dhot` builds. It has only been tried on Windows so far.
+
+### Hosting while you play
+
+To play as the host and change the code as you go, use two terminals.
+
+1. Start the game and open the world played last (or a new creative one) to LAN:
+
+   ```
+   zig build run -Dhot -- --host
+   ```
+
+2. Rebuild on every save:
+
+   ```
+   zig build game -Dhot --watch
+   ```
+
+Save a file, and the change shows up in the game you're playing (after about 20 seconds in Debug), with the world, your position and the joined players kept. Both commands compile incrementally by default. The watcher also builds once when it starts, so the first `game code reloaded` comes before you change anything.
+
+To join from another window on the same machine, start the installed game directly, as in step 3 [below](#with-a-headless-server); from another computer, use the IP address of the one hosting. Joined players only get the new code if they run a `-Dhot` build from the same folder. Some changes need a restart: see [What needs a restart](#what-needs-a-restart).
+
+### With a headless server
+
+To work on multiplayer, host the world without a window and join it with hot reloading games, each in its own terminal.
+
+1. Start the server. It's compiled incrementally by default and listens on UDP port 7777:
+
+   ```
+   zig build server -- --seed=1337 --creative
+   ```
+
+2. Build the hot reloading game and join:
+
+   ```
+   zig build run -Dhot -- --join=127.0.0.1 --name=alex
+   ```
+
+3. For another player, start the installed game directly, under another name:
+
+   ```
+   zig-out/Debug/bin/zig_vox_renderer_hot --join=127.0.0.1 --name=sam
+   ```
+
+   Not with `zig build run` again: on Windows that fails with `AccessDenied`, since it would replace the exe that is running.
+
+4. Rebuild on every save; all the joined games reload and stay in the world:
+
+   ```
+   zig build game -Dhot --watch
+   ```
+
+Only the games reload. The server has no hot reloading, and `-Dhot` doesn't add it: after changing code it runs, stop it with Ctrl+C (it saves the world) and start it again, then join again. To have the host reload too, host from a game instead (see [Hosting while you play](#hosting-while-you-play)).
+
+To join from another computer, use the server's IP address in place of `127.0.0.1`, with `:port` if the server was started with `--port=<n>`. With `-Doptimize=ReleaseFast`, pass it to every `zig build` command here and start the game from `zig-out/ReleaseFast/bin`.
 
 ### Things to try
 

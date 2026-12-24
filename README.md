@@ -160,7 +160,7 @@ The world goes down to y = -64, where an unbreakable bedrock floor ends it; belo
 
 ## Saves
 
-Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`) are saved in a `saves/` folder next to the executable (`zig-out/bin/saves`), one `world-<seed>` folder per seed: when a world is picked, every 30 seconds, when chunks unload, when switching seeds, when quitting to the title screen and on exit. The title screen lists the folders with a saved player. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
+Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`) are saved in a `saves/` folder next to the executable (`zig-out/Debug/bin/saves`, or `zig-out/ReleaseFast/bin/saves` with `-Doptimize=ReleaseFast`: each build mode has its own), one `world-<seed>` folder per seed: when a world is picked, every 30 seconds, when chunks unload, when switching seeds, when quitting to the title screen and on exit. The title screen lists the folders with a saved player. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
 
 ## Multiplayer (LAN)
 
@@ -168,7 +168,7 @@ One player hosts and others join, over UDP with [client_server](https://github.c
 
 - **Host:** in your world, press Esc and pick **Open to LAN**. The pause menu then shows the port (7777) and how many players are in. Quitting to the title stops the game for everyone.
 - **Join:** on the title screen pick **Join a game**, type a name and the host's IP address (with `:port` if it isn't 7777), and press **Join**. The host's edited chunks load first, then you're in. **Disconnect** in the pause menu leaves. Nothing of a joined world is saved on your side.
-- **From the command line:** `zig build run -- --host` opens the world played last (or a new creative one) to LAN, and `zig build run -- --join=127.0.0.1 --name=alex` joins it, handy for trying it with two windows on one machine. `zig build run -- --help` lists every option the game takes.
+- **From the command line:** `zig build run -- --host` opens the world played last (or a new creative one) to LAN, and `zig build run -- --join=127.0.0.1 --name=alex` joins it. For a second window on the same machine, start the installed game instead (`zig-out/Debug/bin/zig_vox_renderer --join=127.0.0.1 --name=alex`): on Windows, `zig build run` can't replace the exe while it runs. See [With a headless server in BUILD.md](BUILD.md#with-a-headless-server) for doing this with hot reloading. `zig build run -- --help` lists every option the game takes.
 
 Everyone builds in the same world and sees each other. The host's game is the one that counts, and is saved: each joined player is a player in it, moved by the input of every physics step they send, so it's the host that digs, places, crafts and fills their inventory, and the others see them there, drawn smoothly a moment in the past. A joined player doesn't wait for that: they predict their own steps (movement, the hotbar and the inventory screens), and when the host says where they are after a step, they start again from there and run the steps it hasn't had yet, so a correction fades in instead of jumping. Peaceful and the difficulty are the host's. A host and a player on different versions of the game refuse each other. The time of day follows the host's. Shades, dropped items, chests and furnaces are the host's too, shared by everyone: the shades go after whichever player is nearest, anyone can pick up what another dropped, and two players at one chest see the same slots. Each player is sent the shades and items within 64 blocks of them, twenty times a second. The host keeps what each joined player carries, their health, hunger and where they were, under their name (`saves/world-<seed>/players/`): joining again under the same name, they're back as they left.
 
@@ -188,7 +188,7 @@ Players wear Minecraft-format skins: 64×64 PNGs (or old 64×32 ones), like thos
 - **In multiplayer:** your skin's PNG is sent to everyone in the game, so they see it without having the file.
 - **Arms:** slim (3-pixel "Alex") arms are told from the pixels; end the file name in `-slim` or `-classic` to choose.
 
-`assets/skins/` is in `.gitignore`: skins are other people's work, so they stay on your machine. `zig build` copies them to `zig-out/bin/assets/skins`; with `zig build game -Dhot` running (see [Hot reloading](BUILD.md#hot-reloading)), a skin saved there is picked up live.
+`assets/skins/` is in `.gitignore`: skins are other people's work, so they stay on your machine. `zig build` copies them to `assets/skins` next to the executable; with `zig build game -Dhot` running (see [Hot reloading](BUILD.md#hot-reloading)), a skin saved there is picked up live.
 
 ## Texture packs
 
