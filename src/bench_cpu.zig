@@ -5,4 +5,5 @@ pub const main = @import("benchmarks/cpu.zig").main;
 
 test {
     _ = @import("benchmarks/cpu.zig");
+    _ = @import("benchmarks/storage.zig");
 }

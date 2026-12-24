@@ -1325,7 +1325,7 @@ fn buried(self: *const World, c: *const Chunk) bool {
 
 /// Copies the blocks and light of the chunk and a one-block border of its 26 neighbors
 /// into `padded` and `padded_light`.
-fn fillPadded(
+pub fn fillPadded(
     self: *const World,
     pos: Chunk.Pos,
     padded: *mesher.Padded,

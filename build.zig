@@ -224,6 +224,22 @@ pub fn build(b: *std.Build) !void {
         "Measure the world's loading work without a window or a GPU",
     );
     bench_cpu_step.dependOn(&bench_cpu_run.step);
+    // `zig build bench-storage`: what other ways to store chunks would take and cost
+    // (src/benchmarks/storage.zig). Build with -Doptimize=ReleaseFast.
+    const bench_storage = b.addExecutable(.{
+        .name = "bench_storage",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/bench_storage.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = game_imports,
+        }),
+    });
+    const bench_storage_step = b.step(
+        "bench-storage",
+        "Compare ways to store chunks: memory, speed and render distance",
+    );
+    bench_storage_step.dependOn(&b.addRunArtifact(bench_storage).step);
     // its tests and the headless `MeshArena`'s; apart from `test`, since they need the
     // game's modules (and SDL built) like the benchmark itself
     // the mesher's test that voxel.vert has its corner tables runs here too

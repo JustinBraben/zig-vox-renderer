@@ -163,7 +163,7 @@ pub const Graphics = struct {
 };
 
 pub const fov_range = [2]f32{ 50, 110 };
-pub const render_distance_range = [2]i32{ 2, 24 };
+pub const render_distance_range = [2]i32{ 2, 32 };
 pub const lod_levels_range = [2]i32{ 1, 8 };
 
 /// The settings the Graphics screen changes.

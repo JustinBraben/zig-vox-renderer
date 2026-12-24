@@ -10,6 +10,7 @@ pub const LoadSpeed = @import("world/LoadSpeed.zig");
 pub const ViewLimit = @import("world/ViewLimit.zig");
 pub const Save = @import("world/Save.zig");
 pub const Pool = @import("world/Pool.zig");
+pub const Octree = @import("world/Octree.zig");
 
 pub const block = @import("world/block.zig");
 pub const BlockId = block.BlockId;

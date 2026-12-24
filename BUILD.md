@@ -82,7 +82,8 @@ Add `-Doptimize=ReleaseFast` for an optimized build. The other build steps:
 | `zig build skin -- <page, PNG URL or file> [name]` | Save a player skin to `assets/skins` (see [Skins](README.md#skins)) |
 | `zig build game -Dhot` | Rebuild only the game library, shaders and textures, for a running game (see [Hot reloading](#hot-reloading)) |
 | `zig build bench-cpu` | Measure the world's loading work without a window or a GPU (see [CPU benchmark and CI](#cpu-benchmark-and-ci)) |
-| `zig build test-bench` | Run the CPU benchmark's tests |
+| `zig build bench-storage` | Compare ways to store chunks (full arrays, an octree, bricks): memory, speed and render distance. Build with `-Doptimize=ReleaseFast` |
+| `zig build test-bench` | Run the benchmarks' tests |
 | `zig build replay -- <file>` | Play input recorded with `--record-input` again without a window (see [Recording and replaying input](#recording-and-replaying-input)) |
 | `zig build server -- --seed=<n>` | Host a world for LAN players without a window or a player of its own (see [Dedicated server in the README](README.md#dedicated-server)) |
 | `zig build docs` | Generate the API docs into `zig-out/docs` (see [API docs](#api-docs)) |
