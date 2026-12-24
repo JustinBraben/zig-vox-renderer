@@ -305,3 +305,4 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |
 | [ ] | Review the pickup, hurt, eating and block-breaking sounds | |
 | [ ] | Add options for graphics to have `Fullscreen`, `Borderless`, `Windowed`  | |
+| [ ] | Menus: move the Controls screen and the pause menu onto the `Table` layout | |

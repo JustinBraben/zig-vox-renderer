@@ -154,6 +154,8 @@ pub fn seedFrom(ns: i128) u64 {
 const content_width = 400;
 /// space around the panel's content
 const padding = 28;
+/// the least space between the panel and the window's edges
+const margin = 12;
 const button_height = 40;
 const row_height = 36;
 /// the most saved worlds listed at once; the wheel scrolls through the rest
@@ -193,34 +195,63 @@ pub fn draw(ui: *Ui, state: *State, width: f32, height: f32, ctx: Context) Actio
         .bottom = rgba(8, 10, 18, dim[1]),
     });
 
-    // lay the panel out once without drawing to find its height, then for real
+    const layout = fit(ui, state, screen, width, height, ctx);
+    var fitted = ui.*;
+    fitted.scale = layout.scale;
+    fitted.panel(layout.panel);
+
+    const pad = fitted.px(padding);
+    var action: Action = .none;
+    _ = body(&fitted, state, screen, .{
+        .x = layout.panel.x + pad,
+        .y = layout.panel.y + pad,
+        .w = layout.panel.w - 2 * pad,
+    }, ctx, &action);
+    fitted.finish();
+    return action;
+}
+
+/// Where a screen's panel goes, and the UI scale it's drawn at.
+const Layout = struct { scale: f32, panel: Rect };
+
+/// Centers `screen`'s panel in the window, at a smaller scale than `ui`'s if it would
+/// come closer than `margin` to the window's edges.
+fn fit(ui: *const Ui, state: *State, screen: Screen, width: f32, height: f32, ctx: Context) Layout {
+    // lay it out without drawing to find its size, at most twice
     var empty: Batch = .empty;
     var measure = ui.*;
     measure.batch = &empty;
     measure.dry = true;
-    var ignored: Action = .none;
-    const content_w = ui.px(switch (screen) {
-        .controls => controls_screen.content_width,
-        .graphics => graphics_screen.content_width,
-        else => content_width,
-    });
-    const content_h = body(&measure, state, screen, .{ .x = 0, .y = 0, .w = content_w }, ctx, &ignored);
-
-    const pad = ui.px(padding);
-    const panel_w = content_w + 2 * pad;
-    const panel_h = content_h + 2 * pad;
-    const panel: Rect = .{
-        .x = @round((width - panel_w) / 2),
-        .y = @round(@max(ui.px(12), (height - panel_h) / 2)),
-        .w = panel_w,
-        .h = panel_h,
+    var size = panelSize(&measure, state, screen, ctx);
+    const edge = 2 * measure.px(margin);
+    // sizes grow with the scale, so this much smaller fits
+    const shrink = @min(width / (size[0] + edge), height / (size[1] + edge));
+    if (shrink < 1) {
+        measure.scale *= @max(shrink, 0.05);
+        size = panelSize(&measure, state, screen, ctx);
+    }
+    return .{
+        .scale = measure.scale,
+        .panel = .{
+            .x = @round((width - size[0]) / 2),
+            .y = @round((height - size[1]) / 2),
+            .w = size[0],
+            .h = size[1],
+        },
     };
-    ui.panel(panel);
+}
 
-    var action: Action = .none;
-    _ = body(ui, state, screen, .{ .x = panel.x + pad, .y = panel.y + pad, .w = content_w }, ctx, &action);
-    ui.finish();
-    return action;
+/// A screen's panel's width and height in pixels, at the scale of `ui`, which is dry.
+fn panelSize(ui: *Ui, state: *State, screen: Screen, ctx: Context) [2]f32 {
+    const content_w = switch (screen) {
+        .controls => ui.px(controls_screen.content_width),
+        .graphics => graphics_screen.contentWidth(ui, ctx.settings, ctx.window),
+        else => ui.px(content_width),
+    };
+    var ignored: Action = .none;
+    const content_h = body(ui, state, screen, .{ .x = 0, .y = 0, .w = content_w }, ctx, &ignored);
+    const pad = 2 * ui.px(padding);
+    return .{ content_w + pad, content_h + pad };
 }
 
 /// Lays out (and draws, unless `ui.dry`) a screen's content down `col`; returns its height.
@@ -681,6 +712,54 @@ test "the panel is laid out the same with and without drawing" {
     }
     try std.testing.expect(batch.len > 0);
     try std.testing.expectEqual(Action.none, ignored);
+}
+
+test "every screen's panel stays inside the window" {
+    const Font = @import("Font.zig");
+    const format = @import("font_format.zig");
+    var font_buf: [format.atlas_offset + 4]u8 = undefined;
+    const font = try Font.parse(Font.testBytes(&font_buf, 5, 0));
+    var input: widgets.Input = .{};
+    var memory: widgets.Memory = .{};
+    var batch: Batch = .empty;
+    const world: WorldInfo = .{ .seed = 1, .creative = false, .played = .zero };
+    const worlds: [visible_worlds + 1]WorldInfo = @splat(world);
+    var state: State = .{ .worlds = &worlds };
+    var bindings: Bindings = .defaults;
+    var settings: Settings = .{};
+    const sizes = [_][2]u32{
+        .{ 320, 240 },
+        .{ 400, 1400 },
+        .{ 1600, 300 },
+        .{ 1280, 720 },
+        .{ 2560, 1369 },
+        .{ 7680, 4320 },
+    };
+    for (sizes) |size| {
+        const width: f32 = @floatFromInt(size[0]);
+        const height: f32 = @floatFromInt(size[1]);
+        const ui: Ui = .{
+            .batch = &batch,
+            .font = &font,
+            .input = &input,
+            .memory = &memory,
+            .scale = scaleFor(height),
+            .time = 0,
+        };
+        const ctx: Context = .{
+            .bindings = &bindings,
+            .settings = &settings,
+            .window = size,
+            .now_ns = 0,
+        };
+        for (std.enums.values(Screen)) |screen| {
+            const layout = fit(&ui, &state, screen, width, height, ctx);
+            const panel = layout.panel;
+            try std.testing.expect(layout.scale <= ui.scale);
+            try std.testing.expect(panel.x >= 0 and panel.x + panel.w <= width);
+            try std.testing.expect(panel.y >= 0 and panel.y + panel.h <= height);
+        }
+    }
 }
 
 test "clicking a saved world plays it" {

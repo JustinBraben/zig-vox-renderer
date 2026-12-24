@@ -97,9 +97,6 @@ pub fn idIndex(comptime name: []const u8, i: usize) u32 {
     return nonzero(h.final());
 }
 
-/// How much of a slider's width its track takes; the label has the rest.
-const slider_track_share = 0.5;
-
 /// `v` on the nearest step from `min`, within `min`..`max`.
 fn snap(v: f32, min: f32, max: f32, step: f32) f32 {
     const steps = @round((std.math.clamp(v, min, max) - min) / step);
@@ -137,6 +134,22 @@ pub const ButtonKind = enum {
     primary,
     /// a row of a list: flat until hovered
     row,
+};
+
+/// Where something sits across the width it's given.
+pub const Align = enum {
+    left,
+    center,
+    right,
+
+    /// The left edge of something `w` wide in `r`.
+    fn x(self: Align, r: Rect, w: f32) f32 {
+        return switch (self) {
+            .left => r.x,
+            .center => r.x + (r.w - w) / 2,
+            .right => r.x + r.w - w,
+        };
+    }
 };
 
 pub const Ui = struct {
@@ -183,15 +196,32 @@ pub const Ui = struct {
         self.batch.text(self.font, x, cy + self.font.capHeight(size) / 2, size, color, str);
     }
 
+    /// How wide `str` is in the widgets' text size, in pixels.
+    pub fn textWidth(self: *const Ui, str: []const u8) f32 {
+        return self.font.measure(str, self.px(theme.body_size));
+    }
+
+    /// `str` across `r` by `alignment`, centered up and down.
+    pub fn textAligned(
+        self: *Ui,
+        r: Rect,
+        alignment: Align,
+        size_units: f32,
+        color: u32,
+        str: []const u8,
+    ) void {
+        const w = if (alignment == .left) 0 else self.font.measure(str, self.px(size_units));
+        self.text(alignment.x(r, w), r.y + r.h / 2, size_units, color, str);
+    }
+
     /// `str` in the middle of `r`.
     pub fn textCentered(self: *Ui, r: Rect, size_units: f32, color: u32, str: []const u8) void {
-        const w = self.font.measure(str, self.px(size_units));
-        self.text(r.x + (r.w - w) / 2, r.y + r.h / 2, size_units, color, str);
+        self.textAligned(r, .center, size_units, color, str);
     }
 
     /// `str` against the left of `r`, centered up and down.
     pub fn label(self: *Ui, r: Rect, color: u32, str: []const u8) void {
-        self.text(r.x, r.y + r.h / 2, theme.body_size, color, str);
+        self.textAligned(r, .left, theme.body_size, color, str);
     }
 
     /// The window-like box everything sits on, with its shadow.
@@ -308,9 +338,14 @@ pub const Ui = struct {
         return self.toggle(widget, r, selected, str, true);
     }
 
+    /// How wide a checkbox or radio button with `str` is, in pixels.
+    pub fn toggleWidth(self: *const Ui, str: []const u8) f32 {
+        return self.px(20) + self.px(10) + self.textWidth(str);
+    }
+
     fn toggle(self: *Ui, widget: u32, r: Rect, on: bool, str: []const u8, round: bool) bool {
         const size = self.px(20);
-        const w = size + self.px(10) + self.font.measure(str, self.px(theme.body_size));
+        const w = self.toggleWidth(str);
         const area: Rect = .{ .x = r.x, .y = r.y, .w = @min(r.w, w), .h = r.h };
         const result = self.clicked(widget, area);
         const hover = self.hovered(area);
@@ -407,27 +442,20 @@ pub const Ui = struct {
         return changed;
     }
 
-    /// `str` on the left of `r`, then a track on its right with a knob at `value`, from
-    /// `min` to `max` in steps of `step`. Pressing on the track and dragging moves the
-    /// knob; the wheel steps it while the mouse is over `r`. True on a frame that
+    /// A track filling `track` with a knob at `value`, from `min` to `max` in steps of
+    /// `step`. Pressing on the track and dragging moves the knob; the wheel steps it while
+    /// the mouse is over `row`, the line it's in with its name. True on a frame that
     /// changed `value`.
     pub fn slider(
         self: *Ui,
         widget: u32,
-        r: Rect,
+        track: Rect,
+        row: Rect,
         value: *f32,
         min: f32,
         max: f32,
         step: f32,
-        str: []const u8,
     ) bool {
-        const track_w = r.w * slider_track_share;
-        const track: Rect = .{
-            .x = r.x + r.w - track_w,
-            .y = r.y,
-            .w = track_w,
-            .h = r.h,
-        };
         const knob = self.px(16);
         // the knob's center travels between these
         const left = track.x + knob / 2;
@@ -442,7 +470,7 @@ pub const Ui = struct {
                 const along = (self.input.mouse[0] - left) / @max(right - left, 1);
                 const t = std.math.clamp(along, 0, 1);
                 v = min + t * (max - min);
-            } else if (self.input.wheel != 0 and r.contains(self.input.mouse)) {
+            } else if (self.input.wheel != 0 and row.contains(self.input.mouse)) {
                 v += std.math.sign(self.input.wheel) * step;
             }
             v = snap(v, min, max, step);
@@ -452,13 +480,12 @@ pub const Ui = struct {
             }
         }
 
-        self.text(r.x, r.y + r.h / 2, theme.body_size, theme.text, str);
         const t = if (max > min) std.math.clamp((value.* - min) / (max - min), 0, 1) else 0;
         const cx = left + t * (right - left);
         const bar_h = self.px(6);
         const bar: Rect = .{
             .x = track.x,
-            .y = @round(r.y + (r.h - bar_h) / 2),
+            .y = @round(track.y + (track.h - bar_h) / 2),
             .w = track.w,
             .h = bar_h,
         };
@@ -471,7 +498,7 @@ pub const Ui = struct {
         const hover = self.hovered(track);
         self.batch.rect(.{
             .x = @round(cx - knob / 2),
-            .y = @round(r.y + (r.h - knob) / 2),
+            .y = @round(track.y + (track.h - knob) / 2),
             .w = knob,
             .h = knob,
         }, .{
@@ -492,16 +519,16 @@ pub const Ui = struct {
     pub fn sliderInt(
         self: *Ui,
         widget: u32,
-        r: Rect,
+        track: Rect,
+        row: Rect,
         value: *i32,
         min: i32,
         max: i32,
-        str: []const u8,
     ) bool {
         var v: f32 = @floatFromInt(value.*);
         const lo: f32 = @floatFromInt(min);
         const hi: f32 = @floatFromInt(max);
-        if (!self.slider(widget, r, &v, lo, hi, 1, str)) return false;
+        if (!self.slider(widget, track, row, &v, lo, hi, 1)) return false;
         value.* = @intFromFloat(v);
         return true;
     }
@@ -592,6 +619,69 @@ pub const Column = struct {
     }
 };
 
+/// Rows of `n` cells that line up, down a `Column`. Rows that aren't in the table (one
+/// thing across all of it) come from the column itself.
+pub fn Table(comptime n: usize) type {
+    return struct {
+        columns: [n]TableColumn,
+        /// pixels between two columns
+        gap: f32,
+
+        const Self = @This();
+
+        pub const Row = struct {
+            all: Rect,
+            cells: [n]Rect,
+        };
+
+        /// The narrowest the table can be without its cells running into each other.
+        pub fn minWidth(self: *const Self) f32 {
+            var w = self.gap * @as(f32, @floatFromInt(n - 1));
+            for (self.columns) |column| w += column.w;
+            return w;
+        }
+
+        /// The next row down `col`, `h` pixels tall. Width past `minWidth` goes to the
+        /// columns that grow, in equal shares.
+        pub fn row(self: *const Self, col: *Column, h: f32) Row {
+            var growing: f32 = 0;
+            for (self.columns) |column| {
+                if (column.grows) growing += 1;
+            }
+            const all = col.take(h);
+            const share = @max(0, all.w - self.minWidth()) / @max(1, growing);
+            var result: Row = .{ .all = all, .cells = undefined };
+            var x = all.x;
+            for (self.columns, &result.cells) |column, *cell| {
+                const w = column.w + if (column.grows) share else 0;
+                cell.* = .{ .x = x, .y = all.y, .w = w, .h = h };
+                x += w + self.gap;
+            }
+            return result;
+        }
+
+        /// `str` in the row's cell `i`, aligned as its column is.
+        pub fn text(
+            self: *const Self,
+            ui: *Ui,
+            r: Row,
+            i: usize,
+            color: u32,
+            str: []const u8,
+        ) void {
+            ui.textAligned(r.cells[i], self.columns[i].alignment, theme.body_size, color, str);
+        }
+    };
+}
+
+pub const TableColumn = struct {
+    /// pixels, the least it gets if it `grows`
+    w: f32,
+    alignment: Align = .left,
+    /// takes a share of the width the columns leave over
+    grows: bool = false,
+};
+
 const testing = std.testing;
 
 const TestUi = struct {
@@ -627,6 +717,38 @@ const TestUi = struct {
 };
 
 const test_box: Rect = .{ .x = 10, .y = 10, .w = 100, .h = 30 };
+/// a slider's track in the right half of `test_box`, its row
+const test_track: Rect = .{ .x = 60, .y = 10, .w = 50, .h = 30 };
+
+test "a table's cells line up, and the growing column takes what's left" {
+    const table: Table(3) = .{
+        .columns = .{
+            .{ .w = 40 },
+            .{ .w = 30, .alignment = .right },
+            .{ .w = 50, .grows = true },
+        },
+        .gap = 10,
+    };
+    try testing.expectEqual(@as(f32, 140), table.minWidth());
+    var col: Column = .{ .x = 5, .y = 7, .w = 200 };
+    const first = table.row(&col, 20);
+    const second = table.row(&col, 30);
+    try testing.expectEqual(Rect{ .x = 5, .y = 7, .w = 200, .h = 20 }, first.all);
+    try testing.expectEqual(Rect{ .x = 5, .y = 7, .w = 40, .h = 20 }, first.cells[0]);
+    try testing.expectEqual(Rect{ .x = 55, .y = 7, .w = 30, .h = 20 }, first.cells[1]);
+    try testing.expectEqual(Rect{ .x = 95, .y = 7, .w = 110, .h = 20 }, first.cells[2]);
+    for (first.cells, second.cells) |a, b| {
+        try testing.expectEqual(a.x, b.x);
+        try testing.expectEqual(a.w, b.w);
+        try testing.expectEqual(@as(f32, 27), b.y);
+    }
+}
+
+test "things align left, center and right" {
+    try testing.expectEqual(@as(f32, 10), Align.left.x(test_box, 40));
+    try testing.expectEqual(@as(f32, 40), Align.center.x(test_box, 40));
+    try testing.expectEqual(@as(f32, 70), Align.right.x(test_box, 40));
+}
 
 test "a button clicks when pressed and released over it" {
     var t: TestUi = .{};
@@ -670,30 +792,30 @@ test "a slider follows a drag on its track, snapped to its steps and clamped" {
     t.input.mouse = .{ 30, 20 };
     // a press on the label isn't a drag
     t.input.press();
-    try testing.expect(!t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" }));
+    try testing.expect(!t.frame(Ui.slider, .{ s, test_track, test_box, &value, 0.5, 1, 0.05 }));
     t.input.release();
-    _ = t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" });
+    _ = t.frame(Ui.slider, .{ s, test_track, test_box, &value, 0.5, 1, 0.05 });
     try testing.expectEqual(@as(f32, 1), value);
 
     // pressed at the track's middle: halfway, 0.75
     t.input.mouse = .{ 85, 20 };
     t.input.press();
-    try testing.expect(t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" }));
+    try testing.expect(t.frame(Ui.slider, .{ s, test_track, test_box, &value, 0.5, 1, 0.05 }));
     try testing.expectApproxEqAbs(@as(f32, 0.75), value, 1e-5);
     // dragged past the left end, even off the slider: the minimum
     t.input.mouse = .{ -40, 90 };
-    try testing.expect(t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" }));
+    try testing.expect(t.frame(Ui.slider, .{ s, test_track, test_box, &value, 0.5, 1, 0.05 }));
     try testing.expectEqual(@as(f32, 0.5), value);
     // a little right of it snaps to a step
     t.input.mouse = .{ 68 + 34 * 0.22, 20 };
-    _ = t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" });
+    _ = t.frame(Ui.slider, .{ s, test_track, test_box, &value, 0.5, 1, 0.05 });
     try testing.expectApproxEqAbs(@as(f32, 0.6), value, 1e-5);
     t.input.release();
-    _ = t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" });
+    _ = t.frame(Ui.slider, .{ s, test_track, test_box, &value, 0.5, 1, 0.05 });
 
     // the mouse moving after the release changes nothing
     t.input.mouse = .{ 100, 20 };
-    try testing.expect(!t.frame(Ui.slider, .{ s, test_box, &value, 0.5, 1, 0.05, "Scale" }));
+    try testing.expect(!t.frame(Ui.slider, .{ s, test_track, test_box, &value, 0.5, 1, 0.05 }));
 }
 
 test "the wheel steps a slider, and a whole-number slider keeps whole numbers" {
@@ -703,20 +825,20 @@ test "the wheel steps a slider, and a whole-number slider keeps whole numbers" {
     var value: i32 = 8;
     t.input.mouse = .{ 30, 20 };
     t.input.wheel = 1;
-    try testing.expect(t.frame(Ui.sliderInt, .{ s, test_box, &value, 2, 24, "Distance" }));
+    try testing.expect(t.frame(Ui.sliderInt, .{ s, test_track, test_box, &value, 2, 24 }));
     try testing.expectEqual(9, value);
     t.input.wheel = -3;
-    _ = t.frame(Ui.sliderInt, .{ s, test_box, &value, 2, 24, "Distance" });
+    _ = t.frame(Ui.sliderInt, .{ s, test_track, test_box, &value, 2, 24 });
     try testing.expectEqual(8, value);
     // clamped at the ends
     value = 24;
     t.input.wheel = 1;
-    try testing.expect(!t.frame(Ui.sliderInt, .{ s, test_box, &value, 2, 24, "Distance" }));
+    try testing.expect(!t.frame(Ui.sliderInt, .{ s, test_track, test_box, &value, 2, 24 }));
     try testing.expectEqual(24, value);
     // not over the slider: nothing
     t.input.mouse = .{ 300, 300 };
     t.input.wheel = -1;
-    try testing.expect(!t.frame(Ui.sliderInt, .{ s, test_box, &value, 2, 24, "Distance" }));
+    try testing.expect(!t.frame(Ui.sliderInt, .{ s, test_track, test_box, &value, 2, 24 }));
 }
 
 test "a number field takes digits and backspace once clicked" {
