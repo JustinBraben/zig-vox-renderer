@@ -8,6 +8,8 @@
     },
     .ink_width = 3,
     .ink_depth = 0.04,
+    .ink_crease = 0.85,
+    .ink_fade = 0,
     .span = 1,
     .spanning = .{
         0,

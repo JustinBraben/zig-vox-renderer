@@ -2436,7 +2436,8 @@ pub fn iterate(self: *App) !bool {
         .{
             .render_scale = if (scene_target != null) settings.renderScale() else 1,
             .near = Camera.near_plane,
-            .fade = drawn.viewDistance(),
+            .view_distance = drawn.viewDistance(),
+            .light = ambientBrightness(settings),
             .pixel_angle = 2 * @tan(std.math.degreesToRadians(settings.fov_deg) / 2) /
                 @as(f32, @floatFromInt(scene_extent.height)),
         },
@@ -3999,6 +4000,10 @@ fn skyBrightness(settings: *const Settings) f32 {
     return std.math.lerp(night_sky, 1, settings.daylight());
 }
 
+fn ambientBrightness(settings: *const Settings) f32 {
+    return std.math.lerp(night_ambient, 1, settings.daylight());
+}
+
 fn sceneUniforms(
     settings: *const Settings,
     view_proj: math.Mat4,
@@ -4008,11 +4013,7 @@ fn sceneUniforms(
     const sun_dir = math.fromDirection(settings.sunAzimuth(), settings.sunElevation());
     const fog = settings.fogRange() orelse .{ 0, 0 };
     const sky = skyBrightness(settings);
-    const ambient = settings.ambient_intensity * std.math.lerp(
-        night_ambient,
-        1,
-        settings.daylight(),
-    );
+    const ambient = settings.ambient_intensity * ambientBrightness(settings);
     if (underwater) {
         var scene = sceneUniforms(settings, view_proj, false, pack);
         scene.fog_color = .{ underwater_fog_color[0] * sky, underwater_fog_color[1] * sky, underwater_fog_color[2] * sky, 1 };

@@ -11,6 +11,7 @@ layout(set = 0, binding = 0) uniform sampler2D depth_tex;
 layout(push_constant) uniform Push {
     vec4 color;  // rgb: line color (sRGB), a: crease threshold
     vec4 params; // x: line width in pixels, y: depth jump threshold, z: near, w: fade distance
+    vec4 crease; // x: strength of the lines where faces meet
 } pc;
 
 layout(location = 0) in vec2 v_uv;
@@ -44,7 +45,7 @@ void main() {
     }
     // creases: the depth's slope changes between the two sides
     float kink = max(abs(d[0] + d[1] - 2.0 * dc), abs(d[2] + d[3] - 2.0 * dc)) / dc;
-    ink = max(ink, 0.85 * smoothstep(pc.color.a, 2.0 * pc.color.a, kink));
+    ink = max(ink, pc.crease.x * smoothstep(pc.color.a, 2.0 * pc.color.a, kink));
 
     // far away, lines would crowd: they fade with distance
     float distance = pc.params.z / dc;

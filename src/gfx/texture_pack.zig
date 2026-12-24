@@ -27,6 +27,10 @@ pub const Style = struct {
     ink_width: f32 = 1.5,
     /// how far, as a share of the nearer distance, the depth must jump to ink an edge
     ink_depth: f32 = 0.06,
+    /// how strong the lines are where two faces meet, 0 (none) to 1; silhouettes are 1
+    ink_crease: f32 = 0.85,
+    /// distance in blocks by which the lines have faded out; 0 is as far as the world is drawn
+    ink_fade: f32 = 0,
     /// blocks one repeat of a spanning tile covers, along each axis: 1, 2, 4 or 8, so it
     /// divides a chunk and the pattern runs on across chunk meshes
     span: u32 = 1,
@@ -53,8 +57,16 @@ pub const Style = struct {
         style.light_bands = @min(style.light_bands, 16);
         style.ink_width = std.math.clamp(style.ink_width, 0.5, 6);
         style.ink_depth = std.math.clamp(style.ink_depth, 0.001, 1);
+        style.ink_crease = std.math.clamp(style.ink_crease, 0, 1);
+        style.ink_fade = @max(style.ink_fade, 0);
         style.span = if (style.span <= 1) 1 else std.math.floorPowerOfTwo(u32, @min(style.span, 8));
         return style;
+    }
+
+    /// The distance by which the ink lines have faded out, in a world drawn as far as
+    /// `view_distance`.
+    pub fn inkFade(self: Style, view_distance: f32) f32 {
+        return if (self.ink_fade > 0) @min(self.ink_fade, view_distance) else view_distance;
     }
 
     /// Whether the tile in `layer` spans `span` blocks.
@@ -107,6 +119,18 @@ test "pack.zon: defaults, partial files, unknown fields and out-of-range values"
     try style.write(&out);
     buf[out.end] = 0;
     try testing.expectEqual(style, try Style.parse(testing.allocator, buf[0..out.end :0]));
+}
+
+test "pack.zon: ink fade and creases" {
+    const default: Style = .{};
+    try testing.expectEqual(512, default.inkFade(512));
+    const style = try Style.parse(testing.allocator, ".{ .ink_fade = 200, .ink_crease = 3 }");
+    try testing.expectEqual(1, style.ink_crease);
+    try testing.expectEqual(200, style.inkFade(512));
+    try testing.expectEqual(128, style.inkFade(128));
+    const negative = try Style.parse(testing.allocator, ".{ .ink_fade = -5, .ink_crease = -1 }");
+    try testing.expectEqual(0, negative.ink_crease);
+    try testing.expectEqual(512, negative.inkFade(512));
 }
 
 test "pack.zon: spanning tiles" {

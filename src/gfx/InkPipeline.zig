@@ -24,6 +24,8 @@ pub const PushConstants = extern struct {
     /// x: line width in pixels, y: depth jump threshold, z: near plane, w: distance
     /// past which lines fade out
     params: [4]f32,
+    /// x: strength of the lines where two faces meet, 0 to 1; the rest is unused
+    crease: [4]f32,
 };
 
 device: vk.DeviceProxy,
@@ -171,8 +173,12 @@ pub const View = struct {
     render_scale: f32,
     /// `Camera.near_plane`
     near: f32,
-    /// distance past which lines fade out
-    fade: f32,
+    /// how far the world is drawn: lines are gone by there, or nearer if the pack says so
+    /// (`texture_pack.Style.ink_fade`)
+    view_distance: f32,
+    /// brightness of the ambient light relative to the day: the ink darkens with it, so
+    /// lines don't glow at night
+    light: f32,
     /// the angle one pixel of the drawn image spans: 2 tan(fov / 2) / height
     pixel_angle: f32,
 };
@@ -181,10 +187,18 @@ pub const View = struct {
 /// scope, which has no depth attachment: the depth buffer is in depth_read_only_optimal.
 pub fn draw(self: *const InkPipeline, cmd: vk.CommandBuffer, style: texture_pack.Style, view: View) void {
     const width = @max(0.75, style.ink_width * view.render_scale);
+    // the color is sRGB, the light linear
+    const light = std.math.pow(f32, view.light, 1.0 / 2.2);
     const push: PushConstants = .{
-        // a kink in the depth that two faces meeting at a right angle make, about
-        .color = .{ style.ink_color[0], style.ink_color[1], style.ink_color[2], 0.6 * width * view.pixel_angle },
-        .params = .{ width, style.ink_depth, view.near, view.fade },
+        .color = .{
+            style.ink_color[0] * light,
+            style.ink_color[1] * light,
+            style.ink_color[2] * light,
+            // a kink in the depth that two faces meeting at a right angle make, about
+            0.6 * width * view.pixel_angle,
+        },
+        .params = .{ width, style.ink_depth, view.near, style.inkFade(view.view_distance) },
+        .crease = .{ style.ink_crease, 0, 0, 0 },
     };
     const device = self.device;
     device.cmdBindPipeline(cmd, .graphics, self.pipeline);
