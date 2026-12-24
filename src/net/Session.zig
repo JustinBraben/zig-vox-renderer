@@ -24,7 +24,12 @@ const Edit = protocol.Edit;
 const figures = @import("figures.zig");
 const steps = @import("steps.zig");
 const game_input = @import("../game/input.zig");
+const Game = @import("../game/Game.zig");
+const entities = @import("../game/entities.zig");
+const Entity = entities.Entity;
 const Player = @import("../Player.zig");
+const Stack = @import("../game/item.zig").Stack;
+const BlockId = @import("../world.zig").BlockId;
 const World = @import("../world.zig").World;
 const commands = @import("../game/commands.zig");
 const Chunk = @import("../world.zig").Chunk;
@@ -119,8 +124,18 @@ pub const Remote = struct {
     walk: figures.Walk = .{},
     drawn_at: ?[3]f64 = null,
     drawn_time: i64 = 0,
-    /// on the host, a joined player's body, moved by their steps
-    body: ?steps.Body = null,
+    /// on the host, a joined player's entity in the host's `Game` once they're in,
+    /// and which of their steps it has run
+    entity: ?Entity = null,
+    inbox: steps.Inbox = .{},
+    /// where they looked in their last step, in degrees
+    yaw: f32 = 0,
+    pitch: f32 = 0,
+    /// what happened to them since their last `you`, whether one is to go, and when
+    /// the last went
+    events: Game.TickEvents = .{},
+    you_due: bool = false,
+    last_you_ns: i64 = 0,
 
     const history = 16;
 
@@ -367,7 +382,10 @@ pub const Outcome = enum { ok, ended };
 /// block edits and says where the player is. `ctx` has:
 ///
 /// - `world: *World`
-/// - `edits: []const Edit`, the blocks the player set this frame (already set here)
+/// - `game: *Game`: on the host, the game every joined player is an entity of, moved
+///   by their steps; on a client, the game of its own player, as the host says it is
+/// - `area: game_input.Step.AreaSize`, the area a step sees (`Area`)
+/// - `edits: []const Edit`, the blocks the host's player set this frame (already set)
 /// - `pose: Pose`, the player's, after their last step (`addStep`)
 /// - `creative: bool` and `spawn: [3]f64`, the host's, for players who join
 /// - `time_of_day: f32`, the host's, sent to players
@@ -376,6 +394,12 @@ pub const Outcome = enum { ok, ended };
 /// - `fn ready(ctx) void`: and can play it now
 /// - `fn commandResult(ctx, protocol.CommandResult) void`: a client hears the host's
 ///   answer to a command it sent (`sendCommand`)
+/// - `fn predict(ctx, Step.Kind, TickInput) !void`: a client runs one of its steps again
+///   through `Game.predict`, from where the host says it is
+/// - `fn corrected(ctx, [3]f64) void`: and its body moved by that much, from where it
+///   was predicted to where it is now (to smooth the view over)
+/// - `fn heard(ctx, Game.TickEvents) void`: what happened to the client's player on
+///   the host, for the sounds
 ///
 /// For a client, `.ended` means the connection is over (see `endReason`), and the
 /// session should be destroyed.
@@ -391,6 +415,8 @@ pub fn update(self: *Session, ctx: anytype) !Outcome {
 
 fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
     const server = h.server;
+    // the blocks joined players set in their steps
+    var edits: std.ArrayList(Edit) = .empty;
     for (try server.poll(arena)) |event| switch (event.kind) {
         .join_request => |request| {
             if (!protocol.validName(request.name)) {
@@ -408,19 +434,29 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
         .message => |msg| switch (msg) {
             .inputs => |inputs| {
                 const r = self.remote(event.client) orelse continue;
-                if (r.body == null) r.body = .init(ctx.creative);
-                const body = &r.body.?;
-                const moved = body.apply(ctx.world, inputs, steps.dt) catch {
+                const e = r.entity orelse continue;
+                var fresh = r.inbox.fresh(inputs) catch {
                     log.warn("{s} sent steps that don't read", .{r.name()});
                     continue;
                 };
-                if (moved == .stale) continue;
-                if (moved == .resynced) log.debug("{s}'s body put where they say", .{r.name()});
-                r.push(server.time(), body.pose());
-            },
-            .set_block => |edit| {
-                try ctx.world.setBlockAnywhere(edit.at[0], edit.at[1], edit.at[2], edit.id);
-                try self.passOn(h, edit);
+                var ran = false;
+                while (fresh.next()) |read| {
+                    r.yaw = read.tick.yaw;
+                    r.pitch = read.tick.pitch;
+                    r.events.add(try steps.run(
+                        ctx.game,
+                        ctx.world,
+                        e,
+                        read,
+                        ctx.area,
+                        arena,
+                        &edits,
+                    ));
+                    ran = true;
+                }
+                if (!ran) continue;
+                r.you_due = true;
+                r.push(server.time(), poseOf(ctx.game, r));
             },
             .skin => |png| {
                 if (!protocol.validSkin(png)) continue;
@@ -433,10 +469,10 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
             },
             .command => |command| {
                 if (command.line.len > commands.max_line_len) continue;
-                // from where the player last said they were
+                // from where the player is
                 var from: [3]f64 = ctx.spawn;
                 if (self.remote(event.client)) |r| {
-                    if (r.count > 0) from = r.poses[r.count - 1].pose.pos;
+                    if (r.entity) |e| from = ctx.game.registry.get(entities.Body, e).motion.position;
                 }
                 const result = commands.run(
                     &ctx.world.terrain,
@@ -459,6 +495,7 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
             );
             var peer = h.peers.swapRemove(index);
             if (peer.sync) |*sync| sync.deinit(self.gpa);
+            if (self.remote(event.client)) |r| if (r.entity) |e| ctx.game.removePlayer(e);
             self.removeRemote(event.client);
             server.broadcast(.reliable, .{ .left = event.client }) catch |err| {
                 log.warn("telling players someone left failed: {t}", .{err});
@@ -467,6 +504,7 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
     };
 
     for (ctx.edits) |edit| try self.passOn(h, edit);
+    for (edits.items) |edit| try self.passOn(h, edit);
     if (self.skin_unsent) {
         self.skin_unsent = false;
         server.broadcast(.reliable, .{ .skin = .{
@@ -474,12 +512,20 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
             .png = self.own_skin.items,
         } }) catch |err| log.warn("sending the skin failed: {t}", .{err});
     }
-    for (h.peers.items) |*peer| self.continueSync(h, peer, ctx.world) catch |err| {
+    for (h.peers.items) |*peer| self.continueSync(h, peer, ctx) catch |err| {
         log.err("sending the world failed: {t}", .{err});
         server.kick(peer.id, "the host couldn't send the world");
     };
 
     const now = server.time();
+    for (self.players.items) |*r| {
+        if (r.entity == null) continue;
+        if (!r.you_due and now - r.last_you_ns < pose_interval) continue;
+        sendYou(server, r, ctx.game);
+        r.you_due = false;
+        r.last_you_ns = now;
+        r.events = .{};
+    }
     if (now - self.last_pose_ns >= pose_interval) {
         self.last_pose_ns = now;
         var poses: std.ArrayList(protocol.PlayerPose) = .empty;
@@ -489,7 +535,7 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
             try poses.append(arena, .{
                 .id = r.id,
                 .pose = r.poses[r.count - 1].pose,
-                .step = if (r.body) |body| body.applied orelse 0 else 0,
+                .step = r.inbox.applied orelse 0,
             });
         }
         server.broadcast(.sequenced, .{ .players = .{
@@ -548,7 +594,8 @@ fn welcome(self: *Session, h: *Host, id: ClientId, name: []const u8, ctx: anytyp
 
 /// Sends a joining player more of the world, as far as their send queue has room; then
 /// the edits made meanwhile, and `ready`.
-fn continueSync(self: *Session, h: *Host, peer: *Peer, world: *const World) !void {
+fn continueSync(self: *Session, h: *Host, peer: *Peer, ctx: anytype) !void {
+    const world: *const World = ctx.world;
     const sync = &(peer.sync orelse return);
     const server = h.server;
     while (server.pendingBytes(peer.id) < sync_window) {
@@ -562,9 +609,48 @@ fn continueSync(self: *Session, h: *Host, peer: *Peer, world: *const World) !voi
     }
     if (sync.chunks.items.len > 0) return;
     for (sync.edits.items) |edit| try server.send(peer.id, .reliable, .{ .block = edit });
+    // in the game from now on, where the host starts them
+    const r = self.remote(peer.id) orelse return error.NoSuchPlayer;
+    const mode: Game.Mode = if (ctx.creative) .creative else .survival;
+    r.entity = try ctx.game.addPlayer(ctx.spawn, mode);
+    r.you_due = true;
     try server.send(peer.id, .reliable, .ready);
     sync.deinit(self.gpa);
     peer.sync = null;
+}
+
+/// Where a joined player is and looks, as the host has them.
+fn poseOf(game: *Game, r: *const Remote) Pose {
+    const body = game.registry.get(entities.Body, r.entity.?);
+    return .{
+        .pos = body.motion.position,
+        .yaw = r.yaw,
+        .pitch = r.pitch,
+        .flying = body.flying,
+    };
+}
+
+/// Tells a joined player where they are and what they carry, after their last step.
+fn sendYou(server: *Net.Server, r: *const Remote, game: *Game) void {
+    const e = r.entity.?;
+    const reg = &game.registry;
+    const seat = reg.get(Game.Seat, e);
+    var chest: []const Stack = &.{};
+    var furnace: ?entities.Furnace = null;
+    if (seat.container) |pos| if (game.containers.get(pos)) |c| {
+        if (reg.tryGet(entities.Furnace, c)) |f| furnace = f.*;
+        if (reg.tryGet(entities.Chest, c)) |box| chest = &box.slots;
+    };
+    server.send(r.id, .sequenced, .{ .you = .{
+        .step = r.inbox.applied orelse 0,
+        .body = reg.get(entities.Body, e).*,
+        .health = reg.get(entities.Health, e).*,
+        .hunger = reg.get(entities.Hunger, e).*,
+        .seat = seat.*,
+        .chest = chest,
+        .furnace = furnace,
+        .events = r.events,
+    } }) catch |err| log.warn("telling a player where they are failed: {t}", .{err});
 }
 
 /// Passes a block edit on to every player: now to those playing, after their world to
@@ -622,6 +708,7 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
                 try (try self.remoteOrAdd(s.id)).setSkin(self.gpa, s.png);
             },
             .command_result => |result| ctx.commandResult(result),
+            .you => |you| try reconcile(c, you, ctx),
             .players => |players| {
                 ctx.setTimeOfDay(players.time_of_day);
                 for (players.poses) |p| {
@@ -642,9 +729,6 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
     };
 
     if (c.ready) {
-        for (ctx.edits) |edit| client.send(.reliable, .{ .set_block = edit }) catch |err| {
-            log.warn("sending a block edit failed: {t}", .{err});
-        };
         if (self.skin_unsent) {
             self.skin_unsent = false;
             client.send(.reliable, .{ .skin = self.own_skin.items }) catch |err| {
@@ -656,13 +740,38 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
             client.send(.sequenced, .{ .inputs = .{
                 .last = c.outbox.last,
                 .steps = c.outbox.pending(),
-                .pos = ctx.pose.pos,
-                .flying = ctx.pose.flying,
             } }) catch |err| log.warn("sending the steps failed: {t}", .{err});
         }
     }
     client.flush();
     return .ok;
+}
+
+/// The host says where the player is after their step `you.step`: start from there,
+/// and run the steps it hasn't had again.
+fn reconcile(c: *Client, you: protocol.You, ctx: anytype) !void {
+    c.outbox.ack(you.step);
+    const game: *Game = ctx.game;
+    const before = game.bodyConst().motion.position;
+    game.body().* = you.body;
+    game.health().* = you.health;
+    game.hunger().* = you.hunger;
+    game.seat().* = you.seat;
+    // the open chest or furnace, as the host has it
+    if (you.seat.container) |pos| {
+        const id: BlockId = if (you.furnace != null) .furnace else .chest;
+        const e = try game.containers.getOrCreate(&game.registry, pos, id);
+        if (you.furnace) |f| {
+            if (game.registry.tryGet(entities.Furnace, e)) |furnace| furnace.* = f;
+        } else if (game.registry.tryGet(entities.Chest, e)) |chest| {
+            const n = @min(chest.slots.len, you.chest.len);
+            @memcpy(chest.slots[0..n], you.chest[0..n]);
+        }
+    }
+    var it = c.outbox.steps();
+    while (it.next()) |read| try ctx.predict(read.kind, read.tick);
+    ctx.corrected(before - game.bodyConst().motion.position);
+    ctx.heard(you.events);
 }
 
 /// What to tell the player about a lost connection.
@@ -776,9 +885,11 @@ test "a player's pose history keeps the newest" {
     try testing.expectEqual(40 - Remote.history, r.poseAt(0).?.pos[0]);
 }
 
-/// A player's side of a test game: a world without a window.
+/// A player's side of a test game: a world and a game without a window.
 const TestSide = struct {
     world: *World,
+    game: *Game,
+    area: game_input.Step.AreaSize = test_area,
     edits: []const Edit = &.{},
     pose: Pose = testPose(0, 0),
     creative: bool = true,
@@ -790,23 +901,32 @@ const TestSide = struct {
     answer_buf: [160]u8 = undefined,
     answer_len: usize = 0,
     answer_found: ?[3]f64 = null,
+    /// what the host said happened to the player
+    events: Game.TickEvents = .{},
 
     fn init(seed: u64) !TestSide {
         const world = try testing.allocator.create(World);
         errdefer testing.allocator.destroy(world);
         world.* = try World.init(testing.allocator, testing.io, seed);
-        return .{ .world = world };
+        errdefer world.deinit();
+        const game = try testing.allocator.create(Game);
+        errdefer testing.allocator.destroy(game);
+        game.* = try Game.init(testing.allocator, .{ 0.5, 80, 0.5 });
+        return .{ .world = world, .game = game };
     }
 
     fn deinit(self: *TestSide) void {
         self.world.deinit();
         testing.allocator.destroy(self.world);
+        self.game.deinit();
+        testing.allocator.destroy(self.game);
     }
 
     pub fn welcome(self: *TestSide, w: protocol.Welcome) !void {
         // as `World.regenerate` does, without the GPU
         self.world.deinit();
         self.world.* = try World.init(testing.allocator, testing.io, w.seed);
+        self.game.setMode(if (w.creative) .creative else .survival);
         self.welcomed = w;
     }
 
@@ -824,10 +944,35 @@ const TestSide = struct {
         self.answer_found = result.found;
     }
 
+    pub fn predict(self: *TestSide, kind: game_input.Step.Kind, tick: game_input.TickInput) !void {
+        try steps.predict(self.game, self.world, .{ .kind = kind, .tick = tick }, self.area);
+    }
+
+    pub fn corrected(_: *TestSide, _: [3]f64) void {}
+
+    pub fn heard(self: *TestSide, events: Game.TickEvents) void {
+        self.events.add(events);
+    }
+
+    /// The player takes a step at once, and sends it to the host.
+    fn step(self: *TestSide, session: *Session, tick: game_input.TickInput) !void {
+        try self.predict(.tick, tick);
+        session.addStep(.tick, tick);
+    }
+
     fn answer(self: *const TestSide) []const u8 {
         return self.answer_buf[0..self.answer_len];
     }
 };
+
+/// one layer of sky (y 192 to 223), quick to generate
+const test_area: game_input.Step.AreaSize = .{ .radius = 1, .min_y = 6, .max_y = 6 };
+
+/// Generates the chunks of `test_area` around the column at (0, 0).
+fn loadSky(world: *World) !void {
+    const area = @import("../world.zig").Area.around(.{ 0.5, 200, 0.5 }, 1, 6, 6);
+    try area.load(world);
+}
 
 fn localhost(port: u16) std.Io.net.IpAddress {
     return .{ .ip4 = .loopback(port) };
@@ -884,17 +1029,6 @@ test "a joining player gets the host's edits, and edits go both ways" {
     try testing.expectEqual(.glass, cw.getBlock(3, 2 * Chunk.size + 4, 5).?);
     try cw.generateChunk(Chunk.Pos.fromBlock(20 * Chunk.size + 1, 70, -9 * Chunk.size + 2));
     try testing.expectEqual(.planks, cw.getBlock(20 * Chunk.size + 1, 70, -9 * Chunk.size + 2).?);
-
-    // the client digs; the host's world has it, and so does the client's, after the echo
-    const dig = [_]Edit{.{ .at = .{ 3, 2 * Chunk.size + 4, 5 }, .id = .air }};
-    try cw.setBlock(3, 2 * Chunk.size + 4, 5, .air);
-    client_side.edits = &dig;
-    try runUntil(host_session, &host_side, client_session, &client_side, struct {
-        world: *World,
-        fn check(d: @This()) bool {
-            return d.world.getBlock(3, 2 * Chunk.size + 4, 5).? == .air;
-        }
-    }{ .world = host_side.world });
 
     // the host places; the client sees it, and where the host is
     try host_side.world.setBlock(4, 2 * Chunk.size + 4, 5, .lamp);
@@ -1052,51 +1186,176 @@ test "a joined player's commands are run by the host" {
     try testing.expectEqual(null, client_side.answer_found);
 }
 
-test "the host moves a joined player by their steps, and says which it has" {
-    var host_side: TestSide = try .init(7);
-    defer host_side.deinit();
-    const host_session = try Session.host(testing.allocator, testing.io, 0);
-    defer host_session.destroy();
-    const port = host_session.status().hosting.port;
-    var client_side: TestSide = try .init(1);
-    defer client_side.deinit();
-    const client_session = try Session.join(testing.allocator, testing.io, localhost(port), "alex");
-    defer client_session.destroy();
-    try runUntil(host_session, &host_side, client_session, &client_side, struct {
-        side: *TestSide,
-        fn check(d: @This()) bool {
-            return d.side.is_ready;
-        }
-    }{ .side = &client_side });
+/// Starts a host and a client joined to it, playing.
+const TestGame = struct {
+    host_side: TestSide,
+    client_side: TestSide,
+    host: *Session,
+    client: *Session,
 
-    // the player flies along, a step at a time; the first steps place their body
-    var own = Player.init(.{ 0.5, 200, 0.5 });
-    own.setFlying(true);
-    const fly: game_input.TickInput = .{ .move = .{ .forward = 1, .up = 0.5 }, .yaw = 30 };
-    for (0..2) |batch| {
-        for (0..10) |_| {
-            own.step(client_side.world, fly.move, fly.yaw, fly.pitch, steps.dt);
-            client_session.addStep(.tick, fly);
-        }
-        client_side.pose = .{
-            .pos = own.motion.position,
-            .yaw = fly.yaw,
-            .pitch = 0,
-            .flying = true,
-        };
-        // after that, a little off by their own reckoning: the host keeps its own
-        if (batch == 1) client_side.pose.pos[0] += 0.5;
-        try runUntil(host_session, &host_side, client_session, &client_side, struct {
+    fn start(self: *TestGame, creative: bool) !void {
+        self.host_side = try .init(7);
+        errdefer self.host_side.deinit();
+        self.host_side.creative = creative;
+        self.host_side.spawn = .{ 0.5, 200, 0.5 };
+        try loadSky(self.host_side.world);
+        self.host = try Session.host(testing.allocator, testing.io, 0);
+        errdefer self.host.destroy();
+        const port = self.host.status().hosting.port;
+        self.client_side = try .init(1);
+        errdefer self.client_side.deinit();
+        self.client = try Session.join(testing.allocator, testing.io, localhost(port), "alex");
+        errdefer self.client.destroy();
+        try self.run(struct {
+            side: *TestSide,
+            fn check(d: @This()) bool {
+                return d.side.is_ready;
+            }
+        }{ .side = &self.client_side });
+        try loadSky(self.client_side.world);
+        // the host's word on where they start
+        try self.settle();
+    }
+
+    fn deinit(self: *TestGame) void {
+        self.client.destroy();
+        self.host.destroy();
+        self.client_side.deinit();
+        self.host_side.deinit();
+    }
+
+    fn run(self: *TestGame, done: anytype) !void {
+        try runUntil(self.host, &self.host_side, self.client, &self.client_side, done);
+    }
+
+    /// Until the host has run every step the client took and said so.
+    fn settle(self: *TestGame) !void {
+        try self.run(struct {
             session: *Session,
+            host: *Session,
             fn check(d: @This()) bool {
                 const c = &d.session.role.client;
-                return c.outbox.acked == c.outbox.last;
+                if (d.host.players.items.len == 0) return false;
+                const r = &d.host.players.items[0];
+                return r.entity != null and !r.you_due and c.outbox.pending().len == 0 and
+                    (r.inbox.applied orelse 0) == c.outbox.last;
             }
-        }{ .session = client_session });
+        }{ .session = self.client, .host = self.host });
+        // and the `you` sent after the last has come
+        for (0..20) |_| {
+            _ = try self.host.update(&self.host_side);
+            _ = try self.client.update(&self.client_side);
+            try testing.io.sleep(.fromMilliseconds(1), .awake);
+        }
     }
-    const body = host_session.players.items[0].body.?;
-    try testing.expectEqual(20, body.applied.?);
-    try testing.expectEqual(own.motion.position, body.player.motion.position);
-    try testing.expect(body.player.flying);
-    try testing.expectEqual(0, client_session.role.client.outbox.pending().len);
+
+    /// The client's player in the host's game.
+    fn hostsBody(self: *TestGame) *Player {
+        return self.host_side.game.registry.get(entities.Body, self.host.players.items[0].entity.?);
+    }
+
+    fn hostsSeat(self: *TestGame) *Game.Seat {
+        return self.host_side.game.registry.get(Game.Seat, self.host.players.items[0].entity.?);
+    }
+};
+
+test "the host moves a joined player by their steps; the player predicts and ends up there" {
+    var t: TestGame = undefined;
+    try t.start(true);
+    defer t.deinit();
+    try testing.expectEqual(t.hostsBody().motion.position, t.client_side.game.bodyConst().motion.position);
+
+    // flying along: the client is there at once, before the host has heard
+    var fly: game_input.TickInput = .{ .move = .{ .forward = 1, .up = 0.5 }, .yaw = 30 };
+    _ = fly.add(.{ .set_flying = true });
+    try t.client_side.step(t.client, fly);
+    fly = .{ .move = .{ .forward = 1, .up = 0.5 }, .yaw = 30 };
+    const start = t.client_side.game.bodyConst().motion.position;
+    for (0..20) |_| try t.client_side.step(t.client, fly);
+    const predicted = t.client_side.game.bodyConst().motion.position;
+    try testing.expect(predicted[2] != start[2]);
+    try t.settle();
+    // the host moved them the same way, and its word changed nothing
+    try testing.expectEqual(predicted, t.hostsBody().motion.position);
+    try testing.expectEqual(predicted, t.client_side.game.bodyConst().motion.position);
+    try testing.expect(t.hostsBody().flying);
+    try testing.expectEqual(21, t.host.players.items[0].inbox.applied.?);
+
+    // the host moves them elsewhere (a teleport there, say): the client goes with it
+    t.hostsBody().* = .init(.{ 5.5, 200, 5.5 });
+    t.host.players.items[0].you_due = true;
+    try t.settle();
+    try testing.expectEqual(@Vector(3, f64){ 5.5, 200, 5.5 }, t.client_side.game.bodyConst().motion.position);
+}
+
+test "a joined player digs and builds in the host's world, which everyone sees" {
+    var t: TestGame = undefined;
+    try t.start(true);
+    defer t.deinit();
+    try t.host_side.world.setBlock(0, 199, 0, .glass);
+    try t.host_side.world.setBlock(4, 199, 0, .stone);
+    const placed = [_]Edit{
+        .{ .at = .{ 0, 199, 0 }, .id = .glass },
+        .{ .at = .{ 4, 199, 0 }, .id = .stone },
+    };
+    t.host_side.edits = &placed;
+    try t.settle();
+    try testing.expectEqual(.glass, t.client_side.world.getBlock(0, 199, 0).?);
+
+    // looking down at the glass from on it, in creative: one click breaks it
+    var dig: game_input.TickInput = .{ .pitch = -90 };
+    _ = dig.add(.break_start);
+    try t.client_side.step(t.client, dig);
+    try t.settle();
+    try testing.expectEqual(.air, t.host_side.world.getBlock(0, 199, 0).?);
+    try testing.expectEqual(.air, t.client_side.world.getBlock(0, 199, 0).?);
+    try testing.expect(t.client_side.events.dug);
+
+    // and a block put against the stone
+    t.hostsSeat().inventory.slots[0] = .of(.planks, 1);
+    var put: game_input.TickInput = .{};
+    _ = put.add(.{ .build = .{ .cell = .{ 3, 199, 0 }, .item = .planks } });
+    try t.client_side.step(t.client, put);
+    try t.settle();
+    try testing.expectEqual(.planks, t.host_side.world.getBlock(3, 199, 0).?);
+    try testing.expectEqual(.planks, t.client_side.world.getBlock(3, 199, 0).?);
+}
+
+test "a joined player in survival can't build what they don't carry" {
+    var t: TestGame = undefined;
+    try t.start(false);
+    defer t.deinit();
+    try testing.expectEqual(.survival, t.client_side.game.seatConst().mode);
+    try t.host_side.world.setBlock(4, 199, 0, .stone);
+    try t.client_side.world.setBlock(4, 199, 0, .stone);
+    var put: game_input.TickInput = .{};
+    _ = put.add(.{ .build = .{ .cell = .{ 3, 199, 0 }, .item = .planks } });
+    // the client even thinks it has some: the host knows better
+    t.client_side.game.seat().inventory.slots[0] = .of(.planks, 5);
+    try t.client_side.step(t.client, put);
+    try t.settle();
+    try testing.expectEqual(.air, t.host_side.world.getBlock(3, 199, 0).?);
+    try testing.expectEqual(.air, t.client_side.world.getBlock(3, 199, 0).?);
+    try testing.expectEqual(0, t.client_side.game.seatConst().inventory.countOf(.planks));
+}
+
+test "inventory clicks are predicted, and the host agrees" {
+    var t: TestGame = undefined;
+    try t.start(false);
+    defer t.deinit();
+    t.hostsSeat().inventory.slots[2] = .of(.planks, 10);
+    t.host.players.items[0].you_due = true;
+    try t.settle();
+    try testing.expectEqual(10, t.client_side.game.seatConst().inventory.countOf(.planks));
+
+    var click: game_input.TickInput = .{};
+    _ = click.add(.open_inventory);
+    _ = click.add(.{ .click_slot = .{ .slot = .{ .inventory = 2 }, .button = .left, .shift = false } });
+    try t.client_side.step(t.client, click);
+    // on the cursor at once
+    try testing.expectEqual(10, t.client_side.game.seatConst().cursor.count);
+    try t.settle();
+    try testing.expectEqual(10, t.hostsSeat().cursor.count);
+    try testing.expectEqual(10, t.client_side.game.seatConst().cursor.count);
+    try testing.expectEqual(.inventory, t.client_side.game.seatConst().screen.?);
 }

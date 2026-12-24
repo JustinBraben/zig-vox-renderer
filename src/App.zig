@@ -252,6 +252,11 @@ skins: *skin.Library,
 /// the player's walk, for their figure's swing, and where their feet were last frame
 own_walk: figures.Walk,
 own_feet: @Vector(3, f64),
+/// in a joined game, how far the host's word last moved the player from where they were
+/// predicted to be, drawn as an offset that fades so the view doesn't jump
+net_correction: @Vector(3, f64),
+/// what the host said happened to the player, for this frame's sounds
+net_events: Game.TickEvents,
 /// whether a world was picked; the title screen only shows the world, and never saves it
 in_world: bool,
 /// hosting the world for others on the LAN, or playing in someone else's (whose world
@@ -618,6 +623,8 @@ pub fn init(
     self.view = self.camera;
     self.own_walk = .{};
     self.own_feet = self.game.bodyConst().motion.position;
+    self.net_correction = @splat(0);
+    self.net_events = .{};
     if (self.bench == null and self.record == null) {
         // `--join` wins over `--host`
         if (args.host) self.autostart = .host_play;
@@ -1939,13 +1946,18 @@ pub fn iterate(self: *App) !bool {
             .area = size,
             .tick = tick,
         });
-        if (wait) {
+        if (self.joined()) {
+            // the host runs it for real, and says how it went (`net_events`)
+            try net.steps.predict(game, world, .{ .kind = kind, .tick = tick }, size);
+        } else if (wait) {
             events.closed_screen = events.closed_screen or (try game.applyCommands(tick)).closed_screen;
         } else {
             const view: Area.View(EditLog) = .{ .inner = logged, .area = area };
             events.add(try game.tick(view, tick, daylight, physics_dt));
         }
     }
+    events.add(self.net_events);
+    self.net_events = .{};
     if (events.died) self.clearOrders();
     if (events.picked) self.sounds.play(.pickup);
     if (events.hurt) self.sounds.play(.hurt);
@@ -1965,15 +1977,23 @@ pub fn iterate(self: *App) !bool {
             .area = self.stepArea(),
             .tick = tick,
         });
-        events.closed_screen = (try game.applyCommands(tick)).closed_screen;
+        if (self.joined()) {
+            const was_open = game.seatConst().screen != null;
+            try net.steps.predict(game, world, .{ .kind = .commands_only, .tick = tick }, self.stepArea());
+            events.closed_screen = was_open and game.seatConst().screen == null;
+        } else {
+            events.closed_screen = (try game.applyCommands(tick)).closed_screen;
+        }
     }
     if (self.in_world and !self.worldOnly()) self.announce(modes_before);
     if (events.closed_screen and game.seat().screen == null and menu.screen == null) {
         self.setPlaying(true);
     }
-    camera.position = game.body().eye(self.physics_time / physics_dt);
+    // the host's corrections fade in over a tenth of a second
+    self.net_correction *= @splat(@exp(-@as(f64, @min(dt_ms, 250)) / 100));
+    camera.position = game.body().eye(self.physics_time / physics_dt) + self.net_correction;
     {
-        const feet = game.bodyConst().motion.interpolated(self.physics_time / physics_dt);
+        const feet = game.bodyConst().motion.interpolated(self.physics_time / physics_dt) + self.net_correction;
         const d = feet - self.own_feet;
         const moved: f32 = @floatCast(@sqrt(d[0] * d[0] + d[2] * d[2]));
         // a jump in place (respawn, teleport) isn't walking
@@ -2014,6 +2034,8 @@ pub fn iterate(self: *App) !bool {
         const outcome = try session.update(NetContext{
             .app = self,
             .world = world,
+            .game = game,
+            .area = self.stepArea(),
             .edits = edits.items,
             .pose = .{
                 .pos = body.motion.position,
@@ -2723,6 +2745,12 @@ const autosave_interval_ns = 30 * std.time.ns_per_s;
 
 const Autostart = enum { none, host_play, host_open, join };
 
+/// Playing in someone else's game: the host runs the player's steps, this one predicts.
+fn joined(self: *const App) bool {
+    const session = self.session orelse return false;
+    return !session.isHost();
+}
+
 /// Whether this game's world is its own, to save: not one joined over the network.
 fn savesLocally(self: *const App) bool {
     const session = self.session orelse return true;
@@ -2766,6 +2794,8 @@ fn leaveGame(self: *App, screen: menu_ui.Screen, now_ns: i128) !void {
 const NetContext = struct {
     app: *App,
     world: *World,
+    game: *Game,
+    area: game_input.Step.AreaSize,
     edits: []const net.protocol.Edit,
     pose: net.protocol.Pose,
     creative: bool,
@@ -2803,6 +2833,27 @@ const NetContext = struct {
 
     pub fn setTimeOfDay(self: NetContext, hours: f32) void {
         self.app.settings.time_of_day = hours;
+    }
+
+    pub fn predict(
+        self: NetContext,
+        kind: game_input.Step.Kind,
+        tick: game_input.TickInput,
+    ) !void {
+        try net.steps.predict(self.game, self.world, .{ .kind = kind, .tick = tick }, self.area);
+    }
+
+    /// Past a few blocks (a respawn, a teleport) the view jumps with it.
+    pub fn corrected(self: NetContext, by: [3]f64) void {
+        const app = self.app;
+        const d: @Vector(3, f64) = by;
+        app.net_correction += d;
+        const off = app.net_correction;
+        if (@reduce(.Add, off * off) > 4 * 4) app.net_correction = @splat(0);
+    }
+
+    pub fn heard(self: NetContext, events: Game.TickEvents) void {
+        self.app.net_events.add(events);
     }
 };
 
@@ -2866,43 +2917,8 @@ const InputLog = struct {
 
 /// The world as the game changes it (`Game.dig` and `Game.use`), noting the blocks set
 /// for the other players.
-const EditLog = struct {
-    world: *World,
-    edits: *std.ArrayList(net.protocol.Edit),
+const EditLog = net.steps.EditLog(*World);
 
-    pub fn getBlock(self: EditLog, x: i32, y: i32, z: i32) ?@import("world.zig").BlockId {
-        return self.world.getBlock(x, y, z);
-    }
-
-    pub fn getLight(self: EditLog, x: i32, y: i32, z: i32) ?u8 {
-        return self.world.getLight(x, y, z);
-    }
-
-    pub fn isSolid(self: EditLog, x: i32, y: i32, z: i32) bool {
-        return self.world.isSolid(x, y, z);
-    }
-
-    pub fn isWater(self: EditLog, x: i32, y: i32, z: i32) bool {
-        return self.world.isWater(x, y, z);
-    }
-
-    pub fn generatedBlock(self: EditLog, x: i32, y: i32, z: i32) @import("world.zig").BlockId {
-        return self.world.generatedBlock(x, y, z);
-    }
-
-    pub fn setBlock(
-        self: EditLog,
-        x: i32,
-        y: i32,
-        z: i32,
-        block: @import("world.zig").BlockId,
-    ) !void {
-        try self.world.setBlock(x, y, z, block);
-        self.edits.appendBounded(.{ .at = .{ x, y, z }, .id = block }) catch {
-            log.warn("too many block edits in one frame; the other players miss some", .{});
-        };
-    }
-};
 /// how fast the title screen's camera turns, in degrees per second
 const title_turn_speed = 2;
 

@@ -200,6 +200,8 @@ containers: Containers = .{},
 /// where players come back after dying
 spawn: Pos,
 rng: std.Random.DefaultPrng,
+/// in `predict`: what would change the world is left to the host
+predicting: bool = false,
 
 /// A game with the player standing at `spawn`.
 pub fn init(allocator: Allocator, spawn: Pos) !Game {
@@ -561,8 +563,9 @@ pub fn applyCommands(self: *Game, in: input.TickInput) !Presses {
         .open_inventory => if (self.seat().screen == null) self.openScreen(.inventory),
         .toggle_fly => if (self.seat().mode == .creative) self.body().setFlying(!self.body().flying),
         .set_mode => |mode| self.setMode(mode),
-        .set_peaceful => |on| self.setPeaceful(on),
-        .set_difficulty => |difficulty| self.setDifficulty(difficulty),
+        // the world's settings: the host's (or a single player's) to change
+        .set_peaceful => |on| if (self.ownsWorld()) self.setPeaceful(on),
+        .set_difficulty => |difficulty| if (self.ownsWorld()) self.setDifficulty(difficulty),
         .set_flying => |on| if (self.seat().mode == .creative) self.body().setFlying(on),
         .set_slot => |set| if (set.slot < Inventory.hotbar) {
             self.seat().inventory.slots[set.slot] = .of(set.item, 1);
@@ -644,6 +647,31 @@ pub fn commandsFor(self: *Game, who: Entity, in: input.TickInput) !Presses {
     self.player = who;
     defer self.player = acting;
     return self.applyCommands(in);
+}
+
+/// Whether the player acted for may change the world's settings: the local one, unless
+/// they only predict (a joined player).
+fn ownsWorld(self: *const Game) bool {
+    const local = self.local orelse return false;
+    return local.eql(self.player) and !self.predicting;
+}
+
+/// A joined player's guess at their own step, before the host says how it went
+/// (net/steps.zig): the commands that change only the player (the hotbar, screens,
+/// clicks in them, the mode, flying, teleports), and for `kind` `.tick` the movement.
+/// The world is left alone: nothing is dug, placed, thrown or hit.
+pub fn predict(
+    self: *Game,
+    world: anytype,
+    kind: input.Step.Kind,
+    in: input.TickInput,
+    dt: f64,
+) !void {
+    self.predicting = true;
+    defer self.predicting = false;
+    _ = try self.applyCommands(in);
+    if (kind == .tick) self.moveBy(world, in, dt);
+    _ = self.body().takeLanding();
 }
 
 /// The player acted for moves by `in`.
@@ -1080,6 +1108,8 @@ pub fn throwHeld(self: *Game, forward: math.Vec3) !void {
 }
 
 fn throwStack(self: *Game, forward: math.Vec3, stack: Stack) !void {
+    // the host throws it
+    if (self.predicting) return;
     const dir: Pos = @floatCast(forward);
     const from = self.body().eye(1) - Pos{ 0, 0.3, 0 } + dir * @as(Pos, @splat(0.3));
     const velocity = dir * @as(Pos, @splat(throw_speed)) + Pos{ 0, 1.5, 0 };

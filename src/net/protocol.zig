@@ -1,21 +1,24 @@
 //! The game's messages over client_server: what a joining player is sent (the world's
-//! seed and its edited chunks), block edits both ways, and where everyone is.
+//! seed and its edited chunks), block edits, everyone's steps and where everyone is.
 //!
-//! One player hosts: their game's `World` is the one that counts, and a `Server` beside
-//! it lets others join. A joined player sends the input of each physics step
-//! (`TickInput`, numbered), and the host moves a body for them with it: where everyone
-//! else sees them. They still move themselves too, without waiting for the host's answer
-//! (no prediction yet), and the host takes their word where the two part. The host
-//! orders block edits and passes them on. Everyone's skin (a PNG) is passed round too.
-//! A joined player's commands (`/locate`, `/tp`; game/commands.zig) are run by the host,
-//! which answers that player alone.
-//! Inventories, health, shades, dropped items and
-//! chests stay each player's own for now.
+//! One player hosts: their game is the one that counts, and a `Server` beside it lets
+//! others join. The host owns everything: each joined player is an entity in the
+//! host's `Game`, which their steps (`Inputs`) move and act for, digging and placing in
+//! the host's world, filling their inventory. The host passes on every block edit and
+//! tells each player where they are and what they carry after their last step (`You`);
+//! the player predicts meanwhile (steps.zig). Everyone's skin (a PNG) is passed round
+//! too. A joined player's commands (`/locate`, `/tp`; game/commands.zig) are run by the
+//! host, which answers that player alone.
+//! Shades, dropped items and chests are still only seen by the host.
 
 const std = @import("std");
 const cs = @import("client_server");
 const BlockId = @import("../world.zig").block.BlockId;
 const skin = @import("../gfx/skin.zig");
+const Game = @import("../game/Game.zig");
+const entities = @import("../game/entities.zig");
+const Stack = @import("../game/item.zig").Stack;
+const Containers = @import("../game/Containers.zig");
 
 pub const ClientId = cs.ClientId;
 pub const DisconnectReason = cs.DisconnectReason;
@@ -73,9 +76,6 @@ pub const Inputs = struct {
     /// u8 kind (`game/input.zig` `Step.Kind`) and the `TickInput` as `TickInput.write`
     /// writes it. At most `max_inputs_len` bytes; older steps that don't fit are left out
     steps: []const u8,
-    /// where the player is after the last step, by their own reckoning
-    pos: [3]f64,
-    flying: bool,
 };
 
 /// as many bytes of steps as fit one packet, beside the rest of `Inputs`
@@ -84,9 +84,6 @@ pub const max_inputs_len = 1000;
 pub const ClientMsg = union(enum(u8)) {
     /// the player's newest steps; sequenced, and every one holds all the host lacks
     inputs: Inputs = 0,
-    /// the player dug or placed a block; the host applies it and passes it on to
-    /// everyone, the sender too, so edits to the same block end the same everywhere
-    set_block: Edit = 1,
     /// the player's skin, a PNG (empty for the built-in one); the host passes it on.
     /// Sent once ready, and again when it changes
     skin: []const u8 = 2,
@@ -136,6 +133,23 @@ pub const Players = struct {
     poses: []const PlayerPose,
 };
 
+/// A joined player as the host has them after their step `step`: what they predict
+/// from (steps.zig).
+pub const You = struct {
+    /// the last of their steps the host has run (0 for none yet)
+    step: u32,
+    body: entities.Body,
+    health: entities.Health,
+    hunger: entities.Hunger,
+    seat: Game.Seat,
+    /// the open chest's slots (empty with none open)
+    chest: []const Stack,
+    /// the open furnace
+    furnace: ?entities.Furnace,
+    /// what happened to them since the last `You`, for the sounds
+    events: Game.TickEvents,
+};
+
 pub const ServerMsg = union(enum(u8)) {
     /// first, to a player just accepted
     welcome: Welcome = 0,
@@ -155,11 +169,13 @@ pub const ServerMsg = union(enum(u8)) {
     skin: Skin = 7,
     /// the answer to this player's `command`
     command_result: CommandResult = 8,
+    /// the player as the host has them; sequenced, after their steps run
+    you: You = 9,
 };
 
 pub const Net = cs.Protocol(.{
     .id = "VOX1".*,
-    .version = 5,
+    .version = 6,
     .Join = Join,
     .ClientMsg = ClientMsg,
     .ServerMsg = ServerMsg,
@@ -236,10 +252,7 @@ test "messages survive encoding" {
     _ = try roundTrip(ClientMsg, .{ .inputs = .{
         .last = 12,
         .steps = "\x00\x01\x02",
-        .pos = .{ 1.5, 70, -3.25 },
-        .flying = true,
     } });
-    _ = try roundTrip(ClientMsg, .{ .set_block = .{ .at = .{ -5, 12, 40 }, .id = .planks } });
     _ = try roundTrip(ServerMsg, .{ .welcome = .{
         .seed = 123456789,
         .creative = false,
@@ -306,12 +319,37 @@ test "a full set of inputs fits one packet" {
     const msg: Net.ToServer = .{ .game = .{ .inputs = .{
         .last = std.math.maxInt(u32),
         .steps = &steps,
-        .pos = .{ 1e300, 1e300, 1e300 },
-        .flying = true,
     } } };
     const bytes = try codec.encodeAlloc(testing.allocator, msg);
     defer testing.allocator.free(bytes);
     try testing.expect(bytes.len <= cs.packet.max_entry_data);
+}
+
+test "a player's state, with a chest open, fits one packet" {
+    var seat: Game.Seat = .{
+        .screen = .chest,
+        .container = .{ 1, 2, 3 },
+        .mining = .{ .block = .{ 4, 5, 6 } },
+        .cursor = .of(.planks, 64),
+    };
+    for (&seat.inventory.slots) |*slot| slot.* = .of(.iron_pickaxe, 1);
+    for (&seat.inventory.armor) |*slot| slot.* = .of(.iron_pickaxe, 1);
+    for (&seat.craft) |*slot| slot.* = .of(.planks, 64);
+    const chest: [Containers.chest_size]Stack = @splat(.of(.iron_pickaxe, 1));
+    const msg: Net.ToClient = .{ .game = .{ .you = .{
+        .step = std.math.maxInt(u32),
+        .body = .init(.{ 1, 2, 3 }),
+        .health = .full(20),
+        .hunger = .{ .points = 20 },
+        .seat = seat,
+        .chest = &chest,
+        .furnace = .{},
+        .events = .{},
+    } } };
+    const bytes = try codec.encodeAlloc(testing.allocator, msg);
+    defer testing.allocator.free(bytes);
+    try testing.expect(bytes.len <= cs.packet.max_entry_data);
+    _ = try roundTrip(ServerMsg, msg.game);
 }
 
 test "names" {

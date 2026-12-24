@@ -1,20 +1,28 @@
 //! A joined player's physics steps over the network: the client keeps the ones the host
 //! hasn't had yet (`Outbox`) and sends them all, every frame, so a lost packet costs
-//! nothing; the host moves a body by them (`Body`), the way `Game.tick` moves the
-//! player's own.
+//! nothing; the host runs the new ones (`Inbox`) through `Game.tickPlayer` for that
+//! player's entity, so it moves them, digs, places and fills their inventory the way
+//! `Game.tick` does the local player's.
 //!
-//! Only the body moves on the host: its inventory, health and hunger stay the player's
-//! own, and of the commands only those that move it (teleport, flying, the mode) count.
-//! Where the host's body and the player's own part (a step lost beyond the outbox, a
-//! respawn, a block edit not heard yet), the host takes the player's word, until
-//! the client predicts and corrects.
+//! The host's game is the one that counts. The client predicts: it runs its own steps
+//! at once (`Game.predict`, movement and the inventory only), and when the host says
+//! where they are after a step (`protocol.You`), it starts from there and runs the steps
+//! the host hasn't had again (`Outbox.steps`). Steps the host never got (lost beyond
+//! the outbox) are skipped there, and so undone here.
 
 const std = @import("std");
-const Player = @import("../Player.zig");
 const input = @import("../game/input.zig");
 const TickInput = input.TickInput;
 const Kind = input.Step.Kind;
 const protocol = @import("protocol.zig");
+const Game = @import("../game/Game.zig");
+const entities = @import("../game/entities.zig");
+const Entity = entities.Entity;
+const World = @import("../world.zig").World;
+const Area = @import("../world.zig").Area;
+const BlockId = @import("../world.zig").BlockId;
+
+const log = std.log.scoped(.net);
 
 /// The steps not yet heard of by the host, oldest first, encoded as `Inputs.steps` has
 /// them.
@@ -61,6 +69,20 @@ pub const Outbox = struct {
         return self.bytes[0..self.byte_count];
     }
 
+    /// The steps held, oldest first: those the host hasn't said it has.
+    pub fn steps(self: *const Outbox) Iterator {
+        return .{ .reader = .fixed(self.pending()) };
+    }
+
+    pub const Iterator = struct {
+        reader: std.Io.Reader,
+
+        pub fn next(self: *Iterator) ?StepRead {
+            // written by `add`, so they read
+            return nextStep(&self.reader) catch unreachable;
+        }
+    };
+
     /// The number of the oldest step held.
     fn first(self: *const Outbox) u32 {
         return self.last + 1 - @as(u32, @intCast(self.len_count));
@@ -82,125 +104,134 @@ pub const Outbox = struct {
 /// how long a step is, in seconds: App's `physics_dt`
 pub const dt = 1.0 / 60.0;
 
-/// A joined player's body on the host, moved by their steps.
-pub const Body = struct {
-    player: Player,
-    /// the last step moved by; null before the first `Inputs`
+/// The host's side of a joined player's steps: which it has run.
+pub const Inbox = struct {
+    /// the last step run; null before the first `Inputs`
     applied: ?u32 = null,
-    /// whether they may fly, as their mode commands say
-    creative: bool,
-    /// where they looked in the last step, in degrees
-    yaw: f32 = 0,
-    pitch: f32 = 0,
 
-    /// how far (blocks) the host's body may stray from where the player says they are
-    /// before it takes their word
-    pub const resync_distance = 1.0;
-
-    pub fn init(creative: bool) Body {
-        return .{ .player = .init(.{ 0, 0, 0 }), .creative = creative };
-    }
-
-    /// Where the body is and looks, for the others.
-    pub fn pose(self: *const Body) protocol.Pose {
-        return .{
-            .pos = self.player.motion.position,
-            .yaw = self.yaw,
-            .pitch = self.pitch,
-            .flying = self.player.flying,
-        };
-    }
-
-    pub const Result = enum {
-        /// moved by the new steps, and where the player says
-        moved,
-        /// moved, then put where the player says, the two having parted
-        resynced,
-        /// nothing new
-        stale,
-    };
-
-    /// Moves the body by the steps of `inputs` it hasn't had, in `world`
-    /// (`isSolid`, `isWater`), `seconds` each. The first time, or with steps
-    /// missing, it starts where the player says.
-    pub fn apply(
-        self: *Body,
-        world: anytype,
-        inputs: protocol.Inputs,
-        seconds: f64,
-    ) error{BadSteps}!Result {
-        if (self.applied) |done| if (inputs.last <= done) return .stale;
-        // the steps in the message, then the first new one among them
+    /// The steps of `inputs` not run yet, oldest first, as an iterator of `StepRead`s;
+    /// counts them as run. With some lost before them for good, from the first in
+    /// `inputs`.
+    pub fn fresh(self: *Inbox, inputs: protocol.Inputs) error{BadSteps}!Fresh {
+        if (self.applied) |done| if (inputs.last <= done) return .{ .reader = .fixed(""), .skip = 0 };
         var count: u32 = 0;
         {
             var r: std.Io.Reader = .fixed(inputs.steps);
-            while (try nextStep(&r)) |read| {
-                count += 1;
-                self.yaw = read.tick.yaw;
-                self.pitch = read.tick.pitch;
-            }
+            while (try nextStep(&r)) |_| count += 1;
         }
         if (count == 0 or count > inputs.last) return error.BadSteps;
         const first = inputs.last - count + 1;
-        const done = self.applied orelse {
-            self.place(inputs);
-            return .resynced;
-        };
-        if (first - 1 > done) {
-            // some were lost for good
-            self.place(inputs);
-            return .resynced;
-        }
-        var r: std.Io.Reader = .fixed(inputs.steps);
-        var number = first;
-        while (try nextStep(&r)) |read| : (number += 1) {
-            if (number <= done) continue;
-            self.step(world, read.kind, read.tick, seconds);
-        }
+        const done = self.applied orelse first - 1;
         self.applied = inputs.last;
-        const d = self.player.motion.position - @as(@Vector(3, f64), inputs.pos);
-        if (@sqrt(@reduce(.Add, d * d)) > resync_distance or self.player.flying != inputs.flying) {
-            self.place(inputs);
-            return .resynced;
-        }
-        return .moved;
+        return .{
+            .reader = .fixed(inputs.steps),
+            .skip = if (done >= first) done - first + 1 else 0,
+        };
     }
 
-    /// One step, as `Game.tick` moves the player: the commands that move the body,
-    /// then, for a step that isn't commands only, the movement.
-    pub fn step(
-        self: *Body,
-        world: anytype,
-        kind: Kind,
-        tick: TickInput,
-        seconds: f64,
-    ) void {
-        const player = &self.player;
-        for (tick.commands()) |command| switch (command) {
-            .toggle_fly => if (self.creative) player.setFlying(!player.flying),
-            .set_flying => |on| if (self.creative) player.setFlying(on),
-            .set_mode => |mode| {
-                self.creative = mode == .creative;
-                if (!self.creative) player.setFlying(false);
-            },
-            .teleport => |to| {
-                const flying = player.flying;
-                player.* = .init(to);
-                player.setFlying(flying);
-            },
-            else => {},
-        };
-        if (kind == .tick) player.step(world, tick.move, tick.yaw, tick.pitch, seconds);
-    }
+    pub const Fresh = struct {
+        reader: std.Io.Reader,
+        /// steps at the start that were run before
+        skip: u32,
 
-    fn place(self: *Body, inputs: protocol.Inputs) void {
-        self.player = .init(inputs.pos);
-        self.player.setFlying(inputs.flying);
-        self.applied = inputs.last;
-    }
+        pub fn next(self: *Fresh) ?StepRead {
+            while (true) {
+                // `fresh` read them all once already
+                const read = (nextStep(&self.reader) catch unreachable) orelse return null;
+                if (self.skip > 0) {
+                    self.skip -= 1;
+                    continue;
+                }
+                return read;
+            }
+        }
+    };
 };
 
-const StepRead = struct { kind: Kind, tick: TickInput };
+/// `world`, with every block set through it added to `edits`, for the other players.
+pub fn EditLog(comptime Inner: type) type {
+    return struct {
+        world: Inner,
+        edits: *std.ArrayList(protocol.Edit),
+        /// for `edits` past its capacity; null to drop them (logged)
+        gpa: ?std.mem.Allocator = null,
+
+        const Self = @This();
+
+        pub fn getBlock(self: Self, x: i32, y: i32, z: i32) ?BlockId {
+            return self.world.getBlock(x, y, z);
+        }
+
+        pub fn getLight(self: Self, x: i32, y: i32, z: i32) ?u8 {
+            return self.world.getLight(x, y, z);
+        }
+
+        pub fn isSolid(self: Self, x: i32, y: i32, z: i32) bool {
+            return self.world.isSolid(x, y, z);
+        }
+
+        pub fn isWater(self: Self, x: i32, y: i32, z: i32) bool {
+            return self.world.isWater(x, y, z);
+        }
+
+        pub fn generatedBlock(self: Self, x: i32, y: i32, z: i32) BlockId {
+            return self.world.generatedBlock(x, y, z);
+        }
+
+        pub fn setBlock(self: Self, x: i32, y: i32, z: i32, block: BlockId) !void {
+            try self.world.setBlock(x, y, z, block);
+            const edit: protocol.Edit = .{ .at = .{ x, y, z }, .id = block };
+            if (self.gpa) |gpa| return self.edits.append(gpa, edit);
+            self.edits.appendBounded(edit) catch {
+                log.warn("too many block edits in one frame; the other players miss some", .{});
+            };
+        }
+    };
+}
+
+/// The chunk columns around a joined player that the host must have to run their step;
+/// smaller than the local player's, since the host loads around itself.
+pub const remote_radius = 1;
+
+/// Runs one of player `who`'s steps in `game`, in `world` (a `*World`): through
+/// `Game.tickPlayer` once the area around them is loaded, only its commands until then.
+/// The blocks it sets go in `edits` (allocated with `gpa`).
+pub fn run(
+    game: *Game,
+    world: *World,
+    who: Entity,
+    read: StepRead,
+    area_size: input.Step.AreaSize,
+    gpa: std.mem.Allocator,
+    edits: *std.ArrayList(protocol.Edit),
+) !Game.TickEvents {
+    const feet = game.registry.get(entities.Body, who).motion.position;
+    const area = Area.around(feet, @min(area_size.radius, remote_radius), area_size.min_y, area_size.max_y);
+    if (read.kind == .commands_only or !area.loaded(world)) {
+        const presses = try game.commandsFor(who, read.tick);
+        return .{ .closed_screen = presses.closed_screen };
+    }
+    const logged: EditLog(*World) = .{ .world = world, .edits = edits, .gpa = gpa };
+    const view: Area.View(EditLog(*World)) = .{ .inner = logged, .area = area };
+    return game.tickPlayer(view, who, read.tick, dt);
+}
+
+/// A joined player runs one of their own steps in `game`, in `world` (a `*World`), as
+/// the host will (`run`): through `Game.predict`, for the area the host sees.
+pub fn predict(
+    game: *Game,
+    world: *World,
+    read: StepRead,
+    area_size: input.Step.AreaSize,
+) !void {
+    const feet = game.bodyConst().motion.position;
+    const area = Area.around(feet, @min(area_size.radius, remote_radius), area_size.min_y, area_size.max_y);
+    const kind: Kind = if (area.loaded(world)) read.kind else .commands_only;
+    const view: Area.View(*World) = .{ .inner = world, .area = area };
+    try game.predict(view, kind, read.tick, dt);
+}
+
+pub const StepRead = struct { kind: Kind, tick: TickInput };
 
 fn nextStep(r: *std.Io.Reader) error{BadSteps}!?StepRead {
     const kind_byte = r.takeByte() catch return null;
@@ -210,16 +241,6 @@ fn nextStep(r: *std.Io.Reader) error{BadSteps}!?StepRead {
 }
 
 const testing = std.testing;
-
-/// Flat ground: stone below y 0.
-const Flat = struct {
-    pub fn isSolid(_: Flat, _: i32, y: i32, _: i32) bool {
-        return y < 0;
-    }
-    pub fn isWater(_: Flat, _: i32, _: i32, _: i32) bool {
-        return false;
-    }
-};
 
 fn walk(yaw: f32) TickInput {
     return .{ .move = .{ .forward = 1 }, .yaw = yaw };
@@ -244,78 +265,40 @@ test "the outbox keeps what the host hasn't had, and drops the oldest when full"
     try testing.expect(out.pending().len <= protocol.max_inputs_len);
 }
 
-test "the host's body moves as the player's own, from the steps it hasn't had" {
-    var own = Player.init(.{ 0.5, 0, 0.5 });
+test "the inbox runs each step once, and skips what was lost" {
     var out: Outbox = .{};
-    var body: Body = .init(false);
-    // the first message places it, at rest as the player is
-    out.add(.commands_only, .{});
-    var inputs: protocol.Inputs = .{
-        .last = out.last,
-        .steps = out.pending(),
-        .pos = own.motion.position,
-        .flying = false,
-    };
-    try testing.expectEqual(.resynced, try body.apply(Flat{}, inputs, dt));
-    // then, with some messages lost (and nothing acked), every step still arrives
-    for (0..40) |i| {
-        const yaw: f32 = @floatFromInt(i * 3);
-        out.add(.tick, walk(yaw));
-        own.step(Flat{}, walk(yaw).move, yaw, 0, dt);
-        if (i % 3 != 0) continue;
-        inputs = .{
-            .last = out.last,
-            .steps = out.pending(),
-            .pos = own.motion.position,
-            .flying = false,
-        };
-        try testing.expectEqual(.moved, try body.apply(Flat{}, inputs, dt));
-        out.ack(body.applied.?);
-    }
-    try testing.expectEqual(own.motion.position, body.player.motion.position);
-    // a message heard again moves nothing
-    try testing.expectEqual(.stale, try body.apply(Flat{}, inputs, dt));
+    var inbox: Inbox = .{};
+    for (0..3) |i| out.add(.tick, walk(@floatFromInt(i)));
+    var fresh = try inbox.fresh(.{ .last = out.last, .steps = out.pending() });
+    try testing.expectEqual(0, fresh.next().?.tick.yaw);
+    try testing.expectEqual(1, fresh.next().?.tick.yaw);
+    try testing.expectEqual(2, fresh.next().?.tick.yaw);
+    try testing.expectEqual(null, fresh.next());
+    // the same again, and one more: only the new one
+    out.add(.tick, walk(3));
+    fresh = try inbox.fresh(.{ .last = out.last, .steps = out.pending() });
+    try testing.expectEqual(3, fresh.next().?.tick.yaw);
+    try testing.expectEqual(null, fresh.next());
+    fresh = try inbox.fresh(.{ .last = out.last, .steps = out.pending() });
+    try testing.expectEqual(null, fresh.next());
+    // acked, then steps 5 and 6 lost, and only 7 heard
+    out.ack(4);
+    for (4..7) |i| out.add(.tick, walk(@floatFromInt(i)));
+    out.ack(6);
+    fresh = try inbox.fresh(.{ .last = out.last, .steps = out.pending() });
+    try testing.expectEqual(6, fresh.next().?.tick.yaw);
+    try testing.expectEqual(null, fresh.next());
+    try testing.expectEqual(7, inbox.applied.?);
+    // steps that don't read are refused
+    try testing.expectError(error.BadSteps, inbox.fresh(.{ .last = 9, .steps = "\x07" }));
 }
 
-test "the host's body takes the player's word once they part, and obeys mode commands" {
-    var body: Body = .init(false);
+test "the outbox gives back the steps held, for the client to run again" {
     var out: Outbox = .{};
-    out.add(.tick, .{});
-    _ = try body.apply(Flat{}, .{
-        .last = 1,
-        .steps = out.pending(),
-        .pos = .{ 0, 0, 0 },
-        .flying = false,
-    }, dt);
-    out.ack(1);
-
-    // survival: flying is refused, until the mode changes
-    var fly: TickInput = .{};
-    _ = fly.add(.toggle_fly);
-    body.step(Flat{}, .commands_only, fly, dt);
-    try testing.expect(!body.player.flying);
-    var creative: TickInput = .{};
-    _ = creative.add(.{ .set_mode = .creative });
-    _ = creative.add(.toggle_fly);
-    body.step(Flat{}, .commands_only, creative, dt);
-    try testing.expect(body.player.flying);
-
-    // the player says they're far off (respawned, say): the host goes with it
-    out.add(.tick, .{});
-    const result = try body.apply(Flat{}, .{
-        .last = out.last,
-        .steps = out.pending(),
-        .pos = .{ 40, 5, 40 },
-        .flying = false,
-    }, dt);
-    try testing.expectEqual(.resynced, result);
-    try testing.expectEqual(@Vector(3, f64){ 40, 5, 40 }, body.player.motion.position);
-
-    // steps that don't read are refused
-    try testing.expectError(error.BadSteps, body.apply(Flat{}, .{
-        .last = 9,
-        .steps = "\x07",
-        .pos = .{ 0, 0, 0 },
-        .flying = false,
-    }, dt));
+    for (0..4) |i| out.add(.tick, walk(@floatFromInt(i)));
+    out.ack(2);
+    var it = out.steps();
+    try testing.expectEqual(2, it.next().?.tick.yaw);
+    try testing.expectEqual(3, it.next().?.tick.yaw);
+    try testing.expectEqual(null, it.next());
 }
