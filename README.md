@@ -275,10 +275,10 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | Done | Item | Finished in |
 | --- | --- | --- |
 | [x] | Pathfinding: find a way around obstacles, for walking to a click, queued orders, building blueprints and what comes later | 6599ff5 |
-| [x] | LAN multiplayer: host and join, shared blocks, see each other | d352907 |
 | [x] | Multiplayer: the host moves everyone, with prediction on the clients | e3e233d |
 | [x] | Multiplayer: share shades, dropped items, chests and furnaces | b7be304 |
 | [x] | Multiplayer: a dedicated server without a window | 8cf2455 |
+| [x] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | 28e565b |
 | [ ] | Save shades with the world | |
 | [ ] | Try hot reloading on Linux | |
 | [ ] | More biomes: desert, tundra, swamp, ... (see Adding a biome) | |
@@ -286,7 +286,6 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | Texture packs: pick a cel-shaded default, and tune the ink lines in game | |
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
-| [ ] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | |
 | [ ] | Shades: dumb down their pathfinding, perhaps smarter the higher the difficulty | |
 | [ ] | Third-person camera: cut away roofs, trees and caves that hide the player | |
 | [ ] | Third-person camera: in caves, hide the parts the player hasn't reached yet, so the view from further away doesn't spoil them | |
