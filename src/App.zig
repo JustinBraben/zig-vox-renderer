@@ -2061,6 +2061,15 @@ pub fn iterate(self: *App) !bool {
             session.placeMirrors(game, @min(dt_ms, 250) / 1000);
         }
     }
+    // a host keeps the ground under the joined players loaded, wherever they are
+    {
+        var kept_buf: [net.protocol.max_clients]Area = undefined;
+        const kept = if (self.session) |session|
+            session.playerAreas(game, self.stepArea(), &kept_buf)
+        else
+            kept_buf[0..0];
+        _ = try world.keepAreas(kept, kept_chunks_per_frame);
+    }
 
     const budgets: LoadSpeed.Budgets = if (settings.load_auto) self.load_speed.budgets() else .{
         .gen = @intCast(@max(settings.gen_budget, 1)),
@@ -2752,6 +2761,8 @@ pub fn iterate(self: *App) !bool {
 }
 
 const autosave_interval_ns = 30 * std.time.ns_per_s;
+/// chunks around joined players a host generates in a frame at most, on the main thread
+const kept_chunks_per_frame = 4;
 
 const Autostart = enum { none, host_play, host_open, join };
 

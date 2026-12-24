@@ -193,6 +193,11 @@ pub fn EditLog(comptime Inner: type) type {
 /// smaller than the local player's, since the host loads around itself.
 pub const remote_radius = 1;
 
+/// The area a joined player's step at `feet` sees, on the host and as they predict it.
+pub fn areaAround(feet: @Vector(3, f64), size: input.Step.AreaSize) Area {
+    return Area.around(feet, @min(size.radius, remote_radius), size.min_y, size.max_y);
+}
+
 /// Runs one of player `who`'s steps in `game`, in `world` (a `*World`): through
 /// `Game.tickPlayer` once the area around them is loaded, only its commands until then.
 /// The blocks it sets go in `edits` (allocated with `gpa`).
@@ -205,8 +210,7 @@ pub fn run(
     gpa: std.mem.Allocator,
     edits: *std.ArrayList(protocol.Edit),
 ) !Game.TickEvents {
-    const feet = game.registry.get(entities.Body, who).motion.position;
-    const area = Area.around(feet, @min(area_size.radius, remote_radius), area_size.min_y, area_size.max_y);
+    const area = areaAround(game.registry.get(entities.Body, who).motion.position, area_size);
     if (read.kind == .commands_only or !area.loaded(world)) {
         const presses = try game.commandsFor(who, read.tick);
         return .{ .closed_screen = presses.closed_screen };
@@ -224,8 +228,7 @@ pub fn predict(
     read: StepRead,
     area_size: input.Step.AreaSize,
 ) !void {
-    const feet = game.bodyConst().motion.position;
-    const area = Area.around(feet, @min(area_size.radius, remote_radius), area_size.min_y, area_size.max_y);
+    const area = areaAround(game.bodyConst().motion.position, area_size);
     const kind: Kind = if (area.loaded(world)) read.kind else .commands_only;
     const view: Area.View(*World) = .{ .inner = world, .area = area };
     try game.predict(view, kind, read.tick, dt);

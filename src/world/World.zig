@@ -5,6 +5,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const Chunk = @import("Chunk.zig");
+const Area = @import("Area.zig");
 const BlockId = @import("block.zig").BlockId;
 const mesher = @import("mesher.zig");
 const light = @import("light.zig");
@@ -120,6 +121,9 @@ scratch_columns: std.ArrayList([2]i32) = .empty,
 /// chunks whose blocks were edited (or that border an edit) and need a new mesh;
 /// meshed at the start of the next update regardless of the mesh budget
 dirty: std.ArrayList(Chunk.Pos) = .empty,
+/// on a host, the areas joined players' steps see (`keepAreas`): their chunks stay
+/// loaded wherever the camera is
+kept: std.ArrayList(Area) = .empty,
 /// center and config of the previous update; unloading only runs when they change
 last_center: ?Chunk.Pos = null,
 last_config: ?Config = null,
@@ -354,6 +358,7 @@ pub fn deinit(self: *World) void {
     self.columns_in_flight.deinit(self.allocator);
     self.pending_edits.deinit(self.allocator);
     self.scratch_edits.deinit(self.allocator);
+    self.kept.deinit(self.allocator);
 
     var it = self.chunks.valueIterator();
     while (it.next()) |c| self.destroyChunk(c.*);
@@ -1070,7 +1075,7 @@ fn unloadFar(
         const pos = entry.key_ptr.*;
         const far = @abs(pos.x - center.x) > r + 2 or @abs(pos.z - center.z) > r + 2;
         const out_of_range = pos.y < config.min_y - 1 or pos.y > config.max_y + 1;
-        if (far or out_of_range) try self.scratch_keys.append(self.allocator, pos);
+        if ((far or out_of_range) and !self.isKept(pos)) try self.scratch_keys.append(self.allocator, pos);
     }
     for (self.scratch_keys.items) |pos| {
         const c = self.chunks.get(pos).?;
@@ -1098,7 +1103,7 @@ fn unloadFar(
     var columns = self.heightmaps.keyIterator();
     while (columns.next()) |column| {
         if (@abs(column[0] - center.x) > r + 2 or @abs(column[1] - center.z) > r + 2) {
-            try self.scratch_columns.append(self.allocator, column.*);
+            if (!self.isKeptColumn(column.*)) try self.scratch_columns.append(self.allocator, column.*);
         }
     }
     for (self.scratch_columns.items) |column| {
@@ -1122,6 +1127,87 @@ fn heightmap(self: *World, x: i32, z: i32) !*const Terrain.Heightmap {
     self.terrain.heightmap(x, z, map);
     try self.heightmaps.put(self.allocator, .{ x, z }, map);
     return map;
+}
+
+/// On a host, keeps the chunks of `areas` (the joined players' step areas) loaded from
+/// now on, and generates up to `budget` of those still missing on this thread, nearest
+/// the areas' middles first. Returns how many it generated. A column the workers are
+/// generating is left to them.
+pub fn keepAreas(self: *World, areas: []const Area, budget: u32) !u32 {
+    self.kept.clearRetainingCapacity();
+    try self.kept.appendSlice(self.allocator, areas);
+    var made: u32 = 0;
+    for (areas) |area| {
+        const r: i32 = area.radius;
+        var ring: i32 = 0;
+        while (ring <= r) : (ring += 1) {
+            var dz = -ring;
+            while (dz <= ring) : (dz += 1) {
+                var dx = -ring;
+                while (dx <= ring) : (dx += 1) {
+                    if (@max(@abs(dx), @abs(dz)) != ring) continue;
+                    const column = [2]i32{ area.column[0] + dx, area.column[1] + dz };
+                    if (self.columns_in_flight.contains(column)) continue;
+                    var y: i32 = area.min_y;
+                    while (y <= area.max_y) : (y += 1) {
+                        const pos: Chunk.Pos = .{ .x = column[0], .y = y, .z = column[1] };
+                        if (self.chunks.contains(pos)) continue;
+                        if (made >= budget) return made;
+                        try self.generateChunk(pos);
+                        made += 1;
+                    }
+                }
+            }
+        }
+    }
+    return made;
+}
+
+/// Without a camera (a dedicated server): unloads every chunk outside the kept areas
+/// (`keepAreas`), storing the edited ones in the save. Nothing is meshed there, so the
+/// edits waiting to be meshed are dropped too.
+pub fn unloadUnkept(self: *World) !void {
+    self.dirty.clearRetainingCapacity();
+    self.scratch_keys.clearRetainingCapacity();
+    var it = self.chunks.iterator();
+    while (it.next()) |entry| {
+        if (!self.isKept(entry.key_ptr.*)) try self.scratch_keys.append(self.allocator, entry.key_ptr.*);
+    }
+    for (self.scratch_keys.items) |pos| {
+        const c = self.chunks.get(pos).?;
+        if (c.modified) {
+            try self.save.store(pos, c.blocks, c.uniform);
+            c.modified = false;
+        }
+        _ = self.chunks.remove(pos);
+        self.destroyChunk(c);
+    }
+    self.scratch_columns.clearRetainingCapacity();
+    var columns = self.heightmaps.keyIterator();
+    while (columns.next()) |column| {
+        if (!self.isKeptColumn(column.*)) try self.scratch_columns.append(self.allocator, column.*);
+    }
+    for (self.scratch_columns.items) |column| {
+        self.allocator.destroy(self.heightmaps.fetchRemove(column).?.value);
+    }
+}
+
+/// Whether `pos` is in a kept area, or next to one (for lighting and meshing against).
+fn isKept(self: *const World, pos: Chunk.Pos) bool {
+    for (self.kept.items) |area| {
+        const r: i32 = @as(i32, area.radius) + 1;
+        if (@abs(pos.x - area.column[0]) <= r and @abs(pos.z - area.column[1]) <= r and
+            pos.y >= area.min_y - 1 and pos.y <= area.max_y + 1) return true;
+    }
+    return false;
+}
+
+fn isKeptColumn(self: *const World, column: [2]i32) bool {
+    for (self.kept.items) |area| {
+        const r: i32 = @as(i32, area.radius) + 1;
+        if (@abs(column[0] - area.column[0]) <= r and @abs(column[1] - area.column[1]) <= r) return true;
+    }
+    return false;
 }
 
 /// Generates and lights one chunk on the calling thread (the workers generate whole
@@ -1342,6 +1428,20 @@ fn openColumn(world: *const World) [3]i32 {
         }
     }
     unreachable;
+}
+
+test "kept areas load a budget at a time, and stay while the rest unloads" {
+    var world = try World.init(testing.allocator, testing.io, 7);
+    defer world.deinit();
+    const area = Area.around(.{ 0.5, 200, 0.5 }, 1, 6, 6);
+    try testing.expectEqual(4, try world.keepAreas(&.{area}, 4));
+    try testing.expect(!area.loaded(&world));
+    try testing.expectEqual(5, try world.keepAreas(&.{area}, 100));
+    try testing.expect(area.loaded(&world));
+    try world.generateChunk(.{ .x = 9, .y = 0, .z = 9 });
+    try world.unloadUnkept();
+    try testing.expect(area.loaded(&world));
+    try testing.expect(!world.chunks.contains(.{ .x = 9, .y = 0, .z = 9 }));
 }
 
 test "sky light is full in the open and dark underground" {

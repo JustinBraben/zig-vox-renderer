@@ -172,6 +172,10 @@ One player hosts and others join, over UDP with [client_server](https://github.c
 
 Everyone builds in the same world and sees each other. The host's game is the one that counts, and is saved: each joined player is a player in it, moved by the input of every physics step they send, so it's the host that digs, places, crafts and fills their inventory, and the others see them there, drawn smoothly a moment in the past. A joined player doesn't wait for that: they predict their own steps (movement, the hotbar and the inventory screens), and when the host says where they are after a step, they start again from there and run the steps it hasn't had yet, so a correction fades in instead of jumping. Peaceful and the difficulty are the host's. A host and a player on different versions of the game refuse each other. The time of day follows the host's. Shades, dropped items, chests and furnaces are the host's too, shared by everyone: the shades go after whichever player is nearest, anyone can pick up what another dropped, and two players at one chest see the same slots. Each player is sent the shades and items within 64 blocks of them, twenty times a second. The host keeps what each joined player carries, their health, hunger and where they were, under their name (`saves/world-<seed>/players/`): joining again under the same name, they're back as they left.
 
+### Dedicated server
+
+`zig build server -- --seed=<n>` hosts a world without a window, a GPU or a player of its own, for players to join as above (`--port=<n>` to listen elsewhere, `--creative` for new players to start in creative, `--help` for the rest; with no seed, the world played last). It keeps the ground under each player loaded, runs the shades, dropped items and furnaces, and saves in the same `saves/world-<seed>` folder as the game, every 30 seconds and when Ctrl-C stops it, so the game can open the world too (not both at once). With no host player, "host" is a name like any other.
+
 Windows asks whether to let the game through the firewall the first time a world is opened to LAN; allow it on private networks so others can join.
 
 ## Skins

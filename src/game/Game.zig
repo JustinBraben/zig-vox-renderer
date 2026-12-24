@@ -222,6 +222,20 @@ pub fn init(allocator: Allocator, spawn: Pos) !Game {
     };
 }
 
+/// A game with no player of its own (a dedicated server): players join with
+/// `addPlayer`, and come back to `spawn` after dying.
+pub fn initAlone(allocator: Allocator, spawn: Pos) Game {
+    return .{
+        .allocator = allocator,
+        .registry = .init(allocator),
+        // never valid: set to a joined player's while acting for them
+        .player = .{ .index = std.math.maxInt(Entity.Index), .version = std.math.maxInt(Entity.Version) },
+        .local = null,
+        .spawn = spawn,
+        .rng = .init(0x5eed),
+    };
+}
+
 /// The random state of the game and the shades, as saved with the world.
 pub const RandomState = struct {
     game: [4]u64,

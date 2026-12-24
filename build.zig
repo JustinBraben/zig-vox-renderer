@@ -230,6 +230,26 @@ pub fn build(b: *std.Build) !void {
     const test_bench_step = b.step("test-bench", "Run the CPU benchmark's tests");
     test_bench_step.dependOn(&b.addRunArtifact(bench_cpu_tests).step);
 
+    // `zig build server [-- --seed=N --port=N --creative]`: a dedicated server, hosting a
+    // world without a window, a GPU or a player of its own (src/server.zig)
+    const server = b.addExecutable(.{
+        .name = "server",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/server.zig"),
+            .target = target,
+            .optimize = optimize,
+            // as for bench_cpu: the world names Vulkan types, nothing calls Vulkan
+            .imports = game_imports,
+        }),
+    });
+    const server_install = b.addInstallArtifact(server, .{});
+    const server_run = b.addRunArtifact(server);
+    server_run.addPassthruArgs();
+    // run from zig-out/bin, so its saves are the game's
+    server_run.step.dependOn(&server_install.step);
+    const server_step = b.step("server", "Host a world for LAN players without a window");
+    server_step.dependOn(&server_run.step);
+
     const tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/tests.zig"),

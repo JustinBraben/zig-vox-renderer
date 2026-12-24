@@ -1,4 +1,5 @@
-//! A multiplayer game in progress: hosting one ("Open to LAN") or joined to one.
+//! A multiplayer game in progress: hosting one ("Open to LAN", or a dedicated server
+//! with no player of its own: `hostAlone`) or joined to one.
 //!
 //! The App drives it once a frame with `update`, giving it the world, the player's pose
 //! and the blocks the player changed; it answers through the same `ctx` when a joined
@@ -35,6 +36,7 @@ const Containers = @import("../game/Containers.zig");
 const ItemId = @import("../game/item.zig").ItemId;
 const Stack = @import("../game/item.zig").Stack;
 const BlockId = @import("../world.zig").BlockId;
+const Area = @import("../world.zig").Area;
 const World = @import("../world.zig").World;
 const commands = @import("../game/commands.zig");
 const Chunk = @import("../world.zig").Chunk;
@@ -77,6 +79,8 @@ skin_unsent: bool = true,
 const Host = struct {
     server: *Net.Server,
     port: u16,
+    /// whether the host plays too; a dedicated server doesn't
+    playing: bool = true,
     /// joined clients, each with its pose history in `players` under the same id
     peers: std.ArrayList(Peer) = .empty,
 };
@@ -185,6 +189,16 @@ fn lerp(a: Pose, b: Pose, t: f32) Pose {
 /// Starts hosting the world being played: listens for players on UDP `port`, on every
 /// network interface.
 pub fn host(gpa: Allocator, io: Io, port: u16) !*Session {
+    return hostAs(gpa, io, port, true);
+}
+
+/// Starts hosting a world nobody plays here (a dedicated server): as `host`, but there
+/// is no host player to see, and "host" is a name like any other.
+pub fn hostAlone(gpa: Allocator, io: Io, port: u16) !*Session {
+    return hostAs(gpa, io, port, false);
+}
+
+fn hostAs(gpa: Allocator, io: Io, port: u16, playing: bool) !*Session {
     const server = try Net.Server.create(gpa, io, protocol.config);
     errdefer server.destroy();
     try server.listenUdp(.{ .ip4 = .unspecified(port) });
@@ -195,7 +209,7 @@ pub fn host(gpa: Allocator, io: Io, port: u16) !*Session {
         .gpa = gpa,
         .io = io,
         .arena = .init(gpa),
-        .role = .{ .host = .{ .server = server, .port = bound } },
+        .role = .{ .host = .{ .server = server, .port = bound, .playing = playing } },
     };
     log.info("open to LAN on UDP port {d}", .{bound});
     return self;
@@ -239,6 +253,25 @@ pub fn destroy(self: *Session) void {
     self.own_skin.deinit(self.gpa);
     self.arena.deinit();
     self.gpa.destroy(self);
+}
+
+/// On the host, the areas the joined players' steps see (`steps.run`), for `World.keepAreas`
+/// to keep loaded; as many as fit `out`.
+pub fn playerAreas(
+    self: *const Session,
+    game: *Game,
+    size: game_input.Step.AreaSize,
+    out: []Area,
+) []Area {
+    if (self.role != .host) return out[0..0];
+    var n: usize = 0;
+    for (self.players.items) |*r| {
+        const e = r.entity orelse continue;
+        if (n == out.len) break;
+        out[n] = steps.areaAround(game.registry.get(entities.Body, e).motion.position, size);
+        n += 1;
+    }
+    return out[0..n];
 }
 
 /// On the host, writes every joined player to `world`'s save under their name, to come
@@ -442,7 +475,7 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
         .join_request => |request| {
             if (!protocol.validName(request.name)) {
                 server.reject(event.client, "pick a name of 1 to 16 letters, digits or symbols");
-            } else if (self.nameTaken(request.name)) {
+            } else if (self.nameTaken(request.name, h.playing)) {
                 server.reject(event.client, "that name is taken");
             } else {
                 server.accept(event.client);
@@ -529,7 +562,7 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
 
     for (ctx.edits) |edit| try self.passOn(h, edit);
     for (edits.items) |edit| try self.passOn(h, edit);
-    if (self.skin_unsent) {
+    if (self.skin_unsent and h.playing) {
         self.skin_unsent = false;
         server.broadcast(.reliable, .{ .skin = .{
             .id = protocol.host_id,
@@ -557,7 +590,7 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
             try sendSeen(server, r, ctx.game, arena, now);
         }
         var poses: std.ArrayList(protocol.PlayerPose) = .empty;
-        try poses.append(arena, .{ .id = protocol.host_id, .pose = ctx.pose });
+        if (h.playing) try poses.append(arena, .{ .id = protocol.host_id, .pose = ctx.pose });
         for (self.players.items) |*r| {
             const newest = r.poses.newest() orelse continue;
             try poses.append(arena, .{
@@ -597,13 +630,13 @@ fn welcome(self: *Session, h: *Host, id: ClientId, name: []const u8, ctx: anytyp
         .chunks = @intCast(chunks.items.len),
     } });
     // who's here already, and to them, who came
-    try server.send(id, .reliable, .{ .joined = .{ .id = protocol.host_id, .name = "host" } });
+    if (h.playing) try server.send(id, .reliable, .{ .joined = .{ .id = protocol.host_id, .name = "host" } });
     for (self.players.items) |*r| {
         try server.send(id, .reliable, .{ .joined = .{ .id = r.id, .name = r.name() } });
     }
     try server.broadcastExcept(id, .reliable, .{ .joined = .{ .id = id, .name = name } });
     // and what they look like
-    try server.send(
+    if (h.playing) try server.send(
         id,
         .reliable,
         .{ .skin = .{ .id = protocol.host_id, .png = self.own_skin.items } },
@@ -654,6 +687,8 @@ fn continueSync(self: *Session, h: *Host, peer: *Peer, ctx: anytype) !void {
         r.yaw = p.yaw;
         r.pitch = p.pitch;
     }
+    // seen standing there before their first step
+    r.poses.push(server.time(), poseOf(game, r));
     r.you_due = true;
     try server.send(peer.id, .reliable, .ready);
     sync.deinit(self.gpa);
@@ -1037,8 +1072,8 @@ fn drawTime(self: *const Session) ?i64 {
     };
 }
 
-fn nameTaken(self: *const Session, name: []const u8) bool {
-    if (std.ascii.eqlIgnoreCase(name, "host")) return true;
+fn nameTaken(self: *const Session, name: []const u8, host_plays: bool) bool {
+    if (host_plays and std.ascii.eqlIgnoreCase(name, "host")) return true;
     for (self.players.items) |*r| if (std.ascii.eqlIgnoreCase(r.name(), name)) return true;
     return false;
 }
@@ -1616,7 +1651,7 @@ test "a joined player picks up the host's items, and sees what they throw" {
 
     // one thrown: it lies on the host's floor, and the client sees it there
     t.client_side.keep_stepping = false;
-    var throw: game_input.TickInput = .{ .yaw = 90 };
+    var throw: game_input.TickInput = .{ .yaw = 90, .pitch = -70 };
     _ = throw.add(.throw);
     try t.client_side.step(t.client, throw);
     try t.run(struct {
@@ -1719,3 +1754,70 @@ test "the host keeps a joined player's things for when they come back" {
     try testing.expectEqual(@Vector(3, f64){ 2.5, 200, 2.5 }, t.client_side.game.bodyConst().motion.position);
 }
 
+
+test "a host without a player: two players see each other, and one's digging reaches the other" {
+    var server_side: TestSide = try .init(7);
+    defer server_side.deinit();
+    server_side.game.deinit();
+    server_side.game.* = Game.initAlone(testing.allocator, .{ 0.5, 200, 0.5 });
+    server_side.spawn = .{ 0.5, 200, 0.5 };
+    try loadSky(server_side.world);
+    try server_side.world.setBlock(0, 199, 0, .glass);
+    const server = try Session.hostAlone(testing.allocator, testing.io, 0);
+    defer server.destroy();
+    const port = server.status().hosting.port;
+
+    var sides: [2]TestSide = .{ try .init(1), try .init(1) };
+    defer for (&sides) |*side| side.deinit();
+    var clients: [2]*Session = undefined;
+    clients[0] = try Session.join(testing.allocator, testing.io, localhost(port), "host");
+    defer clients[0].destroy();
+    clients[1] = try Session.join(testing.allocator, testing.io, localhost(port), "sam");
+    defer clients[1].destroy();
+
+    const Run = struct {
+        fn until(
+            s: *Session,
+            s_side: *TestSide,
+            cs: *[2]*Session,
+            c_sides: *[2]TestSide,
+            done: anytype,
+        ) !void {
+            for (0..5000) |_| {
+                _ = try s.update(s_side);
+                for (cs, c_sides) |c, *side| {
+                    if (try c.update(side) == .ended) return error.Ended;
+                }
+                if (done.check()) return;
+                try testing.io.sleep(.fromMilliseconds(1), .awake);
+            }
+            return error.TimedOut;
+        }
+    };
+    // "host" is a name like any other here; each sees the other and nobody else
+    try Run.until(server, &server_side, &clients, &sides, struct {
+        cs: *[2]*Session,
+        fn check(d: @This()) bool {
+            for (d.cs) |c| {
+                if (c.players.items.len != 1 or c.players.items[0].poses.newest() == null) return false;
+            }
+            return true;
+        }
+    }{ .cs = &clients });
+    try testing.expectEqualStrings("sam", clients[0].players.items[0].name());
+    try testing.expectEqualStrings("host", clients[1].players.items[0].name());
+    try testing.expectEqual(2, server_side.game.playerCount());
+
+    // the first digs the glass under them; the second's world loses it too
+    for (&sides) |*side| try loadSky(side.world);
+    var dig: game_input.TickInput = .{ .pitch = -90 };
+    _ = dig.add(.break_start);
+    try sides[0].step(clients[0], dig);
+    try Run.until(server, &server_side, &clients, &sides, struct {
+        world: *World,
+        fn check(d: @This()) bool {
+            return d.world.getBlock(0, 199, 0) == .air;
+        }
+    }{ .world = sides[1].world });
+    try testing.expectEqual(.air, server_side.world.getBlock(0, 199, 0).?);
+}
