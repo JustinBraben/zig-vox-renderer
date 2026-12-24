@@ -1,6 +1,6 @@
 .{
     .light_bands = 4,
-    .ink_edges = true,
+    .ink_edges = false,
     .ink_color = .{
         0.17,
         0.14,
