@@ -708,7 +708,10 @@ pub fn deinit(self: *App) void {
         &self.blueprint,
     );
     // tells the other players
-    if (self.session) |session| session.destroy();
+    if (self.session) |session| {
+        session.release(&self.world, &self.game);
+        session.destroy();
+    }
 
     self.banner.deinit();
     self.blueprint.deinit();
@@ -2655,8 +2658,11 @@ pub fn iterate(self: *App) !bool {
         .graphics_closed => saveGraphics(self.io, gpa, self.saves_dir, settings),
         .to_title => {
             saveGame(world, camera, settings, game, &self.blueprint);
-            // the players still here are told the game stopped
-            if (self.session) |session| session.destroy();
+            // the players still here are saved, and told the game stopped
+            if (self.session) |session| {
+                session.release(world, game);
+                session.destroy();
+            }
             self.session = null;
             menu.notice_len = 0;
             self.in_world = false;
@@ -2698,6 +2704,7 @@ pub fn iterate(self: *App) !bool {
     const autosave_due = now_ns - self.last_save_ns > autosave_interval_ns;
     if (self.in_world and self.savesLocally() and autosave_due) {
         saveGame(world, camera, settings, game, &self.blueprint);
+        if (self.session) |session| session.savePlayers(world, game);
         self.last_save_ns = now_ns;
     }
     if (actions.go_to_biome) |i| {

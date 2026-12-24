@@ -207,6 +207,47 @@ const player_size = player_magic.len + 4 + 3 * 8 + 4 * 3 + 4 + 5 * Inventory.siz
 
 pub fn writePlayer(self: *Save, player: Player) !void {
     const dir = self.dir orelse return;
+    try writePlayerFile(self.io, dir, "player.dat", player);
+}
+
+/// A player who joined this world over the network, as `player.dat` holds the world's
+/// own (its time of day, peaceful, difficulty and random state go unused), in
+/// `players/` under their `name`.
+pub fn writeJoined(self: *Save, name: []const u8, player: Player) !void {
+    const dir = self.dir orelse return;
+    var buf: [joined_path_len]u8 = undefined;
+    try dir.createDirPath(self.io, "players");
+    try writePlayerFile(self.io, dir, joinedPath(&buf, name), player);
+}
+
+/// The player who joined under `name` as last written, or null when there is none.
+pub fn readJoined(self: *Save, name: []const u8) ?Player {
+    const dir = self.dir orelse return null;
+    var buf: [joined_path_len]u8 = undefined;
+    return readPlayerFile(self.io, dir, joinedPath(&buf, name));
+}
+
+const joined_path_len = "players/".len + 3 * 64 + ".dat".len;
+
+/// `players/<name>.dat`, with the name in lower case (names are told apart without it)
+/// and anything but letters, digits, `-` and `_` written as `%XX`, so any name makes
+/// one plain file name.
+fn joinedPath(buf: *[joined_path_len]u8, name: []const u8) []const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    w.writeAll("players/") catch unreachable;
+    for (name[0..@min(name.len, 64)]) |char| {
+        const lower = std.ascii.toLower(char);
+        if (std.ascii.isAlphanumeric(lower) or lower == '-' or lower == '_') {
+            w.writeByte(lower) catch unreachable;
+        } else {
+            w.print("%{X:0>2}", .{char}) catch unreachable;
+        }
+    }
+    w.writeAll(".dat") catch unreachable;
+    return w.buffered();
+}
+
+fn writePlayerFile(io: Io, dir: Io.Dir, path: []const u8, player: Player) !void {
     var data: [player_size]u8 = undefined;
     var w: Writer = .{ .buf = &data };
     w.bytes(player_magic);
@@ -236,7 +277,7 @@ pub fn writePlayer(self: *Save, player: Player) !void {
     const random = player.random orelse std.mem.zeroes(RandomState);
     for (random.game ++ random.mobs) |v| w.int(u64, v);
     std.debug.assert(w.at == data.len);
-    try writeAtomically(self.io, dir, "player.dat", &data);
+    try writeAtomically(io, dir, path, &data);
 }
 
 /// The player as last written, or null when there is none (or it can't be read).
@@ -246,11 +287,15 @@ pub fn readPlayer(self: *Save) ?Player {
 }
 
 fn readPlayerIn(io: Io, dir: Io.Dir) ?Player {
+    return readPlayerFile(io, dir, "player.dat");
+}
+
+fn readPlayerFile(io: Io, dir: Io.Dir, path: []const u8) ?Player {
     var buf: [2 * player_size]u8 = undefined;
-    const data = dir.readFile(io, "player.dat", &buf) catch return null;
+    const data = dir.readFile(io, path, &buf) catch return null;
     var r: Reader = .{ .data = data };
     const player = readPlayerData(&r) catch {
-        log.warn("player.dat is damaged; starting at the spawn point", .{});
+        log.warn("{s} is damaged; starting at the spawn point", .{path});
         return null;
     };
     for (player.position) |v| if (!std.math.isFinite(v)) return null;
@@ -489,7 +534,7 @@ fn regionName(buf: []u8, region: [2]i32) []const u8 {
 /// Writes a temporary file and renames it over `name`, so a crash midway never leaves
 /// a half-written file.
 fn writeAtomically(io: Io, dir: Io.Dir, name: []const u8, data: []const u8) !void {
-    var tmp_buf: [80]u8 = undefined;
+    var tmp_buf: [joined_path_len + 8]u8 = undefined;
     const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{name});
     try dir.writeFile(io, .{ .sub_path = tmp, .data = data });
     try dir.rename(tmp, dir, name, io);
@@ -684,6 +729,34 @@ test "the blueprint has a file of its own, missing in older saves" {
     const entities = save.readExtra(testing.allocator, .entities).?;
     defer testing.allocator.free(entities);
     try testing.expectEqualStrings("chests", entities);
+}
+
+test "players who joined are kept by name, whatever it is" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var save = try open(testing.io, testing.allocator, tmp.dir, 3);
+    defer save.deinit();
+    try testing.expectEqual(null, save.readJoined("Alex"));
+    var alex: Player = .{
+        .position = .{ 1, 2, 3 },
+        .yaw = 0,
+        .pitch = 0,
+        .flying = false,
+        .time_of_day = 0,
+        .creative = false,
+        .health = 7,
+    };
+    alex.inventory.slots[4] = .of(.planks, 9);
+    try save.writeJoined("Alex", alex);
+    try save.writeJoined("../a b", alex);
+    const back = save.readJoined("alex").?;
+    try testing.expectEqual(7, back.health);
+    try testing.expectEqual(9, back.inventory.slots[4].count);
+    try testing.expect(save.readJoined("../a b") != null);
+    // the world's own player is apart
+    try testing.expectEqual(null, save.readPlayer());
+    var buf: [joined_path_len]u8 = undefined;
+    try testing.expectEqualStrings("players/%2E%2E%2Fa%20b.dat", joinedPath(&buf, "../a b"));
 }
 
 test "world folder names" {

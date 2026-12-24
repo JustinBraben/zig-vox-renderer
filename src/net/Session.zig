@@ -241,6 +241,46 @@ pub fn destroy(self: *Session) void {
     self.gpa.destroy(self);
 }
 
+/// On the host, writes every joined player to `world`'s save under their name, to come
+/// back as they were (`Save.writeJoined`).
+pub fn savePlayers(self: *Session, world: *World, game: *Game) void {
+    if (self.role != .host) return;
+    for (self.players.items) |*r| savePlayer(world, game, r);
+}
+
+/// Before `destroy`, on the host: saves the joined players, and takes them out of
+/// `game`.
+pub fn release(self: *Session, world: *World, game: *Game) void {
+    if (self.role != .host) return;
+    for (self.players.items) |*r| {
+        const e = r.entity orelse continue;
+        savePlayer(world, game, r);
+        game.removePlayer(e);
+        r.entity = null;
+    }
+}
+
+fn savePlayer(world: *World, game: *Game, r: *const Remote) void {
+    const e = r.entity orelse return;
+    const reg = &game.registry;
+    const body = reg.get(entities.Body, e);
+    const seat = reg.get(Game.Seat, e);
+    // what's in an open screen's grid and on the cursor counts as carried
+    var inventory = seat.inventory;
+    for (seat.craft ++ [1]Stack{seat.cursor}) |stack| _ = inventory.addStack(stack);
+    world.save.writeJoined(r.name(), .{
+        .position = body.motion.position,
+        .yaw = r.yaw,
+        .pitch = r.pitch,
+        .flying = body.flying,
+        .time_of_day = 0,
+        .creative = seat.mode == .creative,
+        .health = reg.get(entities.Health, e).points,
+        .hunger = reg.get(entities.Hunger, e).points,
+        .inventory = inventory,
+    }) catch |err| log.err("saving {s} failed: {t}", .{ r.name(), err });
+}
+
 /// Hot reload: stops the receive task, which runs this build's code.
 pub fn suspendTasks(self: *Session) void {
     switch (self.role) {
@@ -476,7 +516,10 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
             );
             var peer = h.peers.swapRemove(index);
             if (peer.sync) |*sync| sync.deinit(self.gpa);
-            if (self.remote(event.client)) |r| if (r.entity) |e| ctx.game.removePlayer(e);
+            if (self.remote(event.client)) |r| if (r.entity) |e| {
+                savePlayer(ctx.world, ctx.game, r);
+                ctx.game.removePlayer(e);
+            };
             self.removeRemote(event.client);
             server.broadcast(.reliable, .{ .left = event.client }) catch |err| {
                 log.warn("telling players someone left failed: {t}", .{err});
@@ -596,10 +639,21 @@ fn continueSync(self: *Session, h: *Host, peer: *Peer, ctx: anytype) !void {
     }
     if (sync.chunks.items.len > 0) return;
     for (sync.edits.items) |edit| try server.send(peer.id, .reliable, .{ .block = edit });
-    // in the game from now on, where the host starts them
+    // in the game from now on: as they left it, if they played here before
     const r = self.remote(peer.id) orelse return error.NoSuchPlayer;
-    const mode: Game.Mode = if (ctx.creative) .creative else .survival;
-    r.entity = try ctx.game.addPlayer(ctx.spawn, mode);
+    const game: *Game = ctx.game;
+    const saved = ctx.world.save.readJoined(r.name());
+    const creative = if (saved) |p| p.creative else ctx.creative;
+    const e = try game.addPlayer(if (saved) |p| p.position else ctx.spawn, if (creative) .creative else .survival);
+    r.entity = e;
+    if (saved) |p| {
+        game.registry.get(entities.Body, e).setFlying(p.flying and creative);
+        game.registry.get(entities.Health, e).points = @min(p.health, Game.max_health);
+        game.registry.get(entities.Hunger, e).points = @min(p.hunger, Game.max_hunger);
+        game.registry.get(Game.Seat, e).inventory = p.inventory;
+        r.yaw = p.yaw;
+        r.pitch = p.pitch;
+    }
     r.you_due = true;
     try server.send(peer.id, .reliable, .ready);
     sync.deinit(self.gpa);
@@ -1384,8 +1438,9 @@ const TestGame = struct {
                     (r.inbox.applied orelse 0) == c.outbox.last;
             }
         }{ .session = self.client, .host = self.host });
-        // and the `you` sent after the last has come
-        for (0..20) |_| {
+        // and the `you` sent after the last has come (one lost is sent again after
+        // `pose_interval`)
+        for (0..80) |_| {
             _ = try self.host.update(&self.host_side);
             _ = try self.client.update(&self.client_side);
             try testing.io.sleep(.fromMilliseconds(1), .awake);
@@ -1632,3 +1687,35 @@ test "what a player is near comes in parts, and what's gone goes" {
     try t.run(counted{ .side = &t.client_side, .want = 30 });
     try testing.expectEqual(30, t.client.role.client.mirrors.count());
 }
+
+test "the host keeps a joined player's things for when they come back" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: TestGame = undefined;
+    try t.start(false);
+    defer t.deinit();
+    try t.host_side.world.openSave(tmp.dir);
+    t.hostsSeat().inventory.slots[3] = .of(.planks, 12);
+    t.hostsBody().* = .init(.{ 2.5, 200, 2.5 });
+
+    // they leave: the host saves them and takes them out of its game
+    t.client.destroy();
+    t.client = try Session.join(
+        testing.allocator,
+        testing.io,
+        localhost(t.host.status().hosting.port),
+        "Alex",
+    );
+    t.client_side.is_ready = false;
+    try t.run(struct {
+        side: *TestSide,
+        fn check(d: @This()) bool {
+            return d.side.is_ready;
+        }
+    }{ .side = &t.client_side });
+    try t.settle();
+    try testing.expectEqual(2, t.host_side.game.playerCount());
+    try testing.expectEqual(12, t.client_side.game.seatConst().inventory.countOf(.planks));
+    try testing.expectEqual(@Vector(3, f64){ 2.5, 200, 2.5 }, t.client_side.game.bodyConst().motion.position);
+}
+
