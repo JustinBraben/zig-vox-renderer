@@ -220,12 +220,14 @@ pub const styles = [_]Style{
         },
         .pack = .{
             .light_bands = 4,
-            // the brush lines in the tiles are enough: outlines over the world crowd to black
-            // far away, and glow at night
-            .ink_edges = false,
+            // bold silhouettes, faint lines where faces meet (or every block gets a grid),
+            // and none far away, where they would crowd to black
+            .ink_edges = true,
             .ink_color = .{ 0.17, 0.14, 0.19 },
             .ink_width = 1.25,
             .ink_depth = 0.07,
+            .ink_crease = 0.3,
+            .ink_fade = 240,
         },
     },
     .{
