@@ -253,6 +253,11 @@ pub fn build(b: *std.Build) !void {
     const server_step = b.step("server", "Host a world for LAN players without a window");
     server_step.dependOn(&server_run.step);
 
+    const test_filter = b.option(
+        []const u8,
+        "test-filter",
+        "Run only the unit tests with this in their name, such as net.",
+    );
     const tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/tests.zig"),
@@ -262,6 +267,7 @@ pub fn build(b: *std.Build) !void {
                 .{ .name = "client_server", .module = cs_mod },
             },
         }),
+        .filters = if (test_filter) |filter| b.dupeStrings(&.{filter}) else &.{},
     });
     // for the mesher's test that voxel.vert has its corner tables
     tests.root_module.addAnonymousImport("voxel_vert", voxel_vert);

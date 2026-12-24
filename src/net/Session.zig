@@ -1648,6 +1648,14 @@ test "a joined player picks up the host's items, and sees what they throw" {
     }{ .side = &t.client_side });
     try testing.expect(t.client_side.events.picked);
     try testing.expectEqual(0, Items.count(&host_game.registry));
+    // the host says what lies near less often than what they carry: until it does, the
+    // client still has the item picked up, which would pass for the one thrown below
+    try t.run(struct {
+        side: *TestSide,
+        fn check(d: @This()) bool {
+            return Items.count(&d.side.game.registry) == 0;
+        }
+    }{ .side = &t.client_side });
 
     // one thrown: it lies on the host's floor, and the client sees it there
     t.client_side.keep_stepping = false;
