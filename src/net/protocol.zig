@@ -9,7 +9,8 @@
 //! the player predicts meanwhile (steps.zig). Everyone's skin (a PNG) is passed round
 //! too. A joined player's commands (`/locate`, `/tp`; game/commands.zig) are run by the
 //! host, which answers that player alone.
-//! Shades, dropped items and chests are still only seen by the host.
+//! The shades and dropped items near each player go to them (`Entities`), to be drawn
+//! where they were a moment ago; the chest or furnace a player has open comes in `You`.
 
 const std = @import("std");
 const cs = @import("client_server");
@@ -130,6 +131,9 @@ pub const Players = struct {
     time: i64,
     /// the host's time of day, in hours
     time_of_day: f32,
+    /// the host's world settings
+    peaceful: bool,
+    difficulty: Game.Difficulty,
     poses: []const PlayerPose,
 };
 
@@ -149,6 +153,36 @@ pub const You = struct {
     /// what happened to them since the last `You`, for the sounds
     events: Game.TickEvents,
 };
+
+/// A shade or a dropped item a player is near, as the host has it.
+pub const Seen = struct {
+    /// its entity in the host's game
+    id: entities.Entity,
+    pos: [3]f64,
+    what: union(enum(u8)) {
+        shade: struct {
+            yaw: f32,
+            hurting: bool,
+        },
+        item: Stack,
+    },
+};
+
+/// Part of what a player is near: all the parts of one `seq` together are all of it, so
+/// what isn't in any of them is gone.
+pub const Entities = struct {
+    /// the host's clock (`Server.time`) when it was sent
+    time: i64,
+    /// counts up with each look round
+    seq: u32,
+    part: u8,
+    parts: u8,
+    seen: []const Seen,
+};
+
+/// as many `Seen` as fit one packet, and the most parts of one look round
+pub const seen_per_part = 30;
+pub const max_parts = 16;
 
 pub const ServerMsg = union(enum(u8)) {
     /// first, to a player just accepted
@@ -171,11 +205,13 @@ pub const ServerMsg = union(enum(u8)) {
     command_result: CommandResult = 8,
     /// the player as the host has them; sequenced, after their steps run
     you: You = 9,
+    /// shades and dropped items near the player; unreliable, a few parts each time
+    entities: Entities = 10,
 };
 
 pub const Net = cs.Protocol(.{
     .id = "VOX1".*,
-    .version = 6,
+    .version = 7,
     .Join = Join,
     .ClientMsg = ClientMsg,
     .ServerMsg = ServerMsg,
@@ -293,6 +329,8 @@ test "messages survive encoding" {
     _ = try roundTrip(ServerMsg, .{ .players = .{
         .time = 99,
         .time_of_day = 13.5,
+        .peaceful = true,
+        .difficulty = .hard,
         .poses = &poses,
     } });
 }
@@ -307,6 +345,8 @@ test "everyone's poses fit one packet" {
     const msg: Net.ToClient = .{ .game = .{ .players = .{
         .time = 0,
         .time_of_day = 0,
+        .peaceful = false,
+        .difficulty = .medium,
         .poses = &poses,
     } } };
     const bytes = try codec.encodeAlloc(testing.allocator, msg);
@@ -345,6 +385,26 @@ test "a player's state, with a chest open, fits one packet" {
         .chest = &chest,
         .furnace = .{},
         .events = .{},
+    } } };
+    const bytes = try codec.encodeAlloc(testing.allocator, msg);
+    defer testing.allocator.free(bytes);
+    try testing.expect(bytes.len <= cs.packet.max_entry_data);
+    _ = try roundTrip(ServerMsg, msg.game);
+}
+
+test "a part of what's seen fits one packet" {
+    var seen: [seen_per_part]Seen = undefined;
+    for (&seen) |*one| one.* = .{
+        .id = .{ .index = 1, .version = 2 },
+        .pos = .{ 1e300, 1e300, 1e300 },
+        .what = .{ .item = .of(.iron_pickaxe, 1) },
+    };
+    const msg: Net.ToClient = .{ .game = .{ .entities = .{
+        .time = std.math.maxInt(i64),
+        .seq = std.math.maxInt(u32),
+        .part = max_parts - 1,
+        .parts = max_parts,
+        .seen = &seen,
     } } };
     const bytes = try codec.encodeAlloc(testing.allocator, msg);
     defer testing.allocator.free(bytes);

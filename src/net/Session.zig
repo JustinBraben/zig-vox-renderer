@@ -23,11 +23,16 @@ const Pose = protocol.Pose;
 const Edit = protocol.Edit;
 const figures = @import("figures.zig");
 const steps = @import("steps.zig");
+const history = @import("history.zig");
 const game_input = @import("../game/input.zig");
 const Game = @import("../game/Game.zig");
 const entities = @import("../game/entities.zig");
 const Entity = entities.Entity;
 const Player = @import("../Player.zig");
+const Mobs = @import("../game/Mobs.zig");
+const Items = @import("../game/Items.zig");
+const Containers = @import("../game/Containers.zig");
+const ItemId = @import("../game/item.zig").ItemId;
 const Stack = @import("../game/item.zig").Stack;
 const BlockId = @import("../world.zig").BlockId;
 const World = @import("../world.zig").World;
@@ -102,6 +107,11 @@ const Client = struct {
     chunks_total: u32 = 0,
     chunks_received: u32 = 0,
     ready: bool = false,
+    /// the host's shades and dropped items, by their entity there, to ours
+    mirrors: std.AutoHashMapUnmanaged(Entity, Entity) = .empty,
+    /// the newest look round heard of (`protocol.Entities.seq`), and its parts heard
+    seen_seq: u32 = 0,
+    parts_seen: u32 = 0,
     /// why it ended, once `update` returned `.ended`
     end_buf: [128]u8 = undefined,
     end_len: usize = 0,
@@ -113,8 +123,7 @@ pub const Remote = struct {
     id: ClientId,
     name_buf: [protocol.max_name_len]u8 = undefined,
     name_len: usize = 0,
-    poses: [history]Stamped = undefined,
-    count: usize = 0,
+    poses: Poses = .{},
     /// their skin as heard (owned; empty for the built-in one), whether it changed
     /// since `updateSkins`, and the slot it was given there
     skin_png: []u8 = &.{},
@@ -136,13 +145,12 @@ pub const Remote = struct {
     events: Game.TickEvents = .{},
     you_due: bool = false,
     last_you_ns: i64 = 0,
+    /// their health in the last `you`: hits from shades come between their steps
+    sent_health: u8 = 0,
+    /// the look rounds of what's near them sent so far (`protocol.Entities.seq`)
+    seen_seq: u32 = 0,
 
-    const history = 16;
-
-    const Stamped = struct {
-        time: i64,
-        pose: Pose,
-    };
+    pub const Poses = history.History(Pose, 16, lerp);
 
     pub fn name(self: *const Remote) []const u8 {
         return self.name_buf[0..self.name_len];
@@ -163,42 +171,12 @@ pub const Remote = struct {
         self.name_len = @min(text.len, self.name_buf.len);
         @memcpy(self.name_buf[0..self.name_len], text[0..self.name_len]);
     }
-
-    /// Adds a pose heard at `time`; one older than the newest is dropped.
-    pub fn push(self: *Remote, time: i64, pose: Pose) void {
-        if (self.count > 0 and time <= self.poses[self.count - 1].time) return;
-        if (self.count == history) {
-            std.mem.copyForwards(Stamped, self.poses[0 .. history - 1], self.poses[1..]);
-            self.count -= 1;
-        }
-        self.poses[self.count] = .{ .time = time, .pose = pose };
-        self.count += 1;
-    }
-
-    /// The pose at `time`, between the two heard around it; the oldest or newest one
-    /// outside them.
-    pub fn poseAt(self: *const Remote, time: i64) ?Pose {
-        if (self.count == 0) return null;
-        const poses = self.poses[0..self.count];
-        if (time <= poses[0].time) return poses[0].pose;
-        for (poses[0 .. poses.len - 1], poses[1..]) |a, b| {
-            if (time > b.time) continue;
-            const t: f32 = @floatCast(@as(f64, @floatFromInt(time - a.time)) /
-                @as(f64, @floatFromInt(b.time - a.time)));
-            return lerp(a.pose, b.pose, t);
-        }
-        return poses[poses.len - 1].pose;
-    }
 };
 
 fn lerp(a: Pose, b: Pose, t: f32) Pose {
-    var pos: [3]f64 = undefined;
-    for (&pos, a.pos, b.pos) |*p, from, to| p.* = std.math.lerp(from, to, @as(f64, t));
-    // the short way round
-    const turn = @mod(b.yaw - a.yaw + 540, 360) - 180;
     return .{
-        .pos = pos,
-        .yaw = @mod(a.yaw + turn * t, 360),
+        .pos = history.lerpPos(a.pos, b.pos, t),
+        .yaw = history.lerpYaw(a.yaw, b.yaw, t),
         .pitch = std.math.lerp(a.pitch, b.pitch, t),
         .flying = if (t < 0.5) a.flying else b.flying,
     };
@@ -251,7 +229,10 @@ pub fn destroy(self: *Session) void {
             for (h.peers.items) |*peer| if (peer.sync) |*sync| sync.deinit(self.gpa);
             h.peers.deinit(self.gpa);
         },
-        .client => |*c| c.client.destroy(),
+        .client => |*c| {
+            c.client.destroy();
+            c.mirrors.deinit(self.gpa);
+        },
     }
     for (self.players.items) |*r| r.deinit(self.gpa);
     self.players.deinit(self.gpa);
@@ -456,7 +437,7 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
                 }
                 if (!ran) continue;
                 r.you_due = true;
-                r.push(server.time(), poseOf(ctx.game, r));
+                r.poses.push(server.time(), poseOf(ctx.game, r));
             },
             .skin => |png| {
                 if (!protocol.validSkin(png)) continue;
@@ -528,19 +509,25 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
     }
     if (now - self.last_pose_ns >= pose_interval) {
         self.last_pose_ns = now;
+        for (self.players.items) |*r| {
+            if (r.entity == null) continue;
+            try sendSeen(server, r, ctx.game, arena, now);
+        }
         var poses: std.ArrayList(protocol.PlayerPose) = .empty;
         try poses.append(arena, .{ .id = protocol.host_id, .pose = ctx.pose });
         for (self.players.items) |*r| {
-            if (r.count == 0) continue;
+            const newest = r.poses.newest() orelse continue;
             try poses.append(arena, .{
                 .id = r.id,
-                .pose = r.poses[r.count - 1].pose,
+                .pose = newest,
                 .step = r.inbox.applied orelse 0,
             });
         }
         server.broadcast(.sequenced, .{ .players = .{
             .time = now,
             .time_of_day = ctx.time_of_day,
+            .peaceful = ctx.game.peaceful,
+            .difficulty = ctx.game.difficulty,
             .poses = poses.items,
         } }) catch |err| log.warn("sending poses failed: {t}", .{err});
     }
@@ -619,6 +606,163 @@ fn continueSync(self: *Session, h: *Host, peer: *Peer, ctx: anytype) !void {
     peer.sync = null;
 }
 
+/// how far from a player (blocks, any way) the shades and dropped items they're sent are
+pub const seen_distance = 64;
+
+/// Sends a joined player the shades and dropped items near them, in parts.
+fn sendSeen(server: *Net.Server, r: *Remote, game: *Game, arena: Allocator, now: i64) !void {
+    const reg = &game.registry;
+    const center = reg.get(entities.Body, r.entity.?).motion.position;
+    var seen: std.ArrayList(protocol.Seen) = .empty;
+    const most = protocol.seen_per_part * protocol.max_parts;
+    {
+        var it = reg.view(.{ entities.Body, entities.Shade });
+        while (it.next()) |e| {
+            const body = it.get(entities.Body, e);
+            if (!within(center, body.motion.position) or seen.items.len == most) continue;
+            try seen.append(arena, .{
+                .id = e,
+                .pos = body.motion.position,
+                .what = .{ .shade = .{
+                    .yaw = it.get(entities.Shade, e).yaw,
+                    .hurting = if (reg.tryGet(entities.Health, e)) |hp| hp.hurting() else false,
+                } },
+            });
+        }
+    }
+    {
+        var it = reg.view(.{entities.Item});
+        while (it.next()) |e| {
+            const item = it.get(entities.Item, e);
+            if (!within(center, item.motion.position) or seen.items.len == most) continue;
+            try seen.append(arena, .{
+                .id = e,
+                .pos = item.motion.position,
+                .what = .{ .item = item.stack },
+            });
+        }
+    }
+    r.seen_seq +%= 1;
+    const parts: u8 = @intCast(@max(1, std.math.divCeil(usize, seen.items.len, protocol.seen_per_part) catch unreachable));
+    for (0..parts) |part| {
+        const from = part * protocol.seen_per_part;
+        const to = @min(seen.items.len, from + protocol.seen_per_part);
+        server.send(r.id, .unreliable, .{ .entities = .{
+            .time = now,
+            .seq = r.seen_seq,
+            .part = @intCast(part),
+            .parts = parts,
+            .seen = seen.items[from..to],
+        } }) catch |err| log.warn("sending what's near a player failed: {t}", .{err});
+    }
+}
+
+fn within(a: @Vector(3, f64), b: @Vector(3, f64)) bool {
+    const d = @abs(a - b);
+    return @reduce(.Max, d) <= seen_distance;
+}
+
+/// A part of what's near the player: their mirrors of the host's shades and items are
+/// made or moved, and once every part of a look round is in, those it left out go.
+fn heardSeen(self: *Session, c: *Client, msg: protocol.Entities, game: *Game) !void {
+    if (msg.parts == 0 or msg.parts > protocol.max_parts or msg.part >= msg.parts) return;
+    // an old look round (unreliable messages may come late)
+    if (c.seen_seq != 0 and msg.seq -% c.seen_seq > std.math.maxInt(u32) / 2) return;
+    if (msg.seq != c.seen_seq) {
+        c.seen_seq = msg.seq;
+        c.parts_seen = 0;
+    }
+    c.parts_seen |= @as(u32, 1) << @intCast(msg.part);
+    const reg = &game.registry;
+    for (msg.seen) |one| {
+        const local = c.mirrors.get(one.id) orelse try self.mirror(c, one, game);
+        // a shade can't turn into an item, but a handle can be reused once it's gone
+        const mirrored = reg.tryGet(entities.Mirrored, local) orelse continue;
+        const is_shade = one.what == .shade;
+        if (is_shade != reg.has(entities.Shade, local)) {
+            self.unmirror(c, one.id, game);
+            continue;
+        }
+        mirrored.seq = msg.seq;
+        mirrored.poses.push(msg.time, .{
+            .pos = one.pos,
+            .yaw = if (is_shade) one.what.shade.yaw else 0,
+        });
+        switch (one.what) {
+            .shade => |shade| reg.get(entities.Health, local).hurt_timer = if (shade.hurting) 1 else 0,
+            .item => |stack| reg.get(entities.Item, local).stack = stack,
+        }
+    }
+    const all = if (msg.parts == 32) std.math.maxInt(u32) else (@as(u32, 1) << @intCast(msg.parts)) - 1;
+    if (c.parts_seen != all) return;
+    var it = reg.view(.{entities.Mirrored});
+    while (it.next()) |e| {
+        const mirrored = it.get(entities.Mirrored, e);
+        if (mirrored.seq != c.seen_seq) {
+            _ = c.mirrors.remove(mirrored.id);
+            reg.destroy(e);
+        }
+    }
+}
+
+/// Our own entity for one of the host's shades or dropped items.
+fn mirror(self: *Session, c: *Client, one: protocol.Seen, game: *Game) !Entity {
+    const reg = &game.registry;
+    const e = try reg.create();
+    errdefer reg.destroy(e);
+    _ = try reg.emplace(entities.Mirrored, e, .{ .id = one.id, .seq = 0 });
+    switch (one.what) {
+        .shade => |shade| {
+            _ = try reg.emplace(entities.Body, e, .init(one.pos));
+            _ = try reg.emplace(entities.Shade, e, .{ .yaw = shade.yaw });
+            _ = try reg.emplace(entities.Health, e, .full(1));
+        },
+        .item => |stack| {
+            _ = try reg.emplace(entities.Item, e, .{
+                .stack = stack,
+                .motion = .init(one.pos, .{ 0, 0, 0 }),
+                .pickup_delay = std.math.inf(f32),
+            });
+            _ = try reg.emplace(entities.Lifetime, e, .{ .max = std.math.inf(f32) });
+        },
+    }
+    try c.mirrors.put(self.gpa, one.id, e);
+    return e;
+}
+
+fn unmirror(_: *Session, c: *Client, id: Entity, game: *Game) void {
+    const e = c.mirrors.get(id) orelse return;
+    _ = c.mirrors.remove(id);
+    game.registry.destroy(e);
+}
+
+/// In a joined game, puts the host's shades and dropped items where they were a moment
+/// ago (as other players are drawn), `seconds` after the last frame.
+pub fn placeMirrors(self: *Session, game: *Game, seconds: f32) void {
+    const time = self.drawTime() orelse return;
+    const reg = &game.registry;
+    var it = reg.view(.{entities.Mirrored});
+    while (it.next()) |e| {
+        const glimpse = it.get(entities.Mirrored, e).poses.at(time) orelse continue;
+        const pos: @Vector(3, f64) = glimpse.pos;
+        if (reg.tryGet(entities.Body, e)) |body| {
+            const moved = pos - body.motion.position;
+            body.motion.prev_position = pos;
+            body.motion.position = pos;
+            if (reg.tryGet(entities.Shade, e)) |shade| {
+                shade.yaw = glimpse.yaw;
+                shade.stride += @floatCast(@sqrt(moved[0] * moved[0] + moved[2] * moved[2]));
+            }
+        }
+        if (reg.tryGet(entities.Item, e)) |item| {
+            item.motion.prev_position = pos;
+            item.motion.position = pos;
+        }
+        if (reg.tryGet(entities.Lifetime, e)) |life| life.age += seconds;
+        if (reg.tryGet(entities.Health, e)) |hp| hp.tick(seconds);
+    }
+}
+
 /// Where a joined player is and looks, as the host has them.
 fn poseOf(game: *Game, r: *const Remote) Pose {
     const body = game.registry.get(entities.Body, r.entity.?);
@@ -631,9 +775,12 @@ fn poseOf(game: *Game, r: *const Remote) Pose {
 }
 
 /// Tells a joined player where they are and what they carry, after their last step.
-fn sendYou(server: *Net.Server, r: *const Remote, game: *Game) void {
+fn sendYou(server: *Net.Server, r: *Remote, game: *Game) void {
     const e = r.entity.?;
     const reg = &game.registry;
+    const health = reg.get(entities.Health, e).*;
+    if (health.points < r.sent_health) r.events.hurt = true;
+    r.sent_health = health.points;
     const seat = reg.get(Game.Seat, e);
     var chest: []const Stack = &.{};
     var furnace: ?entities.Furnace = null;
@@ -644,7 +791,7 @@ fn sendYou(server: *Net.Server, r: *const Remote, game: *Game) void {
     server.send(r.id, .sequenced, .{ .you = .{
         .step = r.inbox.applied orelse 0,
         .body = reg.get(entities.Body, e).*,
-        .health = reg.get(entities.Health, e).*,
+        .health = health,
         .hunger = reg.get(entities.Hunger, e).*,
         .seat = seat.*,
         .chest = chest,
@@ -709,14 +856,17 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
             },
             .command_result => |result| ctx.commandResult(result),
             .you => |you| try reconcile(c, you, ctx),
+            .entities => |part| try self.heardSeen(c, part, ctx.game),
             .players => |players| {
                 ctx.setTimeOfDay(players.time_of_day);
+                ctx.game.peaceful = players.peaceful;
+                ctx.game.difficulty = players.difficulty;
                 for (players.poses) |p| {
                     if (c.you != null and p.id.eql(c.you.?)) {
                         c.outbox.ack(p.step);
                         continue;
                     }
-                    (try self.remoteOrAdd(p.id)).push(players.time, p.pose);
+                    (try self.remoteOrAdd(p.id)).poses.push(players.time, p.pose);
                 }
             },
         },
@@ -799,17 +949,9 @@ pub fn drawPlayers(
     library: *const skin.Library,
     light: anytype,
 ) void {
-    const time = switch (self.role) {
-        .host => |h| h.server.time() - interp_delay,
-        .client => |c| blk: {
-            const now = c.client.serverTime() orelse return;
-            const rtt = c.client.roundTrip() orelse std.Io.Duration.zero;
-            const half_rtt: i64 = @intCast(@divTrunc(rtt.nanoseconds, 2));
-            break :blk now - half_rtt - interp_delay;
-        },
-    };
+    const time = self.drawTime() orelse return;
     for (self.players.items) |*r| {
-        const pose = r.poseAt(time) orelse continue;
+        const pose = r.poses.at(time) orelse continue;
         if (r.drawn_at) |was| {
             const dx = pose.pos[0] - was[0];
             const dz = pose.pos[2] - was[2];
@@ -825,6 +967,20 @@ pub fn drawPlayers(
             .shell = &library.shells[slot],
         }, light);
     }
+}
+
+/// The host's time others are drawn at: a moment ago, so there are two poses heard to
+/// draw them between. Null for a client that hasn't heard the host's clock.
+fn drawTime(self: *const Session) ?i64 {
+    return switch (self.role) {
+        .host => |h| h.server.time() - interp_delay,
+        .client => |c| blk: {
+            const now = c.client.serverTime() orelse return null;
+            const rtt = c.client.roundTrip() orelse std.Io.Duration.zero;
+            const half_rtt: i64 = @intCast(@divTrunc(rtt.nanoseconds, 2));
+            break :blk now - half_rtt - interp_delay;
+        },
+    };
 }
 
 fn nameTaken(self: *const Session, name: []const u8) bool {
@@ -863,28 +1019,6 @@ fn testPose(x: f64, yaw: f32) Pose {
     return .{ .pos = .{ x, 0, 0 }, .yaw = yaw, .pitch = 0, .flying = false };
 }
 
-test "other players are drawn between the poses heard around the time" {
-    var r: Remote = .{ .id = protocol.host_id };
-    try testing.expectEqual(null, r.poseAt(0));
-    r.push(100, testPose(0, 350));
-    r.push(200, testPose(10, 10));
-    // late, so dropped
-    r.push(150, testPose(99, 0));
-    try testing.expectEqual(0, r.poseAt(50).?.pos[0]);
-    try testing.expectApproxEqAbs(5, r.poseAt(150).?.pos[0], 1e-9);
-    // across north, not the long way round
-    try testing.expectApproxEqAbs(0, r.poseAt(150).?.yaw, 1e-3);
-    try testing.expectEqual(10, r.poseAt(500).?.pos[0]);
-}
-
-test "a player's pose history keeps the newest" {
-    var r: Remote = .{ .id = protocol.host_id };
-    for (0..40) |i| r.push(@intCast(i), testPose(@floatFromInt(i), 0));
-    try testing.expectEqual(Remote.history, r.count);
-    try testing.expectEqual(39, r.poseAt(1000).?.pos[0]);
-    try testing.expectEqual(40 - Remote.history, r.poseAt(0).?.pos[0]);
-}
-
 /// A player's side of a test game: a world and a game without a window.
 const TestSide = struct {
     world: *World,
@@ -903,6 +1037,10 @@ const TestSide = struct {
     answer_found: ?[3]f64 = null,
     /// what the host said happened to the player
     events: Game.TickEvents = .{},
+    /// on the host: step the world (shades, items) each update, at night
+    step_world: bool = false,
+    /// on a client: take a step (standing still) each update, as a player does
+    keep_stepping: bool = false,
 
     fn init(seed: u64) !TestSide {
         const world = try testing.allocator.create(World);
@@ -987,6 +1125,10 @@ fn runUntil(
     done: anytype,
 ) !void {
     for (0..5000) |_| {
+        if (host_side.step_world) try host_side.game.stepWorld(host_side.world, 0, steps.dt);
+        if (client_side.keep_stepping and client_session.role.client.ready) {
+            try client_side.step(client_session, .{});
+        }
         _ = try host_session.update(host_side);
         if (try client_session.update(client_side) == .ended) return error.Ended;
         host_side.edits = &.{};
@@ -1041,7 +1183,8 @@ test "a joining player gets the host's edits, and edits go both ways" {
         fn check(d: @This()) bool {
             const placed = d.world.getBlock(4, 2 * Chunk.size + 4, 5).? == .lamp;
             const r = d.session.remote(protocol.host_id) orelse return false;
-            return placed and r.count > 0 and r.poses[r.count - 1].pose.pos[0] == 42;
+            const newest = r.poses.newest() orelse return false;
+            return placed and newest.pos[0] == 42;
         }
     }{ .world = cw, .session = client_session });
     try testing.expectEqualStrings("host", client_session.remote(protocol.host_id).?.name());
@@ -1249,6 +1392,18 @@ const TestGame = struct {
         }
     }
 
+    /// A stone floor at y 199 around the column at (0, 0), on both sides.
+    fn floor(self: *TestGame) !void {
+        var x: i32 = -8;
+        while (x <= 8) : (x += 1) {
+            var z: i32 = -8;
+            while (z <= 8) : (z += 1) {
+                try self.host_side.world.setBlock(x, 199, z, .stone);
+                try self.client_side.world.setBlock(x, 199, z, .stone);
+            }
+        }
+    }
+
     /// The client's player in the host's game.
     fn hostsBody(self: *TestGame) *Player {
         return self.host_side.game.registry.get(entities.Body, self.host.players.items[0].entity.?);
@@ -1358,4 +1513,122 @@ test "inventory clicks are predicted, and the host agrees" {
     try testing.expectEqual(10, t.hostsSeat().cursor.count);
     try testing.expectEqual(10, t.client_side.game.seatConst().cursor.count);
     try testing.expectEqual(.inventory, t.client_side.game.seatConst().screen.?);
+}
+
+test "a shade on the host chases and hurts a joined player, who sees it" {
+    var t: TestGame = undefined;
+    try t.start(false);
+    defer t.deinit();
+    try t.floor();
+    t.host_side.game.setPeaceful(false);
+    const host_game = t.host_side.game;
+    _ = try host_game.mobs.spawn(&host_game.registry, .{ 3.5, 200, 0.5 });
+    t.host_side.step_world = true;
+    t.client_side.keep_stepping = true;
+    try t.run(struct {
+        side: *TestSide,
+        fn check(d: @This()) bool {
+            return d.side.game.healthConst().points < Game.max_health;
+        }
+    }{ .side = &t.client_side });
+    try testing.expect(t.client_side.events.hurt);
+    try testing.expectEqual(1, Mobs.count(&t.client_side.game.registry));
+    // drawn where the host has it, a moment ago
+    t.client.placeMirrors(t.client_side.game, 0.016);
+    var it = t.client_side.game.registry.view(.{ entities.Body, entities.Shade });
+    const shade = it.next().?;
+    const there = t.client_side.game.registry.get(entities.Body, shade).motion.position;
+    try testing.expect(@abs(there[1] - 200) < 2);
+}
+
+test "a joined player picks up the host's items, and sees what they throw" {
+    var t: TestGame = undefined;
+    try t.start(false);
+    defer t.deinit();
+    try t.floor();
+    const host_game = t.host_side.game;
+    _ = try Items.spawn(&host_game.registry, .of(.planks, 4), .{ 0.5, 200, 0.5 }, .{ 0, 0, 0 }, 0.5);
+    t.host_side.step_world = true;
+    t.client_side.keep_stepping = true;
+    try t.run(struct {
+        side: *TestSide,
+        fn check(d: @This()) bool {
+            return d.side.game.seatConst().inventory.countOf(.planks) == 4;
+        }
+    }{ .side = &t.client_side });
+    try testing.expect(t.client_side.events.picked);
+    try testing.expectEqual(0, Items.count(&host_game.registry));
+
+    // one thrown: it lies on the host's floor, and the client sees it there
+    t.client_side.keep_stepping = false;
+    var throw: game_input.TickInput = .{ .yaw = 90 };
+    _ = throw.add(.throw);
+    try t.client_side.step(t.client, throw);
+    try t.run(struct {
+        side: *TestSide,
+        fn check(d: @This()) bool {
+            return Items.count(&d.side.game.registry) == 1;
+        }
+    }{ .side = &t.client_side });
+    try testing.expectEqual(1, Items.count(&host_game.registry));
+    try testing.expectEqual(3, t.hostsSeat().inventory.countOf(.planks));
+}
+
+test "two players fill one chest, and both see what's in it" {
+    var t: TestGame = undefined;
+    try t.start(false);
+    defer t.deinit();
+    try t.floor();
+    const host_game = t.host_side.game;
+    // a chest in the floor, under the client's feet
+    try t.host_side.world.setBlock(0, 199, 0, .chest);
+    try t.client_side.world.setBlock(0, 199, 0, .chest);
+    try host_game.containers.create(&host_game.registry, .{ 0, 199, 0 }, .chest);
+    t.hostsSeat().inventory.slots[0] = .of(.planks, 10);
+
+    var open: game_input.TickInput = .{ .pitch = -90 };
+    _ = open.add(.place);
+    try t.client_side.step(t.client, open);
+    var put: game_input.TickInput = .{ .pitch = -90 };
+    _ = put.add(.{ .click_slot = .{ .slot = .{ .inventory = 0 }, .button = .left, .shift = true } });
+    try t.client_side.step(t.client, put);
+    try t.settle();
+    try testing.expectEqual(.chest, t.client_side.game.seatConst().screen.?);
+    const in_chest = Containers.slots(&host_game.registry, host_game.containers.get(.{ 0, 199, 0 }).?);
+    try testing.expectEqual(10, in_chest[0].count);
+    try testing.expectEqual(10, t.client_side.game.containerSlots()[0].count);
+
+    // the host puts something in too: the client sees it with the chest open
+    in_chest[1] = .of(.coal, 3);
+    t.host.players.items[0].you_due = true;
+    try t.settle();
+    try testing.expectEqual(ItemId.coal, t.client_side.game.containerSlots()[1].item);
+}
+
+test "what a player is near comes in parts, and what's gone goes" {
+    var t: TestGame = undefined;
+    try t.start(true);
+    defer t.deinit();
+    const host_game = t.host_side.game;
+    var items: [40]Entity = undefined;
+    for (&items, 0..) |*e, i| e.* = try Items.spawn(
+        &host_game.registry,
+        .of(.planks, 1),
+        .{ @floatFromInt(i), 200, 10 },
+        .{ 0, 0, 0 },
+        Items.lifetime,
+    );
+    // and one too far away to be sent
+    _ = try Items.spawn(&host_game.registry, .of(.planks, 1), .{ 500, 200, 0 }, .{ 0, 0, 0 }, 0);
+    const counted = struct {
+        side: *TestSide,
+        want: usize,
+        fn check(d: @This()) bool {
+            return Items.count(&d.side.game.registry) == d.want;
+        }
+    };
+    try t.run(counted{ .side = &t.client_side, .want = 40 });
+    for (items[0..10]) |e| host_game.registry.destroy(e);
+    try t.run(counted{ .side = &t.client_side, .want = 30 });
+    try testing.expectEqual(30, t.client.role.client.mirrors.count());
 }

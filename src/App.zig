@@ -2053,6 +2053,9 @@ pub fn iterate(self: *App) !bool {
             @memcpy(reason, session.endReason()[0..reason.len]);
             try self.leaveGame(if (self.in_world) .title else .join, now_ns);
             menu.setNotice("Disconnected: {s}", .{reason});
+        } else if (!session.isHost()) {
+            // the host's shades and dropped items, where they were a moment ago
+            session.placeMirrors(game, @min(dt_ms, 250) / 1000);
         }
     }
 

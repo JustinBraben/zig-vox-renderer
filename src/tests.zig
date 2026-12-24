@@ -23,6 +23,7 @@ test {
     _ = @import("gfx/texture_pack.zig");
     _ = @import("net/figures.zig");
     _ = @import("net/steps.zig");
+    _ = @import("net/history.zig");
     _ = @import("ui.zig").hud;
     _ = @import("ui.zig").inventory_screen;
     _ = @import("ui.zig").CommandLine;

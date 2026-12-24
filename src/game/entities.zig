@@ -7,6 +7,7 @@
 //!   around something (Mobs.zig)
 //! - dropped items: `Item` + `Lifetime` (Items.zig)
 //! - chests: `Chest`, and furnaces: `Furnace`, found by block position (Containers.zig)
+//! - in a joined game, the host's shades and dropped items, each with a `Mirrored`
 //!
 //! A view of `Body` alone walks the player and the shades; a shade is told apart by
 //! its `Shade`.
@@ -14,6 +15,7 @@
 const ecs = @import("../ecs.zig");
 const Player = @import("../Player.zig");
 const Containers = @import("Containers.zig");
+const history = @import("../net/history.zig");
 
 pub const Entity = ecs.Entity;
 
@@ -27,6 +29,30 @@ pub const Chest = Containers.Chest;
 pub const Furnace = Containers.Furnace;
 /// A player's mode, inventory and open screen (Game.zig).
 pub const Seat = @import("Game.zig").Seat;
+
+/// In a joined game, a shade or dropped item the host has: where it was heard to be, to
+/// put it where it was a moment ago each frame (net/Session.zig). Nothing else moves it.
+pub const Mirrored = struct {
+    /// its entity in the host's game
+    id: Entity,
+    /// the last look round (`protocol.Entities.seq`) it was in
+    seq: u32,
+    poses: Poses = .{},
+
+    pub const Glimpse = struct {
+        pos: [3]f64,
+        yaw: f32,
+    };
+
+    pub const Poses = history.History(Glimpse, 8, lerp);
+
+    fn lerp(a: Glimpse, b: Glimpse, t: f32) Glimpse {
+        return .{
+            .pos = history.lerpPos(a.pos, b.pos, t),
+            .yaw = history.lerpYaw(a.yaw, b.yaw, t),
+        };
+    }
+};
 
 /// Health points out of `max`, and the red flash and stagger after being hurt.
 pub const Health = struct {
@@ -109,4 +135,5 @@ pub const Registry = ecs.Registry(.{
     Chest,
     Furnace,
     Seat,
+    Mirrored,
 });
