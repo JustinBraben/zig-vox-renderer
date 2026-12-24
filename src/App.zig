@@ -87,7 +87,7 @@ const frames_in_flight = 2;
 /// the smallest the mesh arena starts at
 const min_arena_bytes = 64 << 20;
 /// kept free of chunk meshes, for the distant terrain
-const arena_reserve_vertices = 2 * 1024 * 1024;
+const arena_reserve_quads = 512 * 1024;
 /// frames between looks at how much memory there is
 const memory_poll_frames = 60;
 /// player physics rate
@@ -564,11 +564,11 @@ pub fn init(
         gpa,
         device,
         memory,
-        self.arenaVertices(),
+        self.arenaQuads(),
         frames_in_flight,
     );
     errdefer self.arena.deinit();
-    self.arena.reserve = arena_reserve_vertices;
+    self.arena.reserve = arena_reserve_quads;
     self.logViewLimit();
 
     self.world = try World.init(gpa, io, self.settings.seed);
@@ -2335,7 +2335,7 @@ pub fn iterate(self: *App) !bool {
     // queue the chunk draws, and cull them on the GPU when it can
     const gpu_cull = self.ctx.multi_draw_indirect;
     const frustum: ?math.Frustum = if (settings.frustum_culling) .fromViewProj(view_proj) else null;
-    self.voxel.begin(frame_index);
+    self.voxel.begin(frame_index, &self.arena);
     // near to far, so the chunks fill the depth buffer before the distant terrain
     world.draw(
         &self.voxel,
@@ -3604,17 +3604,17 @@ fn machine(self: *const App, arena_bytes: u64) ViewLimit.Machine {
     };
 }
 
-/// The mesh arena's size, in vertices, for the distance drawn.
-fn arenaVertices(self: *const App) u32 {
+/// The mesh arena's size, in quads, for the distance drawn.
+fn arenaQuads(self: *const App) u32 {
     const view = &self.view_limit;
     const need = ViewLimit.meshNeed(view.drawn, view.column_bytes) +
-        arena_reserve_vertices * @sizeOf(MeshArena.Vertex);
+        arena_reserve_quads * @sizeOf(MeshArena.Quad);
     const bytes = @max(@min(need, view.machine.mesh_bytes), min_arena_bytes);
-    return @intCast(bytes / @sizeOf(MeshArena.Vertex));
+    return @intCast(bytes / @sizeOf(MeshArena.Quad));
 }
 
 fn arenaBytes(self: *const App) u64 {
-    return @as(u64, self.arena.capacity) * @sizeOf(MeshArena.Vertex);
+    return @as(u64, self.arena.capacity) * @sizeOf(MeshArena.Quad);
 }
 
 fn logViewLimit(self: *const App) void {
@@ -3637,10 +3637,10 @@ fn fitView(self: *App, camera_pos: @Vector(3, f64)) !void {
     if (!self.arena.growing() and self.frame_counter % memory_poll_frames == 0) {
         const columns: u64 = @intCast((2 * view.drawn + 1) * (2 * view.drawn + 1));
         // a few columns say little
-        const measured = settled and stats.range_vertices > 0 and view.drawn >= 4;
+        const measured = settled and stats.range_quads > 0 and view.drawn >= 4;
         view.measure(
             self.machine(self.arenaBytes()),
-            if (measured) stats.range_vertices * @sizeOf(MeshArena.Vertex) / columns else null,
+            if (measured) stats.range_quads * @sizeOf(MeshArena.Quad) / columns else null,
         );
     }
     const waiting = stats.arena_full or self.lod.stats.arena_full;
@@ -3655,7 +3655,7 @@ fn fitView(self: *App, camera_pos: @Vector(3, f64)) !void {
         .column = .{ pos.x, pos.z },
         .out_of_room = out_of_room,
         .settled = settled,
-        .used = @as(u64, self.arena.used + self.arena.reserve) * @sizeOf(MeshArena.Vertex),
+        .used = @as(u64, self.arena.used + self.arena.reserve) * @sizeOf(MeshArena.Quad),
     });
     if (view.drawn < before) log.info(
         "no room for more meshes in {d} MiB: drawing {d} of {d} chunks",
@@ -3667,16 +3667,16 @@ fn fitView(self: *App, camera_pos: @Vector(3, f64)) !void {
 /// false when the memory for a useful step isn't there.
 fn growArena(self: *App) !bool {
     const capacity = self.arena.capacity;
-    const most = self.view_limit.machine.mesh_bytes / @sizeOf(MeshArena.Vertex);
+    const most = self.view_limit.machine.mesh_bytes / @sizeOf(MeshArena.Quad);
     const larger: u32 = @intCast(@min(
-        @max(@as(u64, capacity) + capacity / 2, self.arenaVertices()),
+        @max(@as(u64, capacity) + capacity / 2, self.arenaQuads()),
         most,
     ));
     // not worth copying everything for a few percent
     if (larger < capacity + capacity / 16) return false;
     if (!try self.arena.grow(larger, self.frame_counter)) {
         log.warn("no GPU memory for a {d} MiB mesh buffer", .{
-            @as(u64, larger) * @sizeOf(MeshArena.Vertex) >> 20,
+            @as(u64, larger) * @sizeOf(MeshArena.Quad) >> 20,
         });
         self.mesh_budget = self.arenaBytes();
         self.view_limit.machine.mesh_bytes = self.arenaBytes();

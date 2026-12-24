@@ -18,10 +18,10 @@ const ViewLimit = @This();
 const mib = 1 << 20;
 
 /// The meshes of a chunk column, in bytes, until the world has been measured. Default
-/// terrain takes about 0.5 MiB (`zig build bench-cpu`); this leaves some room.
-pub const typical_column_bytes = 576 * 1024;
+/// terrain takes about 190 KiB (`zig build bench-cpu`); this leaves some room.
+pub const typical_column_bytes = 216 * 1024;
 /// The distant terrain's tiles at the default settings, with room to spare.
-pub const lod_bytes = 48 * mib;
+pub const lod_bytes = 18 * mib;
 /// The blocks and light of a chunk column in system memory: about 0.3 MiB (`bench-cpu`),
 /// with room to spare.
 pub const column_ram_bytes = 448 * 1024;
@@ -61,8 +61,8 @@ pub fn meshBytes(gpu: Gpu) u64 {
     const others = gpu.usage -| gpu.arena;
     const available = gpu.budget -| others -| headroom;
     const reachable = @max(gpu.arena, available -| gpu.arena);
-    // vertex offsets in a draw are signed 32-bit, and vertices are 8 bytes
-    const most = @min(gpu.max_buffer, (1 << 31) * 8 - 8);
+    // vertex offsets in a draw are signed 32-bit, and each mesh quad (12 bytes) takes 4
+    const most = @min(gpu.max_buffer, (1 << 29) * 12 - 12);
     return @min(reachable, most, gpu.cap orelse most);
 }
 
@@ -199,7 +199,8 @@ test "more memory never means a shorter distance, and the estimate fits" {
         if (r > min_distance) {
             try testing.expect(meshNeed(r, typical_column_bytes) <= machine.mesh_bytes);
         }
-        try testing.expect(meshNeed(r + 1, typical_column_bytes) > machine.mesh_bytes);
+        // one more doesn't fit, unless it's as far as is estimated
+        if (r < max_distance) try testing.expect(meshNeed(r + 1, typical_column_bytes) > machine.mesh_bytes);
         last = r;
     }
 }

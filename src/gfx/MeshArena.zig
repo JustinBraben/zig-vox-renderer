@@ -1,5 +1,6 @@
-//! One big device-local vertex buffer that chunk meshes are sub-allocated from,
-//! plus a shared quad index buffer.
+//! One big device-local buffer of `Quad`s that chunk meshes are sub-allocated from,
+//! plus a shared quad index buffer. voxel.vert reads the quads as a storage buffer and
+//! builds each one's 4 corners: index `4q + c` is corner `c` of quad `q`. Ranges count quads.
 //!
 //! Meshes are written to a host-visible staging buffer per frame in flight and copied
 //! into place by `recordUploads` at the start of the frame. Freed ranges are only
@@ -23,15 +24,15 @@ const Buffer = @import("Buffer.zig");
 const mesher = @import("../world.zig").mesher;
 const Chunk = @import("../world.zig").Chunk;
 
-pub const Vertex = mesher.Vertex;
+pub const Quad = mesher.Quad;
 pub const Range = Chunk.MeshRange;
 
 /// Worst case for a 32³ chunk is a 3D checkerboard: half the blocks with 6 open faces.
 pub const max_quads_per_chunk = Chunk.volume / 2 * 6;
 
-/// Vertices one frame can upload (16 MiB of staging per frame in flight); more than
-/// the worst-case chunk.
-pub const staging_vertices = 2 * 1024 * 1024;
+/// Quads one frame can upload (6 MiB of staging per frame in flight); more than the
+/// worst-case chunk.
+pub const staging_quads = 512 * 1024;
 
 const MeshArena = @This();
 
@@ -40,7 +41,7 @@ allocator: Allocator,
 gpu: ?Gpu,
 capacity: u32,
 used: u32 = 0,
-/// vertices the chunk meshes leave free (`fits`), for the distant terrain
+/// quads the chunk meshes leave free (`fits`), for the distant terrain
 reserve: u32 = 0,
 /// the buffer before the last `grow`, until no frame uses it
 outgrown: ?Outgrown = null,
@@ -56,7 +57,7 @@ slot: usize = 0,
 pub const Gpu = struct {
     device: vk.DeviceProxy,
     memory: VkMemory,
-    vertices: Buffer,
+    quads: Buffer,
     indices: Buffer,
 };
 
@@ -75,7 +76,7 @@ const Pending = struct {
 const Staging = struct {
     /// null when headless
     buffer: ?Buffer,
-    /// vertices written this frame
+    /// quads written this frame
     used: u32 = 0,
     copies: std.ArrayList(vk.BufferCopy) = .empty,
 };
@@ -84,11 +85,11 @@ pub fn init(
     allocator: Allocator,
     device: vk.DeviceProxy,
     memory: VkMemory,
-    vertex_capacity: u32,
+    capacity: u32,
     frames_in_flight: u64,
 ) !MeshArena {
-    var vertices = try vertexBuffer(device, memory, vertex_capacity);
-    errdefer vertices.deinit();
+    var quads = try quadBuffer(device, memory, capacity);
+    errdefer quads.deinit();
 
     const staging = try allocator.alloc(Staging, frames_in_flight);
     errdefer allocator.free(staging);
@@ -98,7 +99,7 @@ pub fn init(
         s.* = .{ .buffer = try Buffer.init(
             device,
             memory,
-            staging_vertices * @sizeOf(Vertex),
+            staging_quads * @sizeOf(Quad),
             .{ .transfer_src = true },
             .host_visible,
         ) };
@@ -123,24 +124,24 @@ pub fn init(
         .gpu = .{
             .device = device,
             .memory = memory,
-            .vertices = vertices,
+            .quads = quads,
             .indices = indices,
         },
-        .capacity = vertex_capacity,
+        .capacity = capacity,
         .frames_in_flight = frames_in_flight,
         .staging = staging,
     };
-    try self.free_list.append(allocator, .{ .first = 0, .count = vertex_capacity });
+    try self.free_list.append(allocator, .{ .first = 0, .count = capacity });
     return self;
 }
 
-fn vertexBuffer(device: vk.DeviceProxy, memory: VkMemory, capacity: u32) !Buffer {
+fn quadBuffer(device: vk.DeviceProxy, memory: VkMemory, capacity: u32) !Buffer {
     return .init(
         device,
         memory,
-        @as(vk.DeviceSize, capacity) * @sizeOf(Vertex),
+        @as(vk.DeviceSize, capacity) * @sizeOf(Quad),
         .{
-            .vertex_buffer = true,
+            .storage_buffer = true,
             .transfer_src = true,
             .transfer_dst = true,
         },
@@ -151,7 +152,7 @@ fn vertexBuffer(device: vk.DeviceProxy, memory: VkMemory, capacity: u32) !Buffer
 /// An arena without buffers, for loading the world without a GPU.
 pub fn initHeadless(
     allocator: Allocator,
-    vertex_capacity: u32,
+    capacity: u32,
     frames_in_flight: u64,
 ) !MeshArena {
     const staging = try allocator.alloc(Staging, frames_in_flight);
@@ -160,11 +161,11 @@ pub fn initHeadless(
     var self: MeshArena = .{
         .allocator = allocator,
         .gpu = null,
-        .capacity = vertex_capacity,
+        .capacity = capacity,
         .frames_in_flight = frames_in_flight,
         .staging = staging,
     };
-    try self.free_list.append(allocator, .{ .first = 0, .count = vertex_capacity });
+    try self.free_list.append(allocator, .{ .first = 0, .count = capacity });
     return self;
 }
 
@@ -178,18 +179,18 @@ pub fn deinit(self: *MeshArena) void {
     self.allocator.free(self.staging);
     if (self.outgrown) |*old| old.buffer.deinit();
     if (self.gpu) |*gpu| {
-        gpu.vertices.deinit();
+        gpu.quads.deinit();
         gpu.indices.deinit();
     }
 }
 
-/// Whether this frame can still upload `count` more vertices.
+/// Whether this frame can still upload `count` more quads.
 pub fn canStage(self: *const MeshArena, count: usize) bool {
-    return self.staging[self.slot].used + count <= staging_vertices;
+    return self.staging[self.slot].used + count <= staging_quads;
 }
 
-/// Whether meshes of `first` and then `second` vertices (either may be 0) can both be
-/// uploaded, leaving `keep` vertices free.
+/// Whether meshes of `first` and then `second` quads (either may be 0) can both be
+/// uploaded, leaving `keep` quads free.
 pub fn fits(self: *const MeshArena, first: usize, second: usize, keep: u32) bool {
     if (first + second == 0) return true;
     if (self.used + first + second + keep > self.capacity) return false;
@@ -215,7 +216,7 @@ pub fn fits(self: *const MeshArena, first: usize, second: usize, keep: u32) bool
 
 /// Whether the free space is down to about what one frame can upload.
 pub fn low(self: *const MeshArena) bool {
-    return self.capacity - self.used < staging_vertices + self.reserve;
+    return self.capacity - self.used < staging_quads + self.reserve;
 }
 
 /// Whether the buffer before the last `grow` still takes up memory.
@@ -223,19 +224,19 @@ pub fn growing(self: *const MeshArena) bool {
     return self.outgrown != null;
 }
 
-/// Makes room for `capacity` vertices, as of `frame`, whose `recordUploads` is still to
+/// Makes room for `capacity` quads, as of `frame`, whose `recordUploads` is still to
 /// come. Returns false, changing nothing, when the GPU has no memory for it. Not while
 /// `growing`.
 pub fn grow(self: *MeshArena, capacity: u32, frame: u64) !bool {
     std.debug.assert(capacity > self.capacity and !self.growing());
     try self.free_list.ensureUnusedCapacity(self.allocator, 1);
     if (self.gpu) |*gpu| {
-        const larger = vertexBuffer(gpu.device, gpu.memory, capacity) catch |err| switch (err) {
+        const larger = quadBuffer(gpu.device, gpu.memory, capacity) catch |err| switch (err) {
             error.OutOfDeviceMemory, error.OutOfHostMemory => return false,
             else => return err,
         };
-        self.outgrown = .{ .buffer = gpu.vertices, .frame = frame };
-        gpu.vertices = larger;
+        self.outgrown = .{ .buffer = gpu.quads, .frame = frame };
+        gpu.quads = larger;
     }
     const added: Range = .{ .first = self.capacity, .count = capacity - self.capacity };
     const holes = self.free_list.items;
@@ -250,8 +251,8 @@ pub fn grow(self: *MeshArena, capacity: u32, frame: u64) !bool {
 
 /// Allocates a range for `data` and stages it to be copied there by `recordUploads`
 /// (`canStage` must allow it). Returns null when the arena is full.
-pub fn upload(self: *MeshArena, data: []const Vertex) !?Range {
-    std.debug.assert(data.len > 0 and data.len <= max_quads_per_chunk * 4);
+pub fn upload(self: *MeshArena, data: []const Quad) !?Range {
+    std.debug.assert(data.len > 0 and data.len <= max_quads_per_chunk);
     std.debug.assert(self.canStage(data.len));
     const count: u32 = @intCast(data.len);
     const s = &self.staging[self.slot];
@@ -265,11 +266,11 @@ pub fn upload(self: *MeshArena, data: []const Vertex) !?Range {
         self.used += count;
         defer s.used += count;
         const buffer = s.buffer orelse return range;
-        @memcpy(buffer.slice(Vertex)[s.used..][0..count], data);
+        @memcpy(buffer.slice(Quad)[s.used..][0..count], data);
         s.copies.appendAssumeCapacity(.{
-            .src_offset = @as(vk.DeviceSize, s.used) * @sizeOf(Vertex),
-            .dst_offset = @as(vk.DeviceSize, range.first) * @sizeOf(Vertex),
-            .size = @as(vk.DeviceSize, count) * @sizeOf(Vertex),
+            .src_offset = @as(vk.DeviceSize, s.used) * @sizeOf(Quad),
+            .dst_offset = @as(vk.DeviceSize, range.first) * @sizeOf(Quad),
+            .size = @as(vk.DeviceSize, count) * @sizeOf(Quad),
         });
         return range;
     }
@@ -287,7 +288,7 @@ pub fn recordUploads(self: *MeshArena, cmd: vk.CommandBuffer) void {
         const old = &self.outgrown.?;
         // the last frames' uploads into the old buffer, before reading it
         transferBarrier(gpu.device, cmd);
-        gpu.device.cmdCopyBuffer(cmd, old.buffer.handle, gpu.vertices.handle, &.{.{
+        gpu.device.cmdCopyBuffer(cmd, old.buffer.handle, gpu.quads.handle, &.{.{
             .src_offset = 0,
             .dst_offset = 0,
             .size = old.buffer.size,
@@ -296,14 +297,14 @@ pub fn recordUploads(self: *MeshArena, cmd: vk.CommandBuffer) void {
         transferBarrier(gpu.device, cmd);
         old.copied = true;
     }
-    if (s.copies.items.len > 0) gpu.device.cmdCopyBuffer(cmd, s.buffer.?.handle, gpu.vertices.handle, s.copies.items);
+    if (s.copies.items.len > 0) gpu.device.cmdCopyBuffer(cmd, s.buffer.?.handle, gpu.quads.handle, s.copies.items);
     gpu.device.cmdPipelineBarrier2(cmd, &.{
         .memory_barrier_count = 1,
         .p_memory_barriers = &.{.{
             .src_stage_mask = .{ .copy = true },
             .src_access_mask = .{ .transfer_write = true },
-            .dst_stage_mask = .{ .vertex_attribute_input = true },
-            .dst_access_mask = .{ .vertex_attribute_read = true },
+            .dst_stage_mask = .{ .vertex_shader = true },
+            .dst_access_mask = .{ .shader_storage_read = true },
         }},
     });
     s.copies.clearRetainingCapacity();

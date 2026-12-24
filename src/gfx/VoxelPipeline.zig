@@ -1,11 +1,12 @@
-//! Voxel pipelines: packed chunk vertices, depth tested (reverse-Z), lit by a
-//! per-frame scene uniform buffer. The solid pass writes depth and alpha-tests cutout
-//! texels; the translucent pass blends over it without writing depth. Its descriptor sets
-//! also hold the block textures (binding 1) and the player skins (binding 2); the sky
-//! pipeline shares them.
+//! Voxel pipelines: chunk meshes of packed quads (`mesher.Quad`), depth tested (reverse-Z),
+//! lit by a per-frame scene uniform buffer. The solid pass writes depth and alpha-tests
+//! cutout texels; the translucent pass blends over it without writing depth. Its descriptor
+//! sets also hold the block textures (binding 1) and the player skins (binding 2), which
+//! the sky pipeline shares, and for voxel.vert the mesh arena's quads (binding 3) and each
+//! block's colors and texture layers (binding 4, `mesher.materials`).
 //!
 //! Chunk draws are queued per frame: each one's origin goes into a per-instance vertex
-//! buffer (vertex binding 1, picked by the draw's firstInstance) and its draw command into
+//! buffer (vertex binding 0, picked by the draw's firstInstance) and its draw command into
 //! an indirect buffer, so `drawBatch` records a whole batch as one multi-draw indirect.
 //! Between queueing and drawing, CullPipeline can zero the instance counts of the draws
 //! that can't be seen.
@@ -20,6 +21,7 @@ const MeshArena = @import("MeshArena.zig");
 const Texture = @import("Texture.zig");
 const Assets = @import("../Assets.zig");
 const math = @import("../math.zig");
+const mesher = @import("../world.zig").mesher;
 
 const VoxelPipeline = @This();
 
@@ -82,6 +84,10 @@ draw_buffers: [max_frames]Buffer = undefined,
 /// `vk.DrawIndexedIndirectCommand` per queued draw
 indirect_buffers: [max_frames]Buffer = undefined,
 descriptor_sets: [max_frames]vk.DescriptorSet = undefined,
+/// the mesh arena's buffer each frame's descriptor set points at (binding 3)
+mesh_buffers: [max_frames]vk.Buffer = @splat(.null),
+/// `mesher.materials` (binding 4)
+materials: Buffer,
 frame_count: usize,
 multi_draw_indirect: bool,
 /// the frame whose buffers `queue` writes to, set by `begin`
@@ -105,7 +111,7 @@ pub fn init(
     std.debug.assert(frame_count <= max_frames);
 
     const set_layout = try device.createDescriptorSetLayout(&.{
-        .binding_count = 3,
+        .binding_count = 5,
         .p_bindings = &.{
             .{
                 .binding = 0,
@@ -124,6 +130,18 @@ pub fn init(
                 .descriptor_type = .combined_image_sampler,
                 .descriptor_count = 1,
                 .stage_flags = .{ .fragment = true },
+            },
+            .{
+                .binding = 3,
+                .descriptor_type = .storage_buffer,
+                .descriptor_count = 1,
+                .stage_flags = .{ .vertex = true },
+            },
+            .{
+                .binding = 4,
+                .descriptor_type = .storage_buffer,
+                .descriptor_count = 1,
+                .stage_flags = .{ .vertex = true },
             },
         },
     }, null);
@@ -149,13 +167,24 @@ pub fn init(
 
     const descriptor_pool = try device.createDescriptorPool(&.{
         .max_sets = @intCast(frame_count),
-        .pool_size_count = 2,
+        .pool_size_count = 3,
         .p_pool_sizes = &.{
             .{ .type = .uniform_buffer, .descriptor_count = @intCast(frame_count) },
             .{ .type = .combined_image_sampler, .descriptor_count = @intCast(frame_count * 2) },
+            .{ .type = .storage_buffer, .descriptor_count = @intCast(frame_count * 2) },
         },
     }, null);
     errdefer device.destroyDescriptorPool(descriptor_pool, null);
+
+    var materials = try Buffer.init(
+        device,
+        memory,
+        @sizeOf(@TypeOf(mesher.materials)),
+        .{ .storage_buffer = true },
+        .host_visible,
+    );
+    errdefer materials.deinit();
+    materials.slice(@TypeOf(mesher.materials))[0] = mesher.materials;
 
     var self: VoxelPipeline = .{
         .device = device,
@@ -163,6 +192,7 @@ pub fn init(
         .descriptor_pool = descriptor_pool,
         .layout = layout,
         .pipelines = .init(.{ .solid = solid, .translucent = translucent }),
+        .materials = materials,
         .frame_count = frame_count,
         .multi_draw_indirect = multi_draw_indirect,
     };
@@ -216,6 +246,11 @@ pub fn init(
                 }},
                 .p_texel_buffer_view = &.{},
             },
+            storageWrite(self.descriptor_sets[i], 4, &.{
+                .buffer = materials.handle,
+                .offset = 0,
+                .range = vk.WHOLE_SIZE,
+            }),
         }, &.{});
     }
     self.setTextures(blocks, skins);
@@ -245,6 +280,23 @@ fn imageInfo(texture: *const Texture) vk.DescriptorImageInfo {
         .sampler = texture.sampler,
         .image_view = texture.view,
         .image_layout = .shader_read_only_optimal,
+    };
+}
+
+fn storageWrite(
+    set: vk.DescriptorSet,
+    binding: u32,
+    info: *const vk.DescriptorBufferInfo,
+) vk.WriteDescriptorSet {
+    return .{
+        .dst_set = set,
+        .dst_binding = binding,
+        .dst_array_element = 0,
+        .descriptor_count = 1,
+        .descriptor_type = .storage_buffer,
+        .p_image_info = &.{},
+        .p_buffer_info = info[0..1],
+        .p_texel_buffer_view = &.{},
     };
 }
 
@@ -296,6 +348,7 @@ fn deinitFrameBuffers(self: *VoxelPipeline, frame: usize) void {
 
 pub fn deinit(self: *VoxelPipeline) void {
     for (0..self.frame_count) |i| self.deinitFrameBuffers(i);
+    self.materials.deinit();
     self.device.destroyDescriptorPool(self.descriptor_pool, null);
     for (self.pipelines.values) |pipeline| self.device.destroyPipeline(pipeline, null);
     self.device.destroyPipelineLayout(self.layout, null);
@@ -307,8 +360,19 @@ pub fn setScene(self: *VoxelPipeline, frame: usize, scene: Scene) void {
     self.scene_buffers[frame].slice(Scene)[0] = scene;
 }
 
-/// Starts `frame`'s draw queue (whose previous use must have completed).
-pub fn begin(self: *VoxelPipeline, frame: usize) void {
+/// Starts `frame`'s draw queue (whose previous use must have completed), drawing from
+/// `arena`'s buffer: the one it has now, which `grow` may have replaced since that
+/// frame's last use.
+pub fn begin(self: *VoxelPipeline, frame: usize, arena: *const MeshArena) void {
+    const quads = arena.gpu.?.quads.handle;
+    if (self.mesh_buffers[frame] != quads) {
+        self.device.updateDescriptorSets(&.{storageWrite(self.descriptor_sets[frame], 3, &.{
+            .buffer = quads,
+            .offset = 0,
+            .range = vk.WHOLE_SIZE,
+        })}, &.{});
+        self.mesh_buffers[frame] = quads;
+    }
     self.frame = frame;
     self.queued = 0;
     self.batch_start = 0;
@@ -346,8 +410,8 @@ pub fn bind(
     device.cmdBindVertexBuffers(
         cmd,
         0,
-        &.{ arena.gpu.?.vertices.handle, self.draw_buffers[frame].handle },
-        &.{ 0, 0 },
+        &.{self.draw_buffers[frame].handle},
+        &.{0},
     );
     device.cmdBindIndexBuffer(cmd, arena.gpu.?.indices.handle, 0, .uint32);
 }
@@ -369,10 +433,11 @@ pub fn queue(
         .size = .{ size[0], size[1], size[2], 0 },
     };
     self.indirect_buffers[self.frame].slice(vk.DrawIndexedIndirectCommand)[i] = .{
-        .index_count = range.count / 4 * 6,
+        .index_count = range.count * 6,
         .instance_count = 1,
         .first_index = 0,
-        .vertex_offset = @intCast(range.first),
+        // so voxel.vert's gl_VertexIndex / 4 is the quad in the arena
+        .vertex_offset = @intCast(range.first * 4),
         .first_instance = i,
     };
     self.queued += 1;
@@ -462,37 +527,21 @@ fn createPipeline(
                 },
             },
         },
+        // the quads come from binding 3, by gl_VertexIndex
         .p_vertex_input_state = &.{
-            .vertex_binding_description_count = 2,
+            .vertex_binding_description_count = 1,
             .p_vertex_binding_descriptions = &.{
                 .{
                     .binding = 0,
-                    .stride = @sizeOf(MeshArena.Vertex),
-                    .input_rate = .vertex,
-                },
-                .{
-                    .binding = 1,
                     .stride = @sizeOf(Draw),
                     .input_rate = .instance,
                 },
             },
-            .vertex_attribute_description_count = 3,
+            .vertex_attribute_description_count = 1,
             .p_vertex_attribute_descriptions = &.{
                 .{
                     .location = 0,
                     .binding = 0,
-                    .format = .r32_uint,
-                    .offset = @offsetOf(MeshArena.Vertex, "data"),
-                },
-                .{
-                    .location = 1,
-                    .binding = 0,
-                    .format = .r32_uint,
-                    .offset = @offsetOf(MeshArena.Vertex, "color"),
-                },
-                .{
-                    .location = 2,
-                    .binding = 1,
                     .format = .r32g32b32a32_sfloat,
                     .offset = @offsetOf(Draw, "origin"),
                 },

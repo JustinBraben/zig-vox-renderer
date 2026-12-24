@@ -18,7 +18,7 @@ const time = @import("../time.zig");
 
 const seed = 1337;
 /// enough for every scenario's meshes
-const arena_vertices = 64 * 1024 * 1024;
+const arena_quads = 16 * 1024 * 1024;
 const frames_in_flight = 2;
 /// fixed, so the numbers don't follow the machine's `LoadSpeed` tier
 const gen_budget = 64;
@@ -181,7 +181,7 @@ fn settle(
 /// Render distance 4 with no workers: every chunk generated and meshed on this thread,
 /// the steadiest numbers there are.
 fn loadSingleThread(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
-    var arena = try MeshArena.initHeadless(gpa, arena_vertices, frames_in_flight);
+    var arena = try MeshArena.initHeadless(gpa, arena_quads, frames_in_flight);
     defer arena.deinit();
     var world = try World.init(gpa, io, seed);
     defer world.deinit();
@@ -233,7 +233,7 @@ fn findWays(gpa: std.mem.Allocator, io: std.Io, world: *const World, metrics: *M
 /// figures come from these).
 fn addMemory(metrics: *Metrics, world: *World, arena: *const MeshArena, comptime r: i32) !void {
     const mib = 1 << 20;
-    const mesh_bytes = @as(f64, @floatFromInt(arena.used)) * @sizeOf(MeshArena.Vertex);
+    const mesh_bytes = @as(f64, @floatFromInt(arena.used)) * @sizeOf(MeshArena.Quad);
     var ram_bytes: f64 = 0;
     var it = world.chunks.valueIterator();
     while (it.next()) |c| {
@@ -252,7 +252,7 @@ fn addMemory(metrics: *Metrics, world: *World, arena: *const MeshArena, comptime
 
 /// Render distance 12, only for its memory.
 fn memoryFarther(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
-    var arena = try MeshArena.initHeadless(gpa, arena_vertices, frames_in_flight);
+    var arena = try MeshArena.initHeadless(gpa, arena_quads, frames_in_flight);
     defer arena.deinit();
     var world = try World.init(gpa, io, seed);
     defer world.deinit();
@@ -264,7 +264,7 @@ fn memoryFarther(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
 
 /// Render distance 8 on `workers` workers, as the game loads it.
 fn loadOnWorkers(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
-    var arena = try MeshArena.initHeadless(gpa, arena_vertices, frames_in_flight);
+    var arena = try MeshArena.initHeadless(gpa, arena_quads, frames_in_flight);
     defer arena.deinit();
     var world = try World.init(gpa, io, seed);
     defer world.deinit();
@@ -281,7 +281,7 @@ fn loadOnWorkers(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
 /// frames and waits for the new terrain: the time that takes, and the slowest
 /// main-thread update on the way (a stutter in the game).
 fn flyOnWorkers(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
-    var arena = try MeshArena.initHeadless(gpa, arena_vertices, frames_in_flight);
+    var arena = try MeshArena.initHeadless(gpa, arena_quads, frames_in_flight);
     defer arena.deinit();
     var world = try World.init(gpa, io, seed);
     defer world.deinit();
@@ -308,7 +308,7 @@ fn flyOnWorkers(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
 /// Every distant terrain tile around the origin (the game's defaults), on `workers`
 /// workers, with no voxel chunks to hand over to.
 fn distantTerrain(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void {
-    var arena = try MeshArena.initHeadless(gpa, arena_vertices, frames_in_flight);
+    var arena = try MeshArena.initHeadless(gpa, arena_quads, frames_in_flight);
     defer arena.deinit();
     var world = try World.init(gpa, io, seed);
     defer world.deinit();
@@ -346,13 +346,13 @@ test "median of an odd and an even number of runs" {
 // here rather than in MeshArena.zig: `zig build test` has no Vulkan modules
 test "a headless arena hands out and takes back ranges like the real one" {
     const testing = std.testing;
-    const Vertex = MeshArena.Vertex;
+    const Quad = MeshArena.Quad;
     const Range = MeshArena.Range;
-    const staging_vertices = MeshArena.staging_vertices;
+    const staging_quads = MeshArena.staging_quads;
     var arena = try MeshArena.initHeadless(testing.allocator, 1000, 2);
     defer arena.deinit();
-    var data: [400]Vertex = undefined;
-    @memset(&data, std.mem.zeroes(Vertex));
+    var data: [400]Quad = undefined;
+    @memset(&data, std.mem.zeroes(Quad));
     try arena.retire(0);
     const a = (try arena.upload(&data)).?;
     const b = (try arena.upload(&data)).?;
@@ -368,9 +368,9 @@ test "a headless arena hands out and takes back ranges like the real one" {
     try testing.expectEqual(@as(u32, 800), arena.used);
     try arena.retire(2);
     try testing.expectEqual(@as(u32, 400), arena.used);
-    try testing.expect(arena.canStage(staging_vertices));
+    try testing.expect(arena.canStage(staging_quads));
     try testing.expectEqual(Range{ .first = 0, .count = 400 }, (try arena.upload(&data)).?);
-    try testing.expect(!arena.canStage(staging_vertices));
+    try testing.expect(!arena.canStage(staging_quads));
 }
 
 test "growing a headless arena keeps its ranges and adds room at the end" {
@@ -378,8 +378,8 @@ test "growing a headless arena keeps its ranges and adds room at the end" {
     const Range = MeshArena.Range;
     var arena = try MeshArena.initHeadless(testing.allocator, 1000, 2);
     defer arena.deinit();
-    var data: [400]MeshArena.Vertex = undefined;
-    @memset(&data, std.mem.zeroes(MeshArena.Vertex));
+    var data: [400]MeshArena.Quad = undefined;
+    @memset(&data, std.mem.zeroes(MeshArena.Quad));
     try arena.retire(0);
     const a = (try arena.upload(&data)).?;
     const b = (try arena.upload(&data)).?;
@@ -402,8 +402,8 @@ test "two meshes fit only when both find a hole" {
     const testing = std.testing;
     var arena = try MeshArena.initHeadless(testing.allocator, 1000, 2);
     defer arena.deinit();
-    var data: [300]MeshArena.Vertex = undefined;
-    @memset(&data, std.mem.zeroes(MeshArena.Vertex));
+    var data: [300]MeshArena.Quad = undefined;
+    @memset(&data, std.mem.zeroes(MeshArena.Quad));
     try arena.retire(0);
     const a = (try arena.upload(&data)).?;
     _ = (try arena.upload(&data)).?;

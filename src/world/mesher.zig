@@ -1,9 +1,10 @@
 //! Face-culled chunk meshing with per-vertex ambient occlusion and smooth lighting.
 //!
 //! Input is a padded (32+2)³ block volume and its light: the chunk plus a one-block
-//! border from its neighbors, so faces, AO and light at chunk edges are correct. Output is one quad
-//! (4 vertices) per visible face, drawn with a shared `0,1,2, 2,3,0` index pattern,
-//! split into the solid mesh (opaque and cutout blocks) and the translucent one.
+//! border from its neighbors, so faces, AO and light at chunk edges are correct. Output is one
+//! 12-byte `Quad` per visible face, which voxel.vert turns into its 4 corners (drawn with a
+//! shared `0,1,2, 2,3,0` index pattern), split into the solid mesh (opaque and cutout
+//! blocks) and the translucent one.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -27,36 +28,143 @@ pub fn paddedIndex(x: usize, y: usize, z: usize) usize {
     return x + z * padded_size + y * padded_size * padded_size;
 }
 
-/// 8-byte packed vertex, decoded in voxel.vert.
-///   data:  x:6 y:6 z:6 face:3 ao:2 sky:4 block:4 solid:1   (positions are chunk-local 0..32;
-///          sky and block light 0..15; solid: fill the texture's gaps instead of cutting them out)
-///   color: RGB8 sRGB in the low 24 bits, texture layer in the top 8 (`untextured` = flat color)
-pub const Vertex = extern struct {
-    data: u32,
-    color: u32,
+/// One visible face in 12 bytes. voxel.vert builds its 4 corners from it: corner
+/// `gl_VertexIndex % 4` of quad `gl_VertexIndex / 4`.
+///   words[0]: x:6 y:6 z:6 face:3 rotate:1 back:1 solid:1 block:8
+///     x, y, z: the block the face belongs to (chunk-local 0..31; cells for distant terrain)
+///     face: as `faces` (0..5), or one of a plant's diagonals (`plant_faces`)
+///     rotate: the corners start at the second, so the quad's diagonal runs the other way
+///     back: the corners run backwards (a plant's back side)
+///     solid: fill the texture's gaps instead of cutting them out
+///     block: picks the color and texture layer, `materials[block][face]` (face 0 for plants)
+///   words[1]: per corner (in `corner_uv` order) 8 bits: sky light:4 (the high bits) and
+///     block light:4, as light.zig packs them
+///   words[2]: per corner ao:2 (0 = enclosed, 3 = open); then size u:6 v:6, the face's size
+///     along its `u` and `v` (1 for a block's face; more for distant terrain's runs and
+///     cliffs); flat:1, the block's color with no texture (distant terrain)
+pub const Quad = extern struct {
+    words: [3]u32,
 
-    pub fn init(x: u32, y: u32, z: u32, face: u32, occlusion: u32, color: u32) Vertex {
-        return .{ .data = x | y << 6 | z << 12 | face << 18 | occlusion << 21, .color = color };
+    pub const Fields = struct {
+        pos: [3]u32,
+        face: u32,
+        rotate: bool = false,
+        back: bool = false,
+        solid: bool = false,
+        block: BlockId,
+        /// per corner, as light.zig packs it
+        light: [4]u8 = .{ 0, 0, 0, 0 },
+        ao: [4]u2 = .{ 3, 3, 3, 3 },
+        size: [2]u32 = .{ 1, 1 },
+        flat: bool = false,
+    };
+
+    pub fn init(f: Fields) Quad {
+        var light: u32 = 0;
+        var ao_bits: u32 = 0;
+        for (f.light, f.ao, 0..) |l, a, ci| {
+            light |= @as(u32, l) << @intCast(8 * ci);
+            ao_bits |= @as(u32, a) << @intCast(2 * ci);
+        }
+        return .{ .words = .{
+            f.pos[0] | f.pos[1] << 6 | f.pos[2] << 12 | f.face << face_shift |
+                @as(u32, @intFromBool(f.rotate)) << rotate_shift |
+                @as(u32, @intFromBool(f.back)) << back_shift |
+                @as(u32, @intFromBool(f.solid)) << solid_shift |
+                @as(u32, @backingInt(f.block)) << block_shift,
+            light,
+            ao_bits | (f.size[0] & 63) << size_shift | (f.size[1] & 63) << size_shift + 6 |
+                @as(u32, @intFromBool(f.flat)) << flat_shift,
+        } };
     }
 
-    pub fn ao(self: Vertex) u2 {
-        return @truncate(self.data >> 21);
+    pub fn pos(self: Quad) [3]u32 {
+        const w = self.words[0];
+        return .{ w & 63, (w >> 6) & 63, (w >> 12) & 63 };
     }
 
-    pub fn skyLight(self: Vertex) u4 {
-        return @truncate(self.data >> sky_shift);
+    pub fn face(self: Quad) u3 {
+        return @truncate(self.words[0] >> face_shift);
     }
 
-    pub fn blockLight(self: Vertex) u4 {
-        return @truncate(self.data >> block_light_shift);
+    pub fn rotated(self: Quad) bool {
+        return self.words[0] >> rotate_shift & 1 != 0;
+    }
+
+    pub fn back(self: Quad) bool {
+        return self.words[0] >> back_shift & 1 != 0;
+    }
+
+    pub fn solid(self: Quad) bool {
+        return self.words[0] >> solid_shift & 1 != 0;
+    }
+
+    pub fn block(self: Quad) BlockId {
+        return @fromBackingInt(@as(u8, @truncate(self.words[0] >> block_shift)));
+    }
+
+    pub fn flat(self: Quad) bool {
+        return self.words[2] >> flat_shift & 1 != 0;
+    }
+
+    pub fn size(self: Quad) [2]u32 {
+        return .{ (self.words[2] >> size_shift) & 63, (self.words[2] >> size_shift + 6) & 63 };
+    }
+
+    /// AO of corner `ci` (in `corner_uv` order, as are the light's)
+    pub fn ao(self: Quad, ci: u2) u2 {
+        return @truncate(self.words[2] >> @as(u5, ci) * 2);
+    }
+
+    pub fn skyLight(self: Quad, ci: u2) u4 {
+        return @truncate(self.words[1] >> @as(u5, ci) * 8 + 4);
+    }
+
+    pub fn blockLight(self: Quad, ci: u2) u4 {
+        return @truncate(self.words[1] >> @as(u5, ci) * 8);
+    }
+
+    /// The corner that vertex `i` (0..3) of the quad is, as voxel.vert picks it.
+    pub fn cornerIndex(self: Quad, i: u2) u2 {
+        return if (self.back()) 3 - i else i +% @intFromBool(self.rotated());
+    }
+
+    /// Where vertex `i` is, in mesh units, as voxel.vert puts it.
+    pub fn corner(self: Quad, i: u2) [3]u32 {
+        const f = self.face();
+        const ci = self.cornerIndex(i);
+        const uv = corner_uv[ci];
+        const sz = self.size();
+        var p = self.pos();
+        for (&p, corner_offsets[f][ci], quad_axes[f][0], quad_axes[f][1]) |*c, offset, u, v| {
+            // wrapping like the shader's uint math: a size of 0 flattens the face
+            c.* +%= offset +% u *% @as(u32, @intCast(uv[0])) *% (sz[0] -% 1) +%
+                v *% @as(u32, @intCast(uv[1])) *% (sz[1] -% 1);
+        }
+        return p;
+    }
+
+    /// The color word voxel.vert reads for it: RGB8 sRGB in the low 24 bits, the texture
+    /// layer in the top 8 (`untextured` for a flat color).
+    pub fn color(self: Quad) u32 {
+        const f = self.face();
+        const m = materials[@backingInt(self.block())][if (f < 6) f else 0];
+        return if (self.flat()) m & 0xffffff | untextured << 24 else m;
     }
 };
 
-const sky_shift = 23;
-const block_light_shift = 27;
-const solid_bit: u32 = 1 << 31;
-/// `data` bits of full sky light, for geometry without light data (distant terrain).
-pub const full_sky: u32 = 15 << sky_shift;
+const face_shift = 18;
+const rotate_shift = 21;
+const back_shift = 22;
+const solid_shift = 23;
+const block_shift = 24;
+const size_shift = 8;
+const flat_shift = 20;
+/// `words[2]` size bits of a block's face: 1 by 1
+const unit_size: u32 = 1 << size_shift | 1 << size_shift + 6;
+/// `words[1]` of full sky light in every corner, for geometry without light data (distant
+/// terrain)
+pub const full_sky: [4]u8 = .{ 0xf0, 0xf0, 0xf0, 0xf0 };
 
 /// Face order matches the normal table in voxel.vert: +X, -X, +Y, -Y, +Z, -Z.
 /// `u` and `v` span the face with cross(u, v) = normal, so corners
@@ -103,8 +211,9 @@ pub const faces = [6]Face{
 /// Texture layer of a vertex drawn with its flat color (`BlockId.color` has alpha 0xff).
 pub const untextured = 0xff;
 
-/// Vertex `color` word of each block's faces, indexed by block id and face.
-const materials = blk: {
+/// The color word of each block's faces (see `Quad.color`), indexed by block id and face;
+/// voxel.vert reads a copy (VoxelPipeline uploads it).
+pub const materials = blk: {
     @setEvalBranchQuota(10_000);
     var table: [256][6]u32 = undefined;
     for (&table, 0..) |*block_faces, id| {
@@ -134,12 +243,39 @@ fn opaqueTable(fast_leaves: bool) OpaqueTable {
     return table;
 }
 
-/// The vertex `color` word for `face` of `block`.
+/// The color word for `face` of `block`.
 pub fn material(block: BlockId, face: usize) u32 {
     return materials[@backingInt(block)][face];
 }
 
 pub const corner_uv = [4][2]i32{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
+
+/// Per face (the six of `faces`, then `plant_faces`) and corner: where the corner of a
+/// 1×1 quad is from its block. voxel.vert has the same table (`corner_offsets`).
+pub const corner_offsets = blk: {
+    var table: [8][4][3]u32 = undefined;
+    for (faces, table[0..6]) |f, *corners| {
+        for (corners, corner_uv) |*c, uv| {
+            // the face plane sits at the far side of the block for positive normals
+            for (c, f.normal, f.u, f.v) |*axis, n, u, v| axis.* = @intCast(@max(n, 0) + u * uv[0] + v * uv[1]);
+        }
+    }
+    table[6..8].* = plant_corners;
+    break :blk table;
+};
+
+/// Per face: its `u` and `v`, along which a quad larger than 1×1 grows (none for plants).
+/// voxel.vert has the same table (`quad_axes`).
+pub const quad_axes = blk: {
+    var table: [8][2][3]u32 = @splat(@splat(@splat(0)));
+    for (faces, table[0..6]) |f, *axes| {
+        for (&axes[0], &axes[1], f.u, f.v) |*u, *v, fu, fv| {
+            u.* = @intCast(fu);
+            v.* = @intCast(fv);
+        }
+    }
+    break :blk table;
+};
 
 /// Per-face lookups for the mesher, precomputed so the inner loop is just
 /// index arithmetic. All offsets are relative to the padded index of the
@@ -149,13 +285,11 @@ const FaceTable = struct {
     front: usize,
     /// per corner: side1, side2 and corner blocks for AO
     ao: [4][3]usize,
-    /// per corner: packed position delta + face index, added to the block's packed position
-    vertex: [4]u32,
 };
 
 const face_tables = blk: {
     var tables: [6]FaceTable = undefined;
-    for (faces, &tables, 0..) |face, *t, face_index| {
+    for (faces, &tables) |face, *t| {
         const front = face.normal;
         t.front = paddedOffset(front);
         for (corner_uv, 0..) |uv, ci| {
@@ -171,15 +305,6 @@ const face_tables = blk: {
                 add(front, du),
                 dv,
             )) };
-            // face plane sits at the far side of the block for positive normals
-            const pos = add(
-                add(
-                    .{ @max(face.normal[0], 0), @max(face.normal[1], 0), @max(face.normal[2], 0) },
-                    scale(face.u, uv[0]),
-                ),
-                scale(face.v, uv[1]),
-            );
-            t.vertex[ci] = Vertex.init(pos[0], pos[1], pos[2], face_index, 0, 0).data;
         }
     }
     break :blk tables;
@@ -193,9 +318,9 @@ fn paddedOffset(d: [3]i32) usize {
 /// The two meshes of a chunk.
 pub const Output = struct {
     /// opaque and cutout blocks
-    solid: std.ArrayList(Vertex) = .empty,
+    solid: std.ArrayList(Quad) = .empty,
     /// blended blocks (water, glass)
-    translucent: std.ArrayList(Vertex) = .empty,
+    translucent: std.ArrayList(Quad) = .empty,
 
     pub fn clear(self: *Output) void {
         self.solid.clearRetainingCapacity();
@@ -238,32 +363,31 @@ pub fn meshChunk(
                         continue;
                     },
                 };
-                const block_materials = &materials[@backingInt(block)];
                 const translucent = block.layer() == .translucent;
-                const flags: u32 = if (options.fast_leaves and block.layer() == .cutout) solid_bit else 0;
+                const solid_flag: u32 = @intFromBool(options.fast_leaves and block.layer() == .cutout);
                 const origin = paddedIndex(x - 1, y - 1, z - 1);
-                const packed_pos = Vertex.init(
-                    @intCast(x - 1),
-                    @intCast(y - 1),
-                    @intCast(z - 1),
-                    0,
-                    0,
-                    0,
-                ).data;
-                try list.ensureUnusedCapacity(allocator, 6 * 4);
+                // words[0] of the block's quads, but the face
+                const base: u32 = @as(u32, @intCast(x - 1)) |
+                    @as(u32, @intCast(y - 1)) << 6 |
+                    @as(u32, @intCast(z - 1)) << 12 |
+                    solid_flag << solid_shift |
+                    @as(u32, @backingInt(block)) << block_shift;
+                try list.ensureUnusedCapacity(allocator, 6);
 
                 inline for (face_tables, 0..) |t, face_index| {
                     // `BlockId.faceVisible`, unrolled
                     const front = padded[origin + t.front];
                     if (!opaque_table[@backingInt(front)] and (front != block or !translucent)) {
                         var ao: [4]u32 = undefined;
-                        var corner_light: [4]u32 = undefined;
-                        inline for (&ao, &corner_light, t.ao) |*corner_ao, *lit, n| {
+                        var ao_bits: u32 = 0;
+                        var light_bits: u32 = 0;
+                        inline for (&ao, t.ao, 0..) |*corner_ao, n, ci| {
                             const side1 = opaque_table[@backingInt(padded[origin + n[0]])];
                             const side2 = opaque_table[@backingInt(padded[origin + n[1]])];
                             const corner = opaque_table[@backingInt(padded[origin + n[2]])];
                             corner_ao.* = vertexAo(side1, side2, corner);
-                            lit.* = vertexLight(
+                            ao_bits |= corner_ao.* << 2 * ci;
+                            light_bits |= vertexLight(
                                 light,
                                 origin + t.front,
                                 origin + n[0],
@@ -272,19 +396,16 @@ pub fn meshChunk(
                                 side1,
                                 side2,
                                 corner,
-                            );
+                            ) << 8 * ci;
                         }
 
                         // flip the quad diagonal to avoid anisotropic AO interpolation
-                        const rotate: usize = if (ao[0] + ao[2] > ao[1] + ao[3]) 1 else 0;
-                        const quad = list.addManyAsArrayAssumeCapacity(4);
-                        for (quad, 0..) |*vertex, i| {
-                            const ci = (i + rotate) % 4;
-                            vertex.* = .{
-                                .data = (packed_pos + t.vertex[ci]) | (ao[ci] << 21) | corner_light[ci] | flags,
-                                .color = block_materials[face_index],
-                            };
-                        }
+                        const rotate: u32 = @intFromBool(ao[0] + ao[2] > ao[1] + ao[3]);
+                        list.appendAssumeCapacity(.{ .words = .{
+                            base | @as(u32, face_index) << face_shift | rotate << rotate_shift,
+                            light_bits,
+                            ao_bits | unit_size,
+                        } });
                     }
                 }
             }
@@ -304,8 +425,8 @@ const plant_corners = [2][4][3]u32{
 };
 
 /// Appends a plant at chunk-local (x, y, z) to `list`: two crossed quads, each wound
-/// both ways so the culled solid pass shows both sides. Every corner gets the light of
-/// the plant's own block and no ambient occlusion.
+/// both ways (`back`) so the culled solid pass shows both sides. Every corner gets the
+/// light of the plant's own block and no ambient occlusion.
 fn meshPlant(
     allocator: Allocator,
     block: BlockId,
@@ -313,33 +434,23 @@ fn meshPlant(
     y: usize,
     z: usize,
     light: u8,
-    list: *std.ArrayList(Vertex),
+    list: *std.ArrayList(Quad),
 ) !void {
-    const lit = @as(u32, light >> 4) << sky_shift | @as(u32, light & 0xf) << block_light_shift;
-    const color = materials[@backingInt(block)][0];
-    try list.ensureUnusedCapacity(allocator, 4 * 4);
-    for (plant_corners, plant_faces) |corners, face| {
+    try list.ensureUnusedCapacity(allocator, 4);
+    for (plant_faces) |face| {
         for ([2]bool{ false, true }) |back| {
-            const quad = list.addManyAsArrayAssumeCapacity(4);
-            for (quad, 0..) |*vertex, i| {
-                const c = corners[if (back) 3 - i else i];
-                vertex.* = .{
-                    .data = Vertex.init(
-                        @as(u32, @intCast(x)) + c[0],
-                        @as(u32, @intCast(y)) + c[1],
-                        @as(u32, @intCast(z)) + c[2],
-                        face,
-                        3,
-                        0,
-                    ).data | lit,
-                    .color = color,
-                };
-            }
+            list.appendAssumeCapacity(.init(.{
+                .pos = .{ @intCast(x), @intCast(y), @intCast(z) },
+                .face = face,
+                .back = back,
+                .block = block,
+                .light = @splat(light),
+            }));
         }
     }
 }
 
-/// Light of a face corner, as vertex `data` bits: the average of the block in front of
+/// Light of a face corner, packed as light.zig packs it: the average of the block in front of
 /// the face and those of the corner's three other blocks that light can be in (the
 /// corner block only when it isn't walled off by both sides).
 inline fn vertexLight(
@@ -370,7 +481,7 @@ inline fn vertexLight(
     // rounded averages
     const sky = ((sum >> 8) * 2 + count) / (count * 2);
     const block = ((sum & 0xff) * 2 + count) / (count * 2);
-    return sky << sky_shift | block << block_light_shift;
+    return sky << 4 | block;
 }
 
 /// A packed light byte with the sky level moved up to bit 8, so sums of up to 4 can't
@@ -422,8 +533,8 @@ test "lone block has six open faces" {
     var out: Output = .{};
     defer out.deinit(testing.allocator);
     try meshDark(padded, &out);
-    try testing.expectEqual(@as(usize, 6 * 4), out.solid.items.len);
-    for (out.solid.items) |v| try testing.expectEqual(@as(u2, 3), v.ao());
+    try testing.expectEqual(@as(usize, 6), out.solid.items.len);
+    for (out.solid.items) |q| for (0..4) |ci| try testing.expectEqual(@as(u2, 3), q.ao(@intCast(ci)));
 }
 
 test "adjacent blocks hide the shared faces" {
@@ -435,7 +546,7 @@ test "adjacent blocks hide the shared faces" {
     var out: Output = .{};
     defer out.deinit(testing.allocator);
     try meshDark(padded, &out);
-    try testing.expectEqual(@as(usize, 10 * 4), out.solid.items.len);
+    try testing.expectEqual(@as(usize, 10), out.solid.items.len);
 }
 
 test "neighbor border hides edge faces" {
@@ -449,7 +560,7 @@ test "neighbor border hides edge faces" {
     defer out.deinit(testing.allocator);
     try meshDark(padded, &out);
     // only the inner block is meshed, minus the two covered faces
-    try testing.expectEqual(@as(usize, 4 * 4), out.solid.items.len);
+    try testing.expectEqual(@as(usize, 4), out.solid.items.len);
 }
 
 test "ambient occlusion next to a wall" {
@@ -463,24 +574,16 @@ test "ambient occlusion next to a wall" {
     defer out.deinit(testing.allocator);
     try meshDark(padded, &out);
 
-    // find the +Y face of the floor block (face 2, y = 6 in chunk space, x in 5..6)
+    // the +Y face of the floor block
     var found = false;
-    var i: usize = 0;
-    while (i < out.solid.items.len) : (i += 4) {
-        const v0 = out.solid.items[i];
-        const face = (v0.data >> 18) & 7;
-        const y = (v0.data >> 6) & 63;
-        const x = v0.data & 63;
-        if (face != 2 or y != 6 or x > 6) continue;
-        if (x < 5) continue;
+    for (out.solid.items) |q| {
+        if (q.face() != 2 or !std.mem.eql(u32, &q.pos(), &.{ 5, 5, 5 })) continue;
         found = true;
-        for (out.solid.items[i..][0..4]) |v| {
-            const vx = v.data & 63;
+        for (0..4) |i| {
             // corners on the wall side are darkened by one side neighbor
-            const expected: u2 = if (vx == 6) 2 else 3;
-            try testing.expectEqual(expected, v.ao());
+            const expected: u2 = if (q.corner(@intCast(i))[0] == 6) 2 else 3;
+            try testing.expectEqual(expected, q.ao(q.cornerIndex(@intCast(i))));
         }
-        break;
     }
     try testing.expect(found);
 }
@@ -508,38 +611,23 @@ fn meshChunkReference(allocator: Allocator, padded: *const Padded, out: *Output)
                             @intCast(front[2]),
                         )
                     ])) continue;
-                    var ao: [4]u32 = undefined;
+                    var ao: [4]u2 = undefined;
                     for (corner_uv, &ao) |uv, *corner_ao| {
                         const du = scale(face.u, uv[0] * 2 - 1);
                         const dv = scale(face.v, uv[1] * 2 - 1);
-                        corner_ao.* = vertexAo(
+                        corner_ao.* = @intCast(vertexAo(
                             Ref.solid(padded, add(front, du)),
                             Ref.solid(padded, add(front, dv)),
                             Ref.solid(padded, add(add(front, du), dv)),
-                        );
+                        ));
                     }
-                    const rotate: usize = if (ao[0] + ao[2] > ao[1] + ao[3]) 1 else 0;
-                    const base = [3]i32{
-                        p[0] - 1 + @max(face.normal[0], 0),
-                        p[1] - 1 + @max(face.normal[1], 0),
-                        p[2] - 1 + @max(face.normal[2], 0),
-                    };
-                    for (0..4) |i| {
-                        const ci = (i + rotate) % 4;
-                        const uv = corner_uv[ci];
-                        const pos = add(add(base, scale(face.u, uv[0])), scale(face.v, uv[1]));
-                        try list.append(
-                            allocator,
-                            .init(
-                                @intCast(pos[0]),
-                                @intCast(pos[1]),
-                                @intCast(pos[2]),
-                                @intCast(face_index),
-                                ao[ci],
-                                material(block, face_index),
-                            ),
-                        );
-                    }
+                    try list.append(allocator, .init(.{
+                        .pos = .{ @intCast(p[0] - 1), @intCast(p[1] - 1), @intCast(p[2] - 1) },
+                        .face = @intCast(face_index),
+                        .rotate = @as(u32, ao[0]) + ao[2] > @as(u32, ao[1]) + ao[3],
+                        .block = block,
+                        .ao = ao,
+                    }));
                 }
             }
         }
@@ -561,10 +649,10 @@ test "table-driven mesher matches the reference on a random volume" {
     defer actual.deinit(testing.allocator);
     try meshDark(padded, &actual);
 
-    try testing.expect(expected.solid.items.len > 1000);
-    try testing.expect(expected.translucent.items.len > 1000);
-    try testing.expectEqualSlices(Vertex, expected.solid.items, actual.solid.items);
-    try testing.expectEqualSlices(Vertex, expected.translucent.items, actual.translucent.items);
+    try testing.expect(expected.solid.items.len > 250);
+    try testing.expect(expected.translucent.items.len > 250);
+    try testing.expectEqualSlices(Quad, expected.solid.items, actual.solid.items);
+    try testing.expectEqualSlices(Quad, expected.translucent.items, actual.translucent.items);
 }
 
 test "faces get their block's texture layers" {
@@ -575,15 +663,14 @@ test "faces get their block's texture layers" {
     var out: Output = .{};
     defer out.deinit(testing.allocator);
     try meshDark(padded, &out);
-    for (out.solid.items) |v| {
-        const face = (v.data >> 18) & 7;
-        const expected: Tile = switch (face) {
+    for (out.solid.items) |q| {
+        const expected: Tile = switch (q.face()) {
             2 => .grass_top,
             3 => .dirt,
             else => .grass_side,
         };
-        try testing.expectEqual(@as(u32, @backingInt(expected)), v.color >> 24);
-        try testing.expectEqual(BlockId.grass.color() & 0xffffff, v.color & 0xffffff);
+        try testing.expectEqual(@as(u32, @backingInt(expected)), q.color() >> 24);
+        try testing.expectEqual(BlockId.grass.color() & 0xffffff, q.color() & 0xffffff);
     }
 }
 
@@ -600,10 +687,10 @@ test "water and glass hide their inner faces but not what they cover" {
     defer out.deinit(testing.allocator);
     try meshDark(padded, &out);
     // stone: all six faces (water doesn't hide them)
-    try testing.expectEqual(@as(usize, 6 * 4), out.solid.items.len);
+    try testing.expectEqual(@as(usize, 6), out.solid.items.len);
     // water: 10 outer faces of the pair minus the bottom of the block on stone;
     // glass: all six, including the one against the water
-    try testing.expectEqual(@as(usize, (9 + 6) * 4), out.translucent.items.len);
+    try testing.expectEqual(@as(usize, 9 + 6), out.translucent.items.len);
 }
 
 test "plants are two double-sided crossed quads that hide nothing" {
@@ -620,19 +707,23 @@ test "plants are two double-sided crossed quads that hide nothing" {
     defer out.deinit(testing.allocator);
     try meshChunk(testing.allocator, padded, light, .{}, &out);
     // poppy: 4 quads; stone: all six faces, its top included
-    try testing.expectEqual(@as(usize, (4 + 6) * 4), out.solid.items.len);
+    try testing.expectEqual(@as(usize, 4 + 6), out.solid.items.len);
     try testing.expectEqual(@as(usize, 0), out.translucent.items.len);
-    var plant_vertices: usize = 0;
-    for (out.solid.items) |v| {
-        const face = (v.data >> 18) & 7;
-        if (face < 6) continue;
-        plant_vertices += 1;
-        try testing.expectEqual(@as(u32, @backingInt(Tile.poppy)), v.color >> 24);
-        try testing.expectEqual(@as(u2, 3), v.ao());
-        try testing.expectEqual(@as(u4, 12), v.skyLight());
-        try testing.expectEqual(@as(u4, 3), v.blockLight());
+    var plant_quads: usize = 0;
+    var backs: usize = 0;
+    for (out.solid.items) |q| {
+        if (q.face() < 6) continue;
+        plant_quads += 1;
+        if (q.back()) backs += 1;
+        try testing.expectEqual(@as(u32, @backingInt(Tile.poppy)), q.color() >> 24);
+        for (0..4) |ci| {
+            try testing.expectEqual(@as(u2, 3), q.ao(@intCast(ci)));
+            try testing.expectEqual(@as(u4, 12), q.skyLight(@intCast(ci)));
+            try testing.expectEqual(@as(u4, 3), q.blockLight(@intCast(ci)));
+        }
     }
-    try testing.expectEqual(@as(usize, 4 * 4), plant_vertices);
+    try testing.expectEqual(@as(usize, 4), plant_quads);
+    try testing.expectEqual(@as(usize, 2), backs);
 }
 
 test "leaves keep the faces between them" {
@@ -644,7 +735,7 @@ test "leaves keep the faces between them" {
     var out: Output = .{};
     defer out.deinit(testing.allocator);
     try meshDark(padded, &out);
-    try testing.expectEqual(@as(usize, 12 * 4), out.solid.items.len);
+    try testing.expectEqual(@as(usize, 12), out.solid.items.len);
     try testing.expectEqual(@as(usize, 0), out.translucent.items.len);
 }
 
@@ -662,19 +753,21 @@ test "corners average the light of the open blocks around them" {
     defer out.deinit(testing.allocator);
     try meshChunk(testing.allocator, padded, light, .{}, &out);
     var checked: usize = 0;
-    for (out.solid.items) |v| {
-        if ((v.data >> 18) & 7 != 2) continue;
-        const x = v.data & 63;
-        const z = (v.data >> 12) & 63;
-        if (x == 5 and z == 5) {
-            // (15 * 3 + 3) / 4 and 15 / 4, rounded
-            try testing.expectEqual(@as(u4, 12), v.skyLight());
-            try testing.expectEqual(@as(u4, 4), v.blockLight());
-        } else {
-            try testing.expectEqual(@as(u4, 15), v.skyLight());
-            try testing.expectEqual(@as(u4, 0), v.blockLight());
+    for (out.solid.items) |q| {
+        if (q.face() != 2) continue;
+        for (0..4) |i| {
+            const c = q.corner(@intCast(i));
+            const ci = q.cornerIndex(@intCast(i));
+            if (c[0] == 5 and c[2] == 5) {
+                // (15 * 3 + 3) / 4 and 15 / 4, rounded
+                try testing.expectEqual(@as(u4, 12), q.skyLight(ci));
+                try testing.expectEqual(@as(u4, 4), q.blockLight(ci));
+            } else {
+                try testing.expectEqual(@as(u4, 15), q.skyLight(ci));
+                try testing.expectEqual(@as(u4, 0), q.blockLight(ci));
+            }
+            checked += 1;
         }
-        checked += 1;
     }
     try testing.expectEqual(@as(usize, 4), checked);
 }
@@ -693,9 +786,100 @@ test "fast leaves hide the faces between leaves and draw their gaps" {
     defer out.deinit(testing.allocator);
     try meshChunk(testing.allocator, padded, light, .{ .fast_leaves = true }, &out);
     // leaves: 10 outer faces but the one on the stone; stone: 5 (its top is covered by leaves)
-    try testing.expectEqual(@as(usize, (9 + 5) * 4), out.solid.items.len);
-    for (out.solid.items) |v| {
-        const is_leaves = v.color >> 24 == @backingInt(Tile.leaves);
-        try testing.expectEqual(is_leaves, v.data & solid_bit != 0);
+    try testing.expectEqual(@as(usize, 9 + 5), out.solid.items.len);
+    for (out.solid.items) |q| {
+        try testing.expectEqual(q.block() == .leaves, q.solid());
+    }
+}
+
+test "a quad's corners are its face's, counter-clockwise from outside, from any corner" {
+    for (faces, 0..) |f, face| {
+        for ([2]bool{ false, true }) |rotate| {
+            const q: Quad = .init(.{
+                .pos = .{ 3, 4, 5 },
+                .face = @intCast(face),
+                .rotate = rotate,
+                .block = .stone,
+            });
+            for (0..4) |i| {
+                // as the mesher put each vertex before quads
+                const uv = corner_uv[(i + @intFromBool(rotate)) % 4];
+                var expected: [3]u32 = undefined;
+                for (&expected, [3]i32{ 3, 4, 5 }, f.normal, f.u, f.v) |*e, b, n, u, v| {
+                    e.* = @intCast(b + @max(n, 0) + u * uv[0] + v * uv[1]);
+                }
+                try testing.expectEqual(expected, q.corner(@intCast(i)));
+            }
+        }
+    }
+    for (plant_faces, plant_corners) |face, corners| {
+        for ([2]bool{ false, true }) |back| {
+            const q: Quad = .init(.{ .pos = .{ 3, 4, 5 }, .face = face, .back = back, .block = .poppy });
+            for (0..4) |i| {
+                const c = corners[if (back) 3 - i else i];
+                try testing.expectEqual([3]u32{ 3 + c[0], 4 + c[1], 5 + c[2] }, q.corner(@intCast(i)));
+            }
+        }
+    }
+    // larger quads grow along the face's u and v
+    const top: Quad = .init(.{ .pos = .{ 2, 6, 1 }, .face = 2, .block = .grass, .size = .{ 4, 9 } });
+    try testing.expectEqual([3]u32{ 2, 7, 1 }, top.corner(0));
+    try testing.expectEqual([3]u32{ 2, 7, 5 }, top.corner(1));
+    try testing.expectEqual([3]u32{ 11, 7, 5 }, top.corner(2));
+    try testing.expectEqual([3]u32{ 11, 7, 1 }, top.corner(3));
+}
+
+test "a quad keeps each corner's light and AO, and the rest" {
+    const q: Quad = .init(.{
+        .pos = .{ 31, 0, 17 },
+        .face = 7,
+        .rotate = true,
+        .back = true,
+        .solid = true,
+        .block = .leaves,
+        .light = .{ 0x12, 0xf0, 0x0f, 0xab },
+        .ao = .{ 0, 1, 2, 3 },
+        .size = .{ 63, 32 },
+        .flat = true,
+    });
+    try testing.expectEqual([3]u32{ 31, 0, 17 }, q.pos());
+    try testing.expectEqual(@as(u3, 7), q.face());
+    try testing.expect(q.rotated() and q.back() and q.solid() and q.flat());
+    try testing.expectEqual(BlockId.leaves, q.block());
+    try testing.expectEqual([2]u32{ 63, 32 }, q.size());
+    for ([4]u4{ 1, 15, 0, 10 }, [4]u4{ 2, 0, 15, 11 }, 0..) |sky, lit, ci| {
+        try testing.expectEqual(sky, q.skyLight(@intCast(ci)));
+        try testing.expectEqual(lit, q.blockLight(@intCast(ci)));
+        try testing.expectEqual(@as(u2, @intCast(ci)), q.ao(@intCast(ci)));
+    }
+    try testing.expectEqual(BlockId.leaves.color() & 0xffffff | untextured << 24, q.color());
+}
+
+test "voxel.vert has the mesher's corner tables" {
+    var buf: [4096]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try w.writeAll("const uvec3 corner_offsets[32] = uvec3[](\n");
+    for (corner_offsets, 0..) |corners, face| {
+        try w.writeAll("    ");
+        for (corners, 0..) |c, ci| {
+            const last = face == 7 and ci == 3;
+            try w.print("uvec3({d}, {d}, {d}){s}", .{ c[0], c[1], c[2], if (last) "" else if (ci == 3) "," else ", " });
+        }
+        try w.writeAll("\n");
+    }
+    try w.writeAll(");\nconst uvec3 quad_axes[16] = uvec3[](\n");
+    for (quad_axes, 0..) |axes, face| {
+        try w.writeAll("    ");
+        for (axes, 0..) |a, k| {
+            const last = face == 7 and k == 1;
+            try w.print("uvec3({d}, {d}, {d}){s}", .{ a[0], a[1], a[2], if (last) "" else if (k == 1) "," else ", " });
+        }
+        try w.writeAll("\n");
+    }
+    try w.writeAll(");\n");
+    const shader = @embedFile("voxel_vert");
+    if (std.mem.indexOf(u8, shader, w.buffered()) == null) {
+        std.debug.print("voxel.vert should have, word for word:\n{s}", .{w.buffered()});
+        return error.TestUnexpectedResult;
     }
 }

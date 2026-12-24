@@ -46,7 +46,7 @@ pub const Stats = struct {
     tiles: u32 = 0,
     leaves: u32 = 0,
     drawn: u32 = 0,
-    drawn_vertices: u64 = 0,
+    drawn_quads: u64 = 0,
     /// tiles the selection wants that aren't built yet
     pending: u32 = 0,
     /// tiles being built, at most `Config.build_budget`
@@ -80,13 +80,13 @@ const LodJob = struct {
     key: Key = undefined,
     /// `Lod.epoch` when submitted; tiles of an older one are dropped
     epoch: u32 = 0,
-    vertices: std.ArrayList(mesher.Vertex) = .empty,
+    quads: std.ArrayList(mesher.Quad) = .empty,
     extent: Extent = undefined,
     err: ?anyerror = null,
 
     fn run(job: *Pool.Job, ctx: *Pool.Context) void {
         const self: *LodJob = @fieldParentPtr("job", job);
-        self.vertices.clearRetainingCapacity();
+        self.quads.clearRetainingCapacity();
         self.err = null;
         var cells: Grid = undefined;
         var blocks: Surface = undefined;
@@ -96,7 +96,7 @@ const LodJob = struct {
             &cells,
             &blocks,
             width(self.key),
-            &self.vertices,
+            &self.quads,
         ) catch |err| blk: {
             self.err = err;
             break :blk undefined;
@@ -148,7 +148,7 @@ pub fn deinit(self: *Lod) void {
     self.allocator.destroy(self.pool);
     self.main_context.destroy();
     for (self.jobs.items) |job| {
-        job.vertices.deinit(self.allocator);
+        job.quads.deinit(self.allocator);
         self.allocator.destroy(job);
     }
     self.jobs.deinit(self.allocator);
@@ -398,11 +398,11 @@ fn collect(self: *Lod, arena: *MeshArena, frame: u64) !u32 {
     defer self.finished.shrinkRetainingCapacity(waiting);
     for (finished) |pool_job| {
         const job: *LodJob = @fieldParentPtr("job", pool_job);
-        const vertices = job.vertices.items.len;
+        const quads = job.quads.items.len;
         if (job.epoch == self.epoch and job.err == null) {
-            const room = arena.fits(vertices, 0, 0);
+            const room = arena.fits(quads, 0, 0);
             if (!room) self.stats.arena_full = true;
-            if (!room or !arena.canStage(vertices)) {
+            if (!room or !arena.canStage(quads)) {
                 finished[waiting] = pool_job;
                 waiting += 1;
                 continue;
@@ -420,7 +420,7 @@ fn collect(self: *Lod, arena: *MeshArena, frame: u64) !u32 {
             .used = self.pass,
         };
         // `fits` made sure of the room
-        if (vertices > 0) tile.mesh = (try arena.upload(job.vertices.items)).?;
+        if (quads > 0) tile.mesh = (try arena.upload(job.quads.items)).?;
         const entry = try self.tiles.getOrPut(self.allocator, job.key);
         // built twice: keep the first
         if (entry.found_existing) {
@@ -443,7 +443,7 @@ pub fn draw(
 ) void {
     const watch: time.Stopwatch = .start(self.io);
     var drawn: u32 = 0;
-    var vertices: u64 = 0;
+    var quads: u64 = 0;
     for (self.leaves.items) |key| {
         const tile = self.tiles.get(key).?;
         const range = tile.mesh orelse continue;
@@ -463,10 +463,10 @@ pub fn draw(
         if (frustum) |f| if (!f.intersectsAabb(origin, origin + size)) continue;
         _ = pipeline.queue(origin, size, range, @floatFromInt(scale));
         drawn += 1;
-        vertices += range.count;
+        quads += range.count;
     }
     self.stats.drawn = drawn;
-    self.stats.drawn_vertices = vertices;
+    self.stats.drawn_quads = quads;
     self.stats.draw_ms = @floatCast(watch.ms());
 }
 
@@ -489,7 +489,7 @@ const forest_cover = 0.5;
 /// so forest edges show leaves rather than stone.
 const canopy_blocks = 4;
 
-/// Vertical span of a tile mesh, in cells: vertex y is relative to `base`.
+/// Vertical span of a tile mesh, in cells: quad y is relative to `base`.
 pub const Extent = struct {
     base: i32,
     height: i32,
@@ -531,7 +531,7 @@ pub fn meshTile(
     cells: *const Grid,
     blocks: *const Surface,
     scale: i32,
-    out: *std.ArrayList(mesher.Vertex),
+    out: *std.ArrayList(mesher.Quad),
 ) !Extent {
     var lowest: i32 = std.math.maxInt(i32);
     var highest: i32 = std.math.minInt(i32);
@@ -558,7 +558,7 @@ pub fn meshTile(
                 2,
                 .{ @intCast(x), y, @intCast(z) },
                 .{ @intCast(end), y, @intCast(z + 1) },
-                block.color(),
+                block,
             );
             x = end;
         }
@@ -584,14 +584,13 @@ pub fn meshTile(
                 const bottom = if (border) @min(nt, t) - skirt else nt;
                 if (bottom >= t) continue;
                 const cliff = (t - nt) * scale > cliff_blocks;
-                const color = if (cliff) BlockId.stone.color() else blocks[z][x].color();
                 try emitFace(
                     allocator,
                     out,
                     side.face,
                     .{ xi, bottom - base, zi },
                     .{ xi + 1, t - base, zi + 1 },
-                    color,
+                    if (cliff) .stone else blocks[z][x],
                 );
             }
         }
@@ -600,28 +599,36 @@ pub fn meshTile(
     return .{ .base = base, .height = highest - base };
 }
 
-/// One face of the box [lo, hi] (in tile-local cells), as a quad in the mesher's corner order.
+/// One face of the box [lo, hi] (in tile-local cells), as a quad of `block`'s flat color.
 fn emitFace(
     allocator: Allocator,
-    out: *std.ArrayList(mesher.Vertex),
+    out: *std.ArrayList(mesher.Quad),
     face_index: u32,
     lo: [3]i32,
     hi: [3]i32,
-    color: u32,
+    block: BlockId,
 ) !void {
     const face = mesher.faces[face_index];
-    const quad = try out.addManyAsArray(allocator, 4);
-    for (quad, mesher.corner_uv) |*vertex, uv| {
-        var p: [3]u32 = undefined;
-        for (&p, 0..) |*c, a| {
-            const high = if (face.normal[a] != 0) face.normal[a] > 0 else if (face.u[a] != 0) uv[0] == 1 else uv[1] == 1;
-            // y can exceed the 6-bit vertex range on extreme tiles; flatten those
-            c.* = @intCast(std.math.clamp(if (high) hi[a] else lo[a], 0, 63));
-        }
-        vertex.* = .init(p[0], p[1], p[2], face_index, 3, color);
-        // no light data this far out: lit as open ground
-        vertex.data |= mesher.full_sky;
+    var pos: [3]u32 = undefined;
+    var size: [2]u32 = .{ 0, 0 };
+    for (&pos, lo, hi, face.normal, face.u, face.v) |*p, l, h, n, u, v| {
+        // y can exceed the 6-bit range on extreme tiles; flatten those
+        const low: u32 = @intCast(std.math.clamp(l, 0, 63));
+        const high: u32 = @intCast(std.math.clamp(h, 0, 63));
+        // the quad's block is behind its plane, as a block's own face is
+        p.* = if (n > 0) high - 1 else low;
+        if (u != 0) size[0] = high - low;
+        if (v != 0) size[1] = high - low;
     }
+    try out.append(allocator, .init(.{
+        .pos = pos,
+        .face = face_index,
+        .block = block,
+        // no light data this far out: lit as open ground
+        .light = mesher.full_sky,
+        .size = size,
+        .flat = true,
+    }));
 }
 
 const testing = std.testing;
@@ -635,10 +642,10 @@ test "flat tile is one top run per row plus skirts" {
     var cells: Grid = undefined;
     var blocks: Surface = undefined;
     flatTile(&cells, &blocks, 5);
-    var out: std.ArrayList(mesher.Vertex) = .empty;
+    var out: std.ArrayList(mesher.Quad) = .empty;
     defer out.deinit(testing.allocator);
     const extent = try meshTile(testing.allocator, &cells, &blocks, 2, &out);
-    try testing.expectEqual(@as(usize, (32 + 32 * 4) * 4), out.items.len);
+    try testing.expectEqual(@as(usize, 32 + 32 * 4), out.items.len);
     try testing.expectEqual(Extent{ .base = 3, .height = 2 }, extent);
 }
 
@@ -647,17 +654,17 @@ test "a raised cell splits its row and gets four sides" {
     var blocks: Surface = undefined;
     flatTile(&cells, &blocks, 5);
     cells[10][10] = 6;
-    var out: std.ArrayList(mesher.Vertex) = .empty;
+    var out: std.ArrayList(mesher.Quad) = .empty;
     defer out.deinit(testing.allocator);
     _ = try meshTile(testing.allocator, &cells, &blocks, 2, &out);
-    try testing.expectEqual(@as(usize, (34 + 4 + 32 * 4) * 4), out.items.len);
+    try testing.expectEqual(@as(usize, 34 + 4 + 32 * 4), out.items.len);
 }
 
-test "tiles of real terrain fit the vertex format at every level" {
+test "tiles of real terrain fit the quad format at every level" {
     const terrain: Terrain = .{ .seed = 1337 };
     var cells: Grid = undefined;
     var blocks: Surface = undefined;
-    var out: std.ArrayList(mesher.Vertex) = .empty;
+    var out: std.ArrayList(mesher.Quad) = .empty;
     defer out.deinit(testing.allocator);
     for (1..7) |level| {
         var i: i32 = -3;
@@ -671,7 +678,7 @@ test "tiles of real terrain fit the vertex format at every level" {
             out.clearRetainingCapacity();
             const extent = try meshTile(testing.allocator, &cells, &blocks, width(key), &out);
             try testing.expect(extent.height <= 63);
-            try testing.expect(out.items.len <= Chunk.volume / 2 * 6 * 4);
+            try testing.expect(out.items.len <= Chunk.volume / 2 * 6);
         }
     }
 }
@@ -697,7 +704,7 @@ test "tiles built on the workers match tiles built directly" {
 
     var cells: Grid = undefined;
     var blocks: Surface = undefined;
-    var direct: std.ArrayList(mesher.Vertex) = .empty;
+    var direct: std.ArrayList(mesher.Quad) = .empty;
     defer direct.deinit(testing.allocator);
     for (lod.finished.items) |pool_job| {
         const job: *LodJob = @fieldParentPtr("job", pool_job);
@@ -706,7 +713,7 @@ test "tiles built on the workers match tiles built directly" {
         direct.clearRetainingCapacity();
         const extent = try meshTile(testing.allocator, &cells, &blocks, width(job.key), &direct);
         try testing.expectEqual(extent, job.extent);
-        try testing.expectEqualSlices(mesher.Vertex, direct.items, job.vertices.items);
+        try testing.expectEqualSlices(mesher.Quad, direct.items, job.quads.items);
         try testing.expect(lod.in_flight.contains(job.key));
     }
 }

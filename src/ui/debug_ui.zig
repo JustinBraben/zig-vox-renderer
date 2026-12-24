@@ -129,8 +129,8 @@ pub fn draw(
         );
         dvui.label(
             @src(),
-            "drawn vertices: {d:.2} M",
-            .{@as(f64, @floatFromInt(w.drawn_vertices)) / 1e6},
+            "drawn quads: {d:.2} M",
+            .{@as(f64, @floatFromInt(w.drawn_quads)) / 1e6},
             .{},
         );
         dvui.label(
@@ -159,8 +159,8 @@ pub fn draw(
         );
         dvui.label(
             @src(),
-            "far vertices: {d:.2} M, cpu: update {d:.2} ms, draw {d:.2} ms",
-            .{ @as(f64, @floatFromInt(l.drawn_vertices)) / 1e6, l.update_ms, l.draw_ms },
+            "far quads: {d:.2} M, cpu: update {d:.2} ms, draw {d:.2} ms",
+            .{ @as(f64, @floatFromInt(l.drawn_quads)) / 1e6, l.update_ms, l.draw_ms },
             .{},
         );
         const full = w.arena_full or l.arena_full;

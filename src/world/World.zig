@@ -46,13 +46,13 @@ pub const Stats = struct {
     /// chunks with a non-empty mesh
     meshed: u32 = 0,
     drawn: u32 = 0,
-    drawn_vertices: u64 = 0,
+    drawn_quads: u64 = 0,
     /// chunks within view distance that are still waiting for a mesh
     pending: u32 = 0,
     generated_this_frame: u32 = 0,
     meshed_this_frame: u32 = 0,
-    /// vertices of every mesh within the render distance, drawn or not
-    range_vertices: u64 = 0,
+    /// quads of every mesh within the render distance, drawn or not
+    range_quads: u64 = 0,
     /// meshes are waiting for room in the arena
     arena_full: bool = false,
     workers: u32 = 0,
@@ -982,7 +982,7 @@ pub fn draw(
     var drawn: u32 = 0;
     var meshed: u32 = 0;
     var vertices: u64 = 0;
-    var range_vertices: u64 = 0;
+    var range_quads: u64 = 0;
     self.translucent_draws.clearRetainingCapacity();
 
     var it = self.chunks.valueIterator();
@@ -992,8 +992,8 @@ pub fn draw(
         meshed += 1;
         if (@abs(c.pos.x - center.x) > r or @abs(c.pos.z - center.z) > r) continue;
         if (c.pos.y < config.min_y or c.pos.y > config.max_y) continue;
-        if (c.mesh) |range| range_vertices += range.count;
-        if (c.translucent_mesh) |range| range_vertices += range.count;
+        if (c.mesh) |range| range_quads += range.count;
+        if (c.translucent_mesh) |range| range_quads += range.count;
         if (columns) |set| if (!set.contains(.{ c.pos.x, c.pos.z })) continue;
 
         const origin: math.Vec3 = @floatCast(c.pos.origin() - camera_pos);
@@ -1029,8 +1029,8 @@ pub fn draw(
 
     self.stats.meshed = meshed;
     self.stats.drawn = drawn;
-    self.stats.range_vertices = range_vertices;
-    self.stats.drawn_vertices = vertices;
+    self.stats.range_quads = range_quads;
+    self.stats.drawn_quads = vertices;
     self.stats.draw_ms = @floatCast(watch.ms());
 }
 

@@ -226,6 +226,9 @@ pub fn build(b: *std.Build) !void {
     bench_cpu_step.dependOn(&bench_cpu_run.step);
     // its tests and the headless `MeshArena`'s; apart from `test`, since they need the
     // game's modules (and SDL built) like the benchmark itself
+    // the mesher's test that voxel.vert has its corner tables runs here too
+    const voxel_vert: std.Build.Module.CreateOptions = .{ .root_source_file = b.path("assets/shaders/voxel.vert") };
+    bench_cpu.root_module.addAnonymousImport("voxel_vert", voxel_vert);
     const bench_cpu_tests = b.addTest(.{ .root_module = bench_cpu.root_module });
     const test_bench_step = b.step("test-bench", "Run the CPU benchmark's tests");
     test_bench_step.dependOn(&b.addRunArtifact(bench_cpu_tests).step);
@@ -260,6 +263,8 @@ pub fn build(b: *std.Build) !void {
             },
         }),
     });
+    // for the mesher's test that voxel.vert has its corner tables
+    tests.root_module.addAnonymousImport("voxel_vert", voxel_vert);
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
     const fetch_skin_tests = b.addTest(.{ .root_module = fetch_skin_mod });

@@ -144,7 +144,8 @@ pub fn memoryBudget(self: *const VulkanContext) MemoryBudget {
     };
 }
 
-/// The largest buffer the device takes, in one allocation.
+/// The largest buffer the device takes, in one allocation, that a shader can read whole
+/// (the mesh arena is a storage buffer).
 fn maxBufferBytes(self: *const VulkanContext) u64 {
     var buffer: vk.PhysicalDeviceMaintenance4Properties = .{ .max_buffer_size = 0 };
     var allocation: vk.PhysicalDeviceMaintenance3Properties = .{
@@ -157,7 +158,11 @@ fn maxBufferBytes(self: *const VulkanContext) u64 {
         .properties = undefined,
     };
     self.instance.getPhysicalDeviceProperties2(self.physical_device, &properties);
-    return @min(buffer.max_buffer_size, allocation.max_memory_allocation_size);
+    return @min(
+        buffer.max_buffer_size,
+        allocation.max_memory_allocation_size,
+        properties.properties.limits.max_storage_buffer_range,
+    );
 }
 
 /// Whether the GPU is Apple's (vendor 0x106B), as it is under MoltenVK on a Mac.

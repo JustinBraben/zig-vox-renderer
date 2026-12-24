@@ -218,7 +218,7 @@ fn limitFrame(
         .{
             view.drawn,
             l.load_ms,
-            @as(f64, @floatFromInt(stats.range_vertices)) * @sizeOf(MeshArena.Vertex) / (1 << 20),
+            @as(f64, @floatFromInt(stats.range_quads)) * @sizeOf(MeshArena.Quad) / (1 << 20),
             stats.loaded,
             total / turn_frames,
             slow_ms,
@@ -379,8 +379,8 @@ pub fn frame(
     if (self.frames < steady_frames) return false;
 
     const n: f64 = steady_frames;
-    std.debug.print("bench: loaded {d} chunks ({d} meshed, {d} drawn, {d:.2} M vertices, {d:.0} MiB of meshes) in {d:.0} ms\n", .{
-        stats.loaded, stats.meshed, stats.drawn, @as(f64, @floatFromInt(stats.drawn_vertices)) / 1e6, @as(f64, @floatFromInt(arena_used)) * @sizeOf(MeshArena.Vertex) / (1 << 20), self.load_ms,
+    std.debug.print("bench: loaded {d} chunks ({d} meshed, {d} drawn, {d:.2} M quads, {d:.0} MiB of meshes) in {d:.0} ms\n", .{
+        stats.loaded, stats.meshed, stats.drawn, @as(f64, @floatFromInt(stats.drawn_quads)) / 1e6, @as(f64, @floatFromInt(arena_used)) * @sizeOf(MeshArena.Quad) / (1 << 20), self.load_ms,
     });
     if (view.reduced()) std.debug.print(
         "bench: only {d} of {d} chunks of render distance fit in memory\n",
@@ -394,8 +394,8 @@ pub fn frame(
             self.lod_ms orelse self.load_ms,
         },
     );
-    std.debug.print("bench: distant terrain {d} tiles ({d} leaves, {d} drawn, {d:.2} M vertices)\n", .{
-        lod.tiles, lod.leaves, lod.drawn, @as(f64, @floatFromInt(lod.drawn_vertices)) / 1e6,
+    std.debug.print("bench: distant terrain {d} tiles ({d} leaves, {d} drawn, {d:.2} M quads)\n", .{
+        lod.tiles, lod.leaves, lod.drawn, @as(f64, @floatFromInt(lod.drawn_quads)) / 1e6,
     });
     if (cull) |counts| std.debug.print(
         "bench: gpu culling: {d} of {d} draws visible ({d} outside view, {d} occluded)\n",

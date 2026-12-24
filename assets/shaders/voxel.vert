@@ -1,13 +1,21 @@
 #version 450
 
-// packed vertex, see src/world/mesher.zig
-//   data:  x:6 y:6 z:6 face:3 ao:2 sky:4 block:4 solid:1
-//   color: RGB8 sRGB in the low 24 bits, texture layer in the top 8 (255 = flat color)
-layout(location = 0) in uint in_data;
-layout(location = 1) in uint in_color;
+// One packed quad per visible face (mesher.Quad, see src/world/mesher.zig): this vertex
+// is corner gl_VertexIndex % 4 of quad gl_VertexIndex / 4 in the mesh arena.
+//   words[0]: x:6 y:6 z:6 face:3 rotate:1 back:1 solid:1 block:8
+//   words[1]: per corner 8 bits: sky light:4 (high) block light:4
+//   words[2]: per corner ao:2; size u:6 v:6; flat:1
+layout(std430, set = 0, binding = 3) readonly buffer Quads {
+    uint words[];
+} quads;
+// per block and face: RGB8 sRGB in the low 24 bits, texture layer in the top 8
+// (255 = flat color); mesher.materials
+layout(std430, set = 0, binding = 4) readonly buffer Materials {
+    uint materials[256 * 6];
+};
 // per chunk draw (the draw's firstInstance picks it, see VoxelPipeline.queue)
 // xyz: mesh origin relative to the camera, w: size of a mesh unit in blocks
-layout(location = 2) in vec4 in_origin;
+layout(location = 0) in vec4 in_origin;
 
 layout(set = 0, binding = 0) uniform Scene {
     mat4 view_proj;
@@ -60,27 +68,72 @@ const vec3 face_v[8] = vec3[](
     vec3(0, -1, 0), vec3(0, -1, 0)
 );
 
+// per face and corner (in mesher.corner_uv order): where a 1x1 quad's corner is from
+// its block, and per face the axes a larger quad grows along; mesher.corner_offsets and
+// mesher.quad_axes, which a test keeps this word for word the same as
+const uvec3 corner_offsets[32] = uvec3[](
+    uvec3(1, 0, 0), uvec3(1, 1, 0), uvec3(1, 1, 1), uvec3(1, 0, 1),
+    uvec3(0, 0, 0), uvec3(0, 0, 1), uvec3(0, 1, 1), uvec3(0, 1, 0),
+    uvec3(0, 1, 0), uvec3(0, 1, 1), uvec3(1, 1, 1), uvec3(1, 1, 0),
+    uvec3(0, 0, 0), uvec3(1, 0, 0), uvec3(1, 0, 1), uvec3(0, 0, 1),
+    uvec3(0, 0, 1), uvec3(1, 0, 1), uvec3(1, 1, 1), uvec3(0, 1, 1),
+    uvec3(0, 0, 0), uvec3(0, 1, 0), uvec3(1, 1, 0), uvec3(1, 0, 0),
+    uvec3(0, 0, 0), uvec3(1, 0, 1), uvec3(1, 1, 1), uvec3(0, 1, 0),
+    uvec3(1, 0, 0), uvec3(0, 0, 1), uvec3(0, 1, 1), uvec3(1, 1, 0)
+);
+const uvec3 quad_axes[16] = uvec3[](
+    uvec3(0, 1, 0), uvec3(0, 0, 1),
+    uvec3(0, 0, 1), uvec3(0, 1, 0),
+    uvec3(0, 0, 1), uvec3(1, 0, 0),
+    uvec3(1, 0, 0), uvec3(0, 0, 1),
+    uvec3(1, 0, 0), uvec3(0, 1, 0),
+    uvec3(0, 1, 0), uvec3(1, 0, 0),
+    uvec3(0, 0, 0), uvec3(0, 0, 0),
+    uvec3(0, 0, 0), uvec3(0, 0, 0)
+);
+
 // light reaching a corner by number of open neighbors (0 = enclosed)
 const float ao_curve[4] = float[](0.35, 0.55, 0.78, 1.0);
 
 void main() {
-    vec3 local = vec3(in_data & 63u, (in_data >> 6) & 63u, (in_data >> 12) & 63u);
-    uint face = (in_data >> 18) & 7u;
-    uint ao = (in_data >> 21) & 3u;
+    uint q = uint(gl_VertexIndex) >> 2u;
+    uint i = uint(gl_VertexIndex) & 3u;
+    uint w0 = quads.words[q * 3u];
+    uint w1 = quads.words[q * 3u + 1u];
+    uint w2 = quads.words[q * 3u + 2u];
+
+    uint face = (w0 >> 18) & 7u;
+    // the corner this vertex is: backwards for a plant's back side, or from the second
+    // corner on, which flips the quad's diagonal
+    uint ci = ((w0 >> 22) & 1u) != 0u ? 3u - i : (i + ((w0 >> 21) & 1u)) & 3u;
+    uvec2 uv = uvec2(ci == 1u || ci == 2u, ci >= 2u);
+    uvec2 size = uvec2((w2 >> 8) & 63u, (w2 >> 14) & 63u);
+    // uint math wraps, so a size of 0 flattens the face, as the mesher has it
+    uvec3 corner = uvec3(w0 & 63u, (w0 >> 6) & 63u, (w0 >> 12) & 63u) +
+        corner_offsets[face * 4u + ci] +
+        quad_axes[face * 2u] * (uv.x * (size.x - 1u)) +
+        quad_axes[face * 2u + 1u] * (uv.y * (size.y - 1u));
+    vec3 local = vec3(corner);
 
     vec3 rel = in_origin.xyz + local * in_origin.w;
     gl_Position = scene.view_proj * vec4(rel, 1.0);
 
+    uint block = w0 >> 24;
+    uint color = materials[block * 6u + (face < 6u ? face : 0u)];
+    // flat: the block's color, untextured
+    if (((w2 >> 20) & 1u) != 0u) color = color | 0xff000000u;
+
     v_rel_pos = rel;
     v_normal = normals[face];
-    v_color = unpackUnorm4x8(in_color).rgb;
-    v_ao = ao_curve[ao];
+    v_color = unpackUnorm4x8(color).rgb;
+    v_ao = ao_curve[(w2 >> (ci * 2u)) & 3u];
     // block coordinates on the face; the sampler repeats, so each block shows one whole
     // tile, or a spanning tile's share of it. Meshes start on chunk boundaries, which the
     // span divides, so a spanning tile runs on from one mesh into the next.
     v_uv = vec2(dot(local, face_u[face]), dot(local, face_v[face]));
-    v_layer = in_color >> 24;
+    v_layer = color >> 24;
     if (spans(v_layer)) v_uv /= scene.toon.y;
-    v_light = vec2((in_data >> 23) & 15u, (in_data >> 27) & 15u) / 15.0;
-    v_solid = in_data >> 31;
+    uint light = (w1 >> (ci * 8u)) & 255u;
+    v_light = vec2(light >> 4, light & 15u) / 15.0;
+    v_solid = (w0 >> 23) & 1u;
 }
