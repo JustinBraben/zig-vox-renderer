@@ -276,11 +276,11 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | --- | --- | --- |
 | [x] | Pathfinding: find a way around obstacles, for walking to a click, queued orders, building blueprints and what comes later | 6599ff5 |
 | [x] | LAN multiplayer: host and join, shared blocks, see each other | d352907 |
+| [x] | Multiplayer: the host moves everyone, with prediction on the clients | e3e233d |
+| [x] | Multiplayer: share shades, dropped items, chests and furnaces | b7be304 |
+| [x] | Multiplayer: a dedicated server without a window | 8cf2455 |
 | [ ] | Save shades with the world | |
 | [ ] | Try hot reloading on Linux | |
-| [ ] | Multiplayer: share shades, dropped items, chests and furnaces | |
-| [ ] | Multiplayer: the host moves everyone, with prediction on the clients | |
-| [ ] | Multiplayer: a dedicated server without a window | |
 | [ ] | More biomes: desert, tundra, swamp, ... (see Adding a biome) | |
 | [ ] | Chat between players on the command line | |
 | [ ] | Texture packs: pick a cel-shaded default, and tune the ink lines in game | |
