@@ -72,7 +72,7 @@ zig build run
 
 Add `-Doptimize=ReleaseFast` for an optimized build. Each mode is installed to its own folder, `zig-out/Debug` (the default), `zig-out/ReleaseFast` and so on, with its own `saves/` next to the executable; copy that folder to play the same worlds in another mode. The `shaders`, `textures`, `skin` and `game` steps install to the same folders, so give them the `-Doptimize` the running game was built with.
 
-The game, server, benchmarks and tests are compiled incrementally, also with LLVM. That's meant for `--watch`, which keeps the compiler running. Without it, Zig compiles them again on every build, even when nothing changed; `-Dincremental=false` uses the cache instead. (Zig's own `-fno-incremental` doesn't turn it off, since `build.zig` sets it.)
+The game, server, benchmarks and tests are compiled incrementally (except on macOS), also with LLVM. That's meant for `--watch`, which keeps the compiler running. Without it, Zig compiles them again on every build, even when nothing changed; `-Dincremental=false` uses the cache instead. (Zig's own `-fno-incremental` doesn't turn it off, since `build.zig` sets it.)
 
 The other build steps:
 
@@ -126,6 +126,28 @@ The running game picks up the new build within a moment and logs `game code relo
 
 `-Dhot` builds a small host exe (`zig_vox_renderer_hot`) that loads the game as a library (`vox_game.dll`) next to it, with SDL3 as a DLL too. Plain `zig build` and `zig build run` are unchanged and build the usual single exe. Hot reloading uses the [rl](https://github.com/JustinBraben/rl) library, which is only fetched for `-Dhot` builds. It has only been tried on Windows so far.
 
+### Incremental and watch
+
+These are separate switches: `--watch` rebuilds every time you save, and `-Dincremental` compiles only the code that changed instead of the whole game library. Any of these works as the watcher in the second terminal:
+
+- Rebuild on every save, incrementally except on macOS:
+
+  ```
+  zig build game -Dhot --watch
+  ```
+
+- Rebuild on every save without incremental, so each rebuild compiles the whole library (what macOS does by default):
+
+  ```
+  zig build game -Dhot -Dincremental=false --watch
+  ```
+
+- Rebuild on every save with incremental forced on, to try it on macOS with a newer Zig:
+
+  ```
+  zig build game -Dhot -Dincremental --watch
+  ```
+
 ### Hosting while you play
 
 To play as the host and change the code as you go, use two terminals.
@@ -142,7 +164,7 @@ To play as the host and change the code as you go, use two terminals.
    zig build game -Dhot --watch
    ```
 
-Save a file, and the change shows up in the game you're playing (after about 20 seconds in Debug), with the world, your position and the joined players kept. Both commands compile incrementally by default. The watcher also builds once when it starts, so the first `game code reloaded` comes before you change anything.
+Save a file, and the change shows up in the game you're playing (after about 20 seconds in Debug), with the world, your position and the joined players kept. Both commands compile incrementally by default, except on macOS (see [Incremental and watch](#incremental-and-watch)). The watcher also builds once when it starts, so the first `game code reloaded` comes before you change anything.
 
 To join from another window on the same machine, start the installed game directly, as in step 3 [below](#with-a-headless-server); from another computer, use the IP address of the one hosting. Joined players only get the new code if they run a `-Dhot` build from the same folder. Some changes need a restart: see [What needs a restart](#what-needs-a-restart).
 
@@ -150,7 +172,7 @@ To join from another window on the same machine, start the installed game direct
 
 To work on multiplayer, host the world without a window and join it with hot reloading games, each in its own terminal.
 
-1. Start the server. It's compiled incrementally by default and listens on UDP port 7777:
+1. Start the server. It's compiled incrementally by default (except on macOS) and listens on UDP port 7777:
 
    ```
    zig build server -- --seed=1337 --creative

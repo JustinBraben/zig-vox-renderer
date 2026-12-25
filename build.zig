@@ -12,11 +12,12 @@ pub fn build(b: *std.Build) !void {
     ) orelse false;
     // set per artifact, so it overrides Zig's own -fincremental and -fno-incremental. Not for
     // the host tools: Zig compiles incremental artifacts on every build, changed or not.
+    // Off by default for macOS, where incremental compilation doesn't work currently.
     const incremental = b.option(
         bool,
         "incremental",
-        "Compile the game, server, benchmarks and tests incrementally (default: true)",
-    ) orelse true;
+        "Compile the game, server, benchmarks and tests incrementally (default: true, except for macOS)",
+    ) orelse (target.result.os.tag != .macos);
     const out: OutDirs = .init(b, optimize);
 
     addDocs(b);
