@@ -1,0 +1,42 @@
+name: Zig packages
+description: >
+  Download the packages the build needs, trying again when a server drops the download,
+  and keep them in a cache of their own. Runs after setup-zig, which saves packages and
+  build output together and empties that cache once it's over its size limit.
+
+runs:
+  using: composite
+  steps:
+    - name: Zig version for the cache key
+      id: zig
+      shell: bash
+      run: echo "version=$(zig version)" >> "$GITHUB_OUTPUT"
+    # setup-zig sets ZIG_GLOBAL_CACHE_DIR; p/ in it has the packages' archives
+    - name: Restore the packages
+      id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}/p
+        key: zig-packages-${{ runner.os }}-${{ steps.zig.outputs.version }}-${{ hashFiles('build.zig.zon') }}
+    # `zig build -l` runs build.zig, so it also gets the lazy packages this system needs;
+    # `zig build --fetch` misses those. Finished packages are kept between tries.
+    - name: Download missing packages
+      shell: bash
+      run: |
+        for try in 1 2 3 4; do
+          if zig build -l; then exit 0; fi
+          if [ "$try" -lt 4 ]; then
+            wait=$((try * 15))
+            echo "::warning::zig build -l failed (try $try of 4), trying again in $wait s"
+            sleep "$wait"
+          fi
+        done
+        echo "::error::zig build -l failed 4 times"
+        exit 1
+    # saved now, not when the job ends, so a failing test can't lose them
+    - name: Save the packages
+      if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}/p
+        key: ${{ steps.restore.outputs.cache-primary-key }}

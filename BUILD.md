@@ -253,6 +253,8 @@ The benchmarks live in `src/benchmarks/` (`Bench.zig` is `--bench`); add new one
 
 CI runs it on pushes and pull requests that change code, assets or the build (the `CPU benchmark` job). On a pull request it also builds the base branch and runs both on the same runner, alternating, and `tools/bench_compare.py` puts a table in the job's summary. A measurement more than 15% slower whose runs don't overlap the base's gets a warning, but the job never fails on it: shared runners are noisy, the measurements with workers most of all (±25% between runs even on a quiet machine), while the single-thread ones stay within a few percent. Pushes to main keep their results as an artifact.
 
+CI's stable build and benchmark jobs download the Zig packages first (`.github/actions/zig-packages`), with retries, and cache them by `build.zig.zon`'s hash, apart from the build output.
+
 What CI can't tell: GPU and frame times. Runners have no GPU, so the `Game benchmark smoke test` job only checks that `--bench=4` still starts, loads and draws with software Vulkan (lavapipe) under Xvfb; its times mean nothing. `--load-tier=low|mid|high` fixes the loading tier there, and anywhere numbers from different machines should be compared. Frame times, fly stutters and VSync still need a real machine: `--bench=fly --vsync` before and after a change.
 
 On macOS with VSync off, the GPU times include waiting for the display to take the frame (about 12 ms on a Retina screen), whatever is drawn; they only show the GPU's real work with `--vsync`, or in a small window. On an M3 Pro the game holds 120 fps at full Retina resolution with VSync on.
