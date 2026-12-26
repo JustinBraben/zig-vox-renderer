@@ -7,6 +7,8 @@
 //!   around something (Mobs.zig)
 //! - dropped items: `Item` + `Lifetime` (Items.zig)
 //! - chests: `Chest`, and furnaces: `Furnace`, found by block position (Containers.zig)
+//! - planned blocks: `Planned` + `Place`, and a `Blocked` when that failed, found by
+//!   position (Blueprint.zig)
 //! - in a joined game, the host's shades and dropped items, each with a `Mirrored`
 //!
 //! A view of `Body` alone walks the player and the shades; a shade is told apart by
@@ -15,6 +17,7 @@
 const ecs = @import("../ecs.zig");
 const Player = @import("../Player.zig");
 const Containers = @import("Containers.zig");
+const Blueprint = @import("Blueprint.zig");
 const history = @import("../net/history.zig");
 
 pub const Entity = ecs.Entity;
@@ -27,6 +30,9 @@ pub const Shade = @import("Mobs.zig").Shade;
 pub const Item = @import("Items.zig").Item;
 pub const Chest = Containers.Chest;
 pub const Furnace = Containers.Furnace;
+pub const Planned = Blueprint.Planned;
+pub const Place = Blueprint.Place;
+pub const Blocked = Blueprint.Blocked;
 /// A player's mode, inventory and open screen (Game.zig).
 pub const Seat = @import("Game.zig").Seat;
 
@@ -134,6 +140,9 @@ pub const Registry = ecs.Registry(.{
     Item,
     Chest,
     Furnace,
+    Planned,
+    Place,
+    Blocked,
     Seat,
     Mirrored,
 });

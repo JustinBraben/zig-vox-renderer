@@ -36,6 +36,7 @@ const sprites = @import("../gfx.zig").sprites;
 const crafting = @import("crafting.zig");
 const smelting = @import("smelting.zig");
 const Containers = @import("Containers.zig");
+const Blueprint = @import("Blueprint.zig");
 const Furnace = Containers.Furnace;
 const item = @import("item.zig");
 const ItemId = item.ItemId;
@@ -184,7 +185,7 @@ allocator: Allocator,
 /// no shades: none spawn and any around are gone (survival is otherwise unchanged)
 peaceful: bool = false,
 difficulty: Difficulty = .medium,
-/// the players, shades, dropped items, chests and furnaces (entities.zig)
+/// the players, shades, dropped items, chests, furnaces and planned blocks (entities.zig)
 registry: Registry,
 /// the player acted for: the local player's entity, or while `tickPlayer` runs for
 /// another player, theirs. `body`, `health`, `seat` and the rest are this player's.
@@ -197,6 +198,8 @@ mobs: Mobs = .{},
 /// finds the ways for every `Route` (Route.zig), the players' and the shades'
 finder: Finder = .{},
 containers: Containers = .{},
+/// what is planned to be built; planning and building it only makes orders (Orders.zig)
+blueprint: Blueprint = .{},
 /// where players come back after dying
 spawn: Pos,
 rng: std.Random.DefaultPrng,
@@ -270,7 +273,8 @@ pub fn digest(self: *const Game) u64 {
     const random = self.randomState();
     hash.update(std.mem.sliceAsBytes(&random.game));
     hash.update(std.mem.sliceAsBytes(&random.mobs));
-    const alive: u64 = self.registry.alive();
+    // planned blocks aren't in the recorded input, and change nothing until built
+    const alive: u64 = self.registry.alive() - self.registry.len(entities.Planned);
     hash.update(std.mem.asBytes(&alive));
     return hash.final();
 }
@@ -279,9 +283,11 @@ pub fn deinit(self: *Game) void {
     self.registry.deinit();
     self.finder.deinit(self.allocator);
     self.containers.deinit(self.allocator);
+    self.blueprint.deinit(self.allocator);
 }
 
-/// Takes away every entity but the player: shades, dropped items, chests and furnaces.
+/// Takes away the shades, dropped items, chests and furnaces, leaving the player and the
+/// blueprint.
 pub fn clearEntities(self: *Game) void {
     Mobs.clear(&self.registry);
     Items.clear(&self.registry);
