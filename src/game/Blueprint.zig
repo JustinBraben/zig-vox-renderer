@@ -5,8 +5,13 @@
 //! Each planned block is an entity (entities.zig) with a `Planned` and a `Place`, and a
 //! `Blocked` when it couldn't be placed; this keeps the entity of each by its position.
 //!
+//! A part of the plan or of the world can be copied (`copyFrom`), turned and planned
+//! again elsewhere (`stamp`).
+//!
 //! Kept with the world in blueprint.dat, little endian: "VOXB", u32 version, u32 count,
-//! then per block i32 x, y, z and u16 item.
+//! then per block i32 x, y, z, u8 what is there (bit 0 a block to place) and its u16
+//! item; then the copy: u8 size x, y, z, u32 count, per block u8 x, y, z and u16 item.
+//! Version 1 had only the blocks to place, without the u8.
 
 const std = @import("std");
 const raycast = @import("../world.zig").raycast;
@@ -29,7 +34,13 @@ pub const max_kinds = @typeInfo(ItemId).@"enum".field_names.len;
 pub const max_side = 32;
 
 const magic = "VOXB";
-const version = 1;
+const version = 2;
+
+/// What a planned block's u8 in blueprint.dat says.
+const Flags = packed struct(u8) {
+    place: bool = false,
+    _: u7 = 0,
+};
 
 /// Something to do at a block, as a component.
 pub const Planned = struct { cell: [3]i32 };
@@ -44,9 +55,12 @@ pub const Blocked = struct {};
 map: std.AutoHashMapUnmanaged([3]i32, Entity) = .empty,
 /// whether the player is building it
 building: bool = false,
+/// what was last copied, kept until something else is
+copy: Copy = .{},
 
 pub fn deinit(self: *Blueprint, allocator: std.mem.Allocator) void {
     self.map.deinit(allocator);
+    self.copy.parts.deinit(allocator);
 }
 
 pub fn clear(self: *Blueprint, registry: *Registry) void {
@@ -54,6 +68,7 @@ pub fn clear(self: *Blueprint, registry: *Registry) void {
     while (it.next()) |e| registry.destroy(e.*);
     self.map.clearRetainingCapacity();
     self.building = false;
+    self.copy.parts.clearRetainingCapacity();
 }
 
 pub fn count(self: *const Blueprint) usize {
@@ -232,8 +247,7 @@ pub const Shape = enum {
 /// The mouse dragged over a plane of blocks: a line or a `Shape` to plan, or to take off
 /// the plan.
 pub const Drag = struct {
-    /// what to plan; null takes blocks off
-    item: ?ItemId,
+    does: Does,
     start: [3]i32,
     end: [3]i32,
     /// the axis across the plane: that of the face first clicked
@@ -243,22 +257,53 @@ pub const Drag = struct {
     shape: Shape = .rectangle,
     /// both sides as long as the longer one
     equal: bool = false,
+    /// which way along `axis` is out of the face
+    out: i32 = 1,
+    /// how many more layers there are, out of the face, or into it (negative)
+    depth: i32 = 0,
+
+    pub const Does = union(enum) {
+        place: ItemId,
+        /// takes blocks off the plan
+        erase,
+        copy,
+
+        /// Whether the mouse wheel gives the drag a height.
+        pub fn deep(self: Does) bool {
+            return self == .copy;
+        }
+    };
 
     /// From the block `start`, clicked on the face with `normal`: its own face, or
     /// (`against`) that of the block next to it.
-    pub fn init(item: ?ItemId, start: [3]i32, normal: [3]i32, against: bool) Drag {
+    pub fn init(does: Does, start: [3]i32, normal: [3]i32, against: bool) Drag {
         var axis: usize = 1;
         for (normal, 0..) |n, i| if (n != 0) {
             axis = i;
         };
         const far_side = (normal[axis] > 0) != against;
         return .{
-            .item = item,
+            .does = does,
             .start = start,
             .end = start,
             .axis = axis,
             .plane = @floatFromInt(start[axis] + @intFromBool(far_side)),
+            .out = if (normal[axis] < 0) -1 else 1,
         };
+    }
+
+    /// Adds layers by `notches` of the mouse wheel, up being out of the face.
+    pub fn deepen(self: *Drag, notches: i32) void {
+        const most = max_side - 1;
+        self.depth = std.math.clamp(self.depth + std.math.clamp(notches, -most, most), -most, most);
+        self.end[self.axis] = self.start[self.axis] + self.out * self.depth;
+    }
+
+    /// The lowest and the highest corner of the box around it.
+    pub fn box(self: Drag) [2][3]i32 {
+        const a: @Vector(3, i32) = self.start;
+        const b: @Vector(3, i32) = self.end;
+        return .{ @min(a, b), @max(a, b) };
     }
 
     /// Moves the end to where the mouse's ray meets the plane, if it does.
@@ -311,10 +356,7 @@ pub const Drag = struct {
 
     pub fn cells(self: Drag) Cells {
         var it: Cells = undefined;
-        for (0..3) |i| {
-            it.min[i] = @min(self.start[i], self.end[i]);
-            it.max[i] = @max(self.start[i], self.end[i]);
-        }
+        it.min, it.max = self.box();
         it.at = it.min;
         it.over = false;
         it.drag = self;
@@ -351,14 +393,100 @@ pub fn free(world: anytype, cell: [3]i32) bool {
     return !world.isSolid(cell[0], cell[1], cell[2]);
 }
 
-/// Does what was dragged; false when some of it didn't fit.
+/// Does what was dragged, but for a copy (`copyFrom`); false when some of it didn't fit.
 pub fn apply(self: *Blueprint, registry: *Registry, world: anytype, drag: Drag) !bool {
     var fits = true;
     var it = drag.cells();
+    while (it.next()) |cell| switch (drag.does) {
+        .place => |item| if (free(world, cell) and !try self.put(registry, cell, item)) {
+            fits = false;
+        },
+        .erase => _ = self.remove(registry, cell),
+        .copy => unreachable,
+    };
+    return fits;
+}
+
+/// Blocks to plan again elsewhere.
+pub const Copy = struct {
+    /// how many blocks it is long, high and wide
+    size: [3]u8 = @splat(0),
+    parts: std.ArrayList(Part) = .empty,
+
+    pub const Part = struct {
+        /// from the lowest corner
+        at: [3]u8,
+        item: ItemId,
+    };
+
+    /// Turns it a quarter around, seen from above.
+    pub fn turn(self: *Copy) void {
+        for (self.parts.items) |*part| {
+            const x, const y, const z = part.at;
+            part.at = .{ self.size[2] - 1 - z, y, x };
+        }
+        std.mem.swap(u8, &self.size[0], &self.size[2]);
+    }
+
+    /// Where its lowest corner goes with the middle of its floor at `cell`.
+    pub fn cornerAt(self: *const Copy, cell: [3]i32) [3]i32 {
+        return .{ cell[0] - self.size[0] / 2, cell[1], cell[2] - self.size[2] / 2 };
+    }
+};
+
+/// Where `part` of a copy goes with its lowest corner at `corner`.
+pub fn partCell(corner: [3]i32, part: Copy.Part) [3]i32 {
+    return @as(@Vector(3, i32), corner) + @as(@Vector(3, i32), part.at);
+}
+
+/// Copies what is planned or built in `drag`'s box, in place of the last copy: all but
+/// air, water, bedrock and what grows wild. The copy is only as big as what is in it.
+/// False, with the last copy kept, when there is nothing or too much.
+pub fn copyFrom(self: *Blueprint, registry: *const Registry, world: anytype, drag: Drag) !bool {
+    const gpa = registry.allocator;
+    const Cell = @Vector(3, i32);
+    var low: Cell = @splat(std.math.maxInt(i32));
+    var high: Cell = @splat(std.math.minInt(i32));
+    var parts: std.ArrayList(Copy.Part) = .empty;
+    defer parts.deinit(gpa);
+    var box = drag;
+    box.shape = .rectangle;
+    const corner: Cell = box.box()[0];
+    var it = box.cells();
     while (it.next()) |cell| {
-        if (drag.item) |item| {
-            if (free(world, cell) and !try self.put(registry, cell, item)) fits = false;
-        } else _ = self.remove(registry, cell);
+        const item = self.itemAt(registry, cell) orelse builtItem(world, cell) orelse continue;
+        if (parts.items.len == capacity) return false;
+        const at: Cell = @as(Cell, cell) - corner;
+        try parts.append(gpa, .{ .at = toBytes(at), .item = item });
+        low = @min(low, at);
+        high = @max(high, at);
+    }
+    if (parts.items.len == 0) return false;
+    for (parts.items) |*part| part.at = toBytes(@as(Cell, part.at) - low);
+    self.copy.size = toBytes(high - low + @as(Cell, @splat(1)));
+    std.mem.swap(std.ArrayList(Copy.Part), &self.copy.parts, &parts);
+    return true;
+}
+
+fn toBytes(v: @Vector(3, i32)) [3]u8 {
+    return @as(@Vector(3, u8), @intCast(v));
+}
+
+/// The item for the block of the world at `cell`, if it's one to copy.
+fn builtItem(world: anytype, cell: [3]i32) ?ItemId {
+    const id = world.getBlock(cell[0], cell[1], cell[2]) orelse return null;
+    if (id == .air or id == .water or id == .bedrock or id.isPlant()) return null;
+    const item: ItemId = .fromBlock(id);
+    return if (item.block() != null) item else null;
+}
+
+/// Plans the copy with its lowest corner at `corner`, where nothing is in the way; false
+/// when some of it didn't fit in the plan.
+pub fn stamp(self: *Blueprint, registry: *Registry, world: anytype, corner: [3]i32) !bool {
+    var fits = true;
+    for (self.copy.parts.items) |part| {
+        const cell = partCell(corner, part);
+        if (free(world, cell) and !try self.put(registry, cell, part.item)) fits = false;
     }
     return fits;
 }
@@ -385,7 +513,14 @@ pub fn encode(self: *const Blueprint, registry: *const Registry, out: *std.Array
     var it = registry.viewConst(.{ Planned, Place });
     while (it.next()) |e| {
         for (it.get(Planned, e).cell) |v| try appendInt(gpa, out, i32, v);
+        try out.append(gpa, @bitCast(Flags{ .place = true }));
         try appendInt(gpa, out, u16, @backingInt(it.get(Place, e).item));
+    }
+    try out.appendSlice(gpa, &self.copy.size);
+    try appendInt(gpa, out, u32, @intCast(self.copy.parts.items.len));
+    for (self.copy.parts.items) |part| {
+        try out.appendSlice(gpa, &part.at);
+        try appendInt(gpa, out, u16, @backingInt(part.item));
     }
 }
 
@@ -401,19 +536,37 @@ pub fn decode(self: *Blueprint, registry: *Registry, data: []const u8) !void {
     errdefer self.clear(registry);
     var in: std.Io.Reader = .fixed(data);
     if (!std.mem.eql(u8, try in.takeArray(magic.len), magic)) return error.BadMagic;
-    if (try in.takeInt(u32, .little) != version) return error.UnsupportedVersion;
+    const from = try in.takeInt(u32, .little);
+    if (from != 1 and from != version) return error.UnsupportedVersion;
     const total = try in.takeInt(u32, .little);
     if (total > capacity) return error.TooLarge;
     for (0..total) |_| {
         var cell: [3]i32 = undefined;
         for (&cell) |*v| v.* = try in.takeInt(i32, .little);
-        const item = std.enums.fromInt(ItemId, try in.takeInt(u16, .little)) orelse
-            return error.BadItem;
-        if (item.block() == null) return error.BadItem;
         // far outside any world; coordinates next to it must not overflow
         for (cell) |v| if (@abs(v) > 1 << 30) return error.BadCell;
-        _ = try self.put(registry, cell, item);
+        const flags: Flags = if (from == 1) .{ .place = true } else @bitCast(try in.takeByte());
+        if (flags != Flags{ .place = true }) return error.BadFlags;
+        _ = try self.put(registry, cell, try takeItem(&in));
     }
+    if (from == 1) return;
+    const copy = &self.copy;
+    copy.size = (try in.takeArray(3)).*;
+    for (copy.size) |side| if (side > max_side) return error.TooLarge;
+    const parts = try in.takeInt(u32, .little);
+    if (parts > capacity) return error.TooLarge;
+    try copy.parts.ensureTotalCapacity(registry.allocator, parts);
+    for (0..parts) |_| {
+        const at = (try in.takeArray(3)).*;
+        for (at, copy.size) |v, side| if (v >= side) return error.BadCell;
+        copy.parts.appendAssumeCapacity(.{ .at = at, .item = try takeItem(&in) });
+    }
+}
+
+fn takeItem(in: *std.Io.Reader) !ItemId {
+    const item = std.enums.fromInt(ItemId, try in.takeInt(u16, .little)) orelse
+        return error.BadItem;
+    return if (item.block() != null) item else error.BadItem;
 }
 
 const testing = std.testing;
@@ -436,7 +589,7 @@ test "dragging over the ground plans a rectangle, and taking it off again" {
     const reg = &game.registry;
     const plan = &game.blueprint;
 
-    var drag: Drag = .init(.planks, .{ 2, 0, 0 }, .{ 0, 1, 0 }, true);
+    var drag: Drag = .init(.{ .place = .planks }, .{ 2, 0, 0 }, .{ 0, 1, 0 }, true);
     try testing.expectEqual(0, drag.plane);
     // straight down onto (5, 0, 2)
     drag.moveTo(.{ 5.5, 20, 2.5 }, .{ 0, -1, 0 });
@@ -446,7 +599,7 @@ test "dragging over the ground plans a rectangle, and taking it off again" {
     try testing.expect(plan.get(.{ 3, 0, 1 }) == null);
     try testing.expect(plan.get(.{ 5, 0, 2 }) != null);
 
-    drag = .init(null, .{ 2, 0, 0 }, .{ 0, 1, 0 }, false);
+    drag = .init(.erase, .{ 2, 0, 0 }, .{ 0, 1, 0 }, false);
     try testing.expectEqual(1, drag.plane);
     drag.moveTo(.{ 5.5, 20, 0.5 }, .{ 0, -1, 0 });
     _ = try plan.apply(reg, &world, drag);
@@ -456,7 +609,7 @@ test "dragging over the ground plans a rectangle, and taking it off again" {
     drag.moveTo(.{ 500.5, 20, 0.5 }, .{ 0, -1, 0 });
     try testing.expectEqual(2 + max_side - 1, drag.end[0]);
     // up a wall, x stays
-    drag = .init(.planks, .{ 7, 0, 0 }, .{ -1, 0, 0 }, true);
+    drag = .init(.{ .place = .planks }, .{ 7, 0, 0 }, .{ -1, 0, 0 }, true);
     try testing.expectEqual(8, drag.plane);
     drag.moveTo(.{ 0, 3.5, 2.5 }, .{ 1, 0, 0 });
     try testing.expectEqual([3]i32{ 7, 3, 2 }, drag.end);
@@ -465,7 +618,7 @@ test "dragging over the ground plans a rectangle, and taking it off again" {
 /// The rows of a drag of `shape` over `width` by `height` blocks of ground, '#' where it
 /// is, the start's first.
 fn drawn(buf: []u8, shape: Shape, width: i32, height: i32) []const u8 {
-    var drag: Drag = .init(.planks, .{ 0, 0, 0 }, .{ 0, 1, 0 }, true);
+    var drag: Drag = .init(.{ .place = .planks }, .{ 0, 0, 0 }, .{ 0, 1, 0 }, true);
     drag.shape = shape;
     drag.end = .{ width - 1, 0, height - 1 };
     var len: usize = 0;
@@ -514,7 +667,7 @@ test "the shapes of a drag" {
 }
 
 test "a gable goes up a wall, whichever way it's dragged, and equal sides are" {
-    var drag: Drag = .init(.planks, .{ 7, 0, 4 }, .{ -1, 0, 0 }, true);
+    var drag: Drag = .init(.{ .place = .planks }, .{ 7, 0, 4 }, .{ -1, 0, 0 }, true);
     drag.shape = .triangle;
     drag.moveTo(.{ 0, 2.5, 0.5 }, .{ 1, 0, 0 });
     try testing.expectEqual([3]i32{ 7, 2, 0 }, drag.end);
@@ -535,7 +688,7 @@ test "the plan holds only so many blocks" {
     const reg = &game.registry;
     const plan = &game.blueprint;
     for (0..2) |y| {
-        var drag: Drag = .init(.dirt, .{ 0, @intCast(y), 0 }, .{ 0, 1, 0 }, true);
+        var drag: Drag = .init(.{ .place = .dirt }, .{ 0, @intCast(y), 0 }, .{ 0, 1, 0 }, true);
         drag.end = .{ max_side - 1, @intCast(y), max_side - 1 };
         try testing.expectEqual(y == 0, try plan.apply(reg, &world, drag));
     }
@@ -647,4 +800,76 @@ test "a plan reads back the same, and a damaged one is an error" {
     try testing.expectError(error.EndOfStream, back.decode(&other.registry, data.items[0 .. data.items.len - 1]));
     try testing.expectEqual(0, back.count());
     try testing.expectError(error.BadMagic, back.decode(&other.registry, "nonsense"));
+}
+
+test "a copy of what is planned and built is planned again elsewhere, turned" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame();
+    defer game.deinit();
+    const reg = &game.registry;
+    const plan = &game.blueprint;
+    // an L of planks, built, with a lamp planned on top of its end
+    for ([_][3]i32{ .{ 4, 0, 4 }, .{ 5, 0, 4 }, .{ 6, 0, 4 }, .{ 6, 0, 5 } }) |cell| {
+        try world.setBlock(cell[0], cell[1], cell[2], .planks);
+    }
+    try world.setBlock(4, 0, 5, .poppy);
+    _ = try plan.put(reg, .{ 6, 1, 5 }, .lamp);
+
+    var drag: Drag = .init(.copy, .{ 2, 0, 2 }, .{ 0, 1, 0 }, true);
+    drag.moveTo(.{ 8.5, 20, 8.5 }, .{ 0, -1, 0 });
+    // only the layer on the ground, and more by the wheel
+    try testing.expect(try plan.copyFrom(reg, &world, drag));
+    try testing.expectEqual(4, plan.copy.parts.items.len);
+    drag.deepen(3);
+    try testing.expectEqual(3, drag.end[1]);
+    try testing.expect(try plan.copyFrom(reg, &world, drag));
+    // without the flower
+    try testing.expectEqual(5, plan.copy.parts.items.len);
+    try testing.expectEqual([3]u8{ 3, 2, 2 }, plan.copy.size);
+
+    plan.copy.turn();
+    try testing.expectEqual([3]u8{ 2, 2, 3 }, plan.copy.size);
+    const corner = plan.copy.cornerAt(.{ 21, 0, 21 });
+    try testing.expectEqual([3]i32{ 20, 0, 20 }, corner);
+    try testing.expect(try plan.stamp(reg, &world, corner));
+    try testing.expectEqual(1 + 5, plan.count());
+    for ([_][3]i32{ .{ 21, 0, 20 }, .{ 21, 0, 21 }, .{ 21, 0, 22 }, .{ 20, 0, 22 } }) |cell| {
+        try testing.expectEqual(ItemId.planks, plan.itemAt(reg, cell).?);
+    }
+    try testing.expectEqual(ItemId.lamp, plan.itemAt(reg, .{ 20, 1, 22 }).?);
+    // four turns are none
+    const before_turns = try testing.allocator.dupe(Copy.Part, plan.copy.parts.items);
+    defer testing.allocator.free(before_turns);
+    for (0..4) |_| plan.copy.turn();
+    try testing.expectEqualSlices(Copy.Part, before_turns, plan.copy.parts.items);
+
+    // nothing there: the last copy stays
+    drag = .init(.copy, .{ 50, 5, 50 }, .{ 0, 1, 0 }, true);
+    try testing.expect(!try plan.copyFrom(reg, &world, drag));
+    try testing.expectEqual(5, plan.copy.parts.items.len);
+
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(testing.allocator);
+    try plan.encode(reg, &data);
+    var other = try testGame();
+    defer other.deinit();
+    try other.blueprint.decode(&other.registry, data.items);
+    try testing.expectEqual(6, other.blueprint.count());
+    try testing.expectEqualSlices(Copy.Part, plan.copy.parts.items, other.blueprint.copy.parts.items);
+}
+
+test "a plan saved before there were copies still loads" {
+    var game = try testGame();
+    defer game.deinit();
+    try game.blueprint.decode(
+        &game.registry,
+        "VOXB" ++ "\x01\x00\x00\x00" ++ "\x01\x00\x00\x00" ++
+            "\x02\x00\x00\x00" ++ "\xff\xff\xff\xff" ++ "\x03\x00\x00\x00" ++ "\x0b\x00",
+    );
+    try testing.expectEqual(1, game.blueprint.count());
+    try testing.expectEqual(
+        ItemId.planks,
+        game.blueprint.itemAt(&game.registry, .{ 2, -1, 3 }).?,
+    );
 }

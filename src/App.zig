@@ -238,6 +238,8 @@ orders: Orders,
 drag: ?Blueprint.Drag,
 /// the shape drags fill
 plan_shape: Blueprint.Shape,
+/// what the mouse does in blueprint mode
+plan_tool: PlanTool,
 /// the block picked to plan with; the one in hand when null, or no longer carried
 plan_item: ?ItemId,
 /// where blueprint mode's controls and list were last drawn, and how far the list is
@@ -617,6 +619,7 @@ pub fn init(
     self.drag = null;
     self.plan_item = null;
     self.plan_shape = .rectangle;
+    self.plan_tool = .place;
     self.plan_column = .{};
     self.plan_scroll = 0;
     self.breaking = false;
@@ -1185,11 +1188,49 @@ fn orbitRelease(self: *App) void {
     self.breaking = false;
     const drag = self.drag orelse return;
     self.drag = null;
-    const fits = self.game.blueprint.apply(&self.game.registry, &self.world, drag) catch |err| blk: {
-        log.err("planning failed: {t}", .{err});
-        break :blk true;
+    self.applyDrag(drag) catch |err| log.err("planning failed: {t}", .{err});
+}
+
+fn applyDrag(self: *App, drag: Blueprint.Drag) !void {
+    const plan = &self.game.blueprint;
+    if (drag.does != .copy) {
+        if (!try plan.apply(&self.game.registry, &self.world, drag)) self.sayFull();
+    } else if (try plan.copyFrom(&self.game.registry, &self.world, drag)) {
+        self.plan_tool = .stamp;
+    } else {
+        self.command_line.say("Nothing to copy there, or too much", self.backend.nanoTime());
+    }
+}
+
+/// What the mouse does in blueprint mode, but for Ctrl, which takes blocks off the plan.
+const PlanTool = enum {
+    place,
+    /// a drag copies what is planned or built there
+    copy,
+    /// a click plans the copy
+    stamp,
+};
+
+/// The key for copying: selects what to copy, then plans the last copy again, then goes
+/// back to placing blocks.
+fn nextCopyTool(self: *App) void {
+    self.drag = null;
+    self.plan_tool = switch (self.plan_tool) {
+        .copy => if (self.game.blueprint.copy.parts.items.len > 0) .stamp else .place,
+        .stamp => .place,
+        else => .copy,
     };
-    if (!fits) self.command_line.say("The blueprint is full", self.backend.nanoTime());
+}
+
+/// Where a click would plan the copy: its lowest corner.
+fn stampCorner(self: *const App) ?[3]i32 {
+    if (self.controls_rect.contains(self.mouse) or self.plan_column.contains(self.mouse)) return null;
+    const spot = self.plannedSpot() orelse return null;
+    return self.game.blueprint.copy.cornerAt(spot.cell);
+}
+
+fn sayFull(self: *App) void {
+    self.command_line.say("The blueprint is full", self.backend.nanoTime());
 }
 
 /// A press in blueprint mode: picks a block from the palette, or starts dragging blocks
@@ -1206,15 +1247,28 @@ fn startDrag(self: *App) void {
         self.mouse[1],
     )) |i| {
         self.plan_item = kinds[i];
+        self.plan_tool = .place;
     } else if (self.plan_column.contains(self.mouse)) {
         // not onto what the controls or the list hide
     } else if (modHeld(c.SDL_KMOD_CTRL)) {
         const hit = self.pointedPlan() orelse return;
-        self.drag = .init(null, hit.block, hit.normal, false);
+        self.drag = .init(.erase, hit.block, hit.normal, false);
+    } else if (self.plan_tool == .stamp) {
+        const corner = self.stampCorner() orelse return;
+        const fits = self.game.blueprint.stamp(
+            &self.game.registry,
+            &self.world,
+            corner,
+        ) catch |err| return log.err("planning failed: {t}", .{err});
+        if (!fits) self.sayFull();
     } else {
-        const item = self.planItem() orelse return;
+        const does: Blueprint.Drag.Does = switch (self.plan_tool) {
+            .place => .{ .place = self.planItem() orelse return },
+            .copy => .copy,
+            .stamp => unreachable,
+        };
         const spot = self.plannedSpot() orelse return;
-        self.drag = .init(item, spot.cell, spot.normal, spot.against);
+        self.drag = .init(does, spot.cell, spot.normal, spot.against);
     }
 }
 
@@ -1229,11 +1283,13 @@ fn planItem(self: *const App) ?ItemId {
     return self.heldBlock();
 }
 
-/// Esc in the third-person camera ends one thing at a time: a drag, the orders, the
-/// mode. False when there is nothing left to end.
+/// Esc in the third-person camera ends one thing at a time: a drag, copying, the orders,
+/// the mode. False when there is nothing left to end.
 fn escapeOrbit(self: *App) bool {
     if (self.drag != null) {
         self.drag = null;
+    } else if (self.orbit.mode == .blueprint and self.plan_tool != .place) {
+        self.plan_tool = .place;
     } else if (self.orders.len > 0 or self.game.blueprint.building) {
         self.clearOrders();
     } else if (self.orbit.mode != .normal) {
@@ -1341,7 +1397,7 @@ fn sayBuilt(self: *App) void {
 fn drawBlueprint(self: *const App, batch: *sprites.Batch) void {
     const erasing: ?Blueprint.Drag = blk: {
         const drag = self.drag orelse break :blk null;
-        break :blk if (drag.item == null) drag else null;
+        break :blk if (drag.does == .erase) drag else null;
     };
     const registry = &self.game.registry;
     var it = registry.viewConst(.{ Blueprint.Planned, Blueprint.Place });
@@ -1355,13 +1411,49 @@ fn drawBlueprint(self: *const App, batch: *sprites.Batch) void {
             if (registry.has(Blueprint.Blocked, e) or erased) sprites.rgba(255, 80, 80, 0) else null,
         );
     }
-    const drag = self.drag orelse return;
-    const item = drag.item orelse return;
-    var cells = drag.cells();
-    while (cells.next()) |cell| {
-        if (self.game.blueprint.get(cell) != null or !Blueprint.free(&self.world, cell)) continue;
-        self.drawGhost(batch, cell, item, null);
+    if (self.plan_tool == .stamp and self.orbit.mode == .blueprint and self.drag == null and
+        !modHeld(c.SDL_KMOD_CTRL))
+    {
+        const corner = self.stampCorner() orelse return;
+        for (self.game.blueprint.copy.parts.items) |part| {
+            const cell = Blueprint.partCell(corner, part);
+            if (Blueprint.free(&self.world, cell)) self.drawGhost(batch, cell, part.item, null);
+        }
+        return;
     }
+    const drag = self.drag orelse return;
+    switch (drag.does) {
+        .erase => {},
+        .copy => self.drawBox(batch, drag, sprites.rgba(120, 190, 255, 70)),
+        .place => |item| {
+            var cells = drag.cells();
+            while (cells.next()) |cell| {
+                if (self.game.blueprint.get(cell) != null) continue;
+                if (Blueprint.free(&self.world, cell)) self.drawGhost(batch, cell, item, null);
+            }
+        },
+    }
+}
+
+/// The box around `drag`, in one color, a little larger so its faces are clear of the
+/// blocks' own.
+fn drawBox(self: *const App, batch: *sprites.Batch, drag: Blueprint.Drag, color: u32) void {
+    const low, const high = drag.box();
+    var center: @Vector(3, f64) = undefined;
+    var half: math.Vec3 = undefined;
+    inline for (0..3) |i| {
+        const a: f64 = @floatFromInt(low[i]);
+        const b: f64 = @floatFromInt(high[i] + 1);
+        center[i] = (a + b) / 2;
+        half[i] = @floatCast((b - a) / 2 + 0.01);
+    }
+    batch.box(
+        @as(math.Vec3, @floatCast(center - self.view.position)),
+        half,
+        0,
+        @splat(sprites.no_texture),
+        @splat(color),
+    );
 }
 
 fn drawGhost(
@@ -1771,6 +1863,8 @@ pub fn iterate(self: *App) !bool {
                         event.wheel.y,
                         Blueprint.needs(&self.game.registry, &needs).len,
                     );
+                } else if (self.drag != null and self.drag.?.does.deep()) {
+                    if (event.wheel.y != 0) self.drag.?.deepen(if (event.wheel.y > 0) 1 else -1);
                 } else self.orbit.zoom(event.wheel.y);
             } else if (self.playing and event.wheel.y != 0) {
                 self.queue(.{ .scroll = if (event.wheel.y < 0) 1 else -1 });
@@ -3273,6 +3367,10 @@ fn actionPressed(self: *App, action: controls.Action) void {
         .blueprint_shape => if (orbit and self.orbit.mode == .blueprint) {
             self.plan_shape = self.plan_shape.next();
         },
+        .blueprint_copy => if (orbit and self.orbit.mode == .blueprint) self.nextCopyTool(),
+        .blueprint_turn => if (orbit and self.orbit.mode == .blueprint) {
+            self.game.blueprint.copy.turn();
+        },
         .blueprint_help => {
             const settings = &self.settings;
             const shown = if (orbit and self.orbit.mode == .blueprint)
@@ -3449,23 +3547,49 @@ fn drawPlanHud(
         self.mouse,
     );
 
-    var keys: [4][16]u8 = undefined;
+    var keys: [6][16]u8 = undefined;
     const help_key = self.bindings.get(.blueprint_help).name(&keys[2]);
-    const removing = if (self.drag) |drag| drag.item == null else modHeld(c.SDL_KMOD_CTRL);
+    const removing = if (self.drag) |drag| drag.does == .erase else modHeld(c.SDL_KMOD_CTRL);
     const equal = modHeld(c.SDL_KMOD_SHIFT);
+    const tool = self.plan_tool;
     var shape_buf: [32]u8 = undefined;
-    const all_lines = [_]hud.HelpLine{
-        .{ .keys = "Left click / drag", .does = "Place blocks" },
-        .{ .keys = "Ctrl + click / drag", .does = "Remove blocks", .lit = removing },
-        .{
-            .keys = self.bindings.get(.blueprint_shape).name(&keys[3]),
-            .does = std.fmt.bufPrint(
-                &shape_buf,
-                "Shape: {s}",
-                .{self.plan_shape.name(equal)},
-            ) catch "Shape",
+    const shape_line: hud.HelpLine = .{
+        .keys = self.bindings.get(.blueprint_shape).name(&keys[3]),
+        .does = std.fmt.bufPrint(
+            &shape_buf,
+            "Shape: {s}",
+            .{self.plan_shape.name(equal)},
+        ) catch "Shape",
+    };
+    const equal_line: hud.HelpLine = .{ .keys = "Shift + drag", .does = "Equal sides", .lit = equal };
+    const height_line: hud.HelpLine = .{ .keys = "Wheel in a drag", .does = "Higher or lower" };
+    const copy_key = self.bindings.get(.blueprint_copy).name(&keys[4]);
+    const last_copy = self.game.blueprint.copy.parts.items.len > 0;
+    const tool_lines: [4]hud.HelpLine = switch (tool) {
+        .place => .{
+            .{ .keys = "Left click / drag", .does = "Place blocks" },
+            shape_line,
+            equal_line,
+            .{ .keys = copy_key, .does = "Copy" },
         },
-        .{ .keys = "Shift + drag", .does = "Equal sides", .lit = equal },
+        .copy => .{
+            .{ .keys = "Left drag", .does = "Copy what is there", .lit = true },
+            height_line,
+            equal_line,
+            .{ .keys = copy_key, .does = if (last_copy) "Paste the last copy" else "Stop copying" },
+        },
+        .stamp => .{
+            .{ .keys = "Left click", .does = "Paste the copy", .lit = true },
+            .{
+                .keys = self.bindings.get(.blueprint_turn).name(&keys[5]),
+                .does = "Turn it around",
+            },
+            .{ .keys = "Mouse wheel", .does = "Zoom" },
+            .{ .keys = copy_key, .does = "Stop pasting" },
+        },
+    };
+    const all_lines = tool_lines ++ [_]hud.HelpLine{
+        .{ .keys = "Ctrl + click / drag", .does = "Remove blocks", .lit = removing },
         .{ .keys = "1-9 or the row below", .does = "Pick a block" },
         .{
             .keys = self.bindings.get(.build_blueprint).name(&keys[0]),
