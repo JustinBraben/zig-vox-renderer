@@ -170,6 +170,10 @@ pub fn EditLog(comptime Inner: type) type {
             return self.world.isSolid(x, y, z);
         }
 
+        pub fn solidWidth(self: Self, x: i32, y: i32, z: i32) f32 {
+            return self.world.solidWidth(x, y, z);
+        }
+
         pub fn isWater(self: Self, x: i32, y: i32, z: i32) bool {
             return self.world.isWater(x, y, z);
         }

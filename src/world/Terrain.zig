@@ -259,7 +259,7 @@ pub fn fill(
     const lo: @Vector(3, i32) = .{ map.x, y0, map.z };
     const hi = lo + @as(@Vector(3, i32), @splat(Chunk.size - 1));
     for (map.trees[0..map.tree_count]) |t| {
-        const t_lo = @max(lo, @Vector(3, i32){ t.x - tree_reach, t.base, t.z - tree_reach });
+        const t_lo = @max(lo, @Vector(3, i32){ t.x - tree_reach, t.bottom(), t.z - tree_reach });
         const t_hi = @min(hi, @Vector(3, i32){ t.x + tree_reach, t.top(), t.z + tree_reach });
         var wy = t_lo[1];
         while (wy <= t_hi[1]) : (wy += 1) {
@@ -519,11 +519,16 @@ pub const Tree = struct {
     height: i32,
     kind: Kind,
 
-    pub const Kind = enum { oak, spruce, palm };
+    pub const Kind = enum { oak, spruce, palm, bamboo };
 
     /// y of the highest block
     pub fn top(self: Tree) i32 {
         return self.base + self.height;
+    }
+
+    /// y of the lowest block, where the ground next to the trunk is lower
+    fn bottom(self: Tree) i32 {
+        return if (self.kind == .bamboo) self.base - 2 else self.base;
     }
 };
 
@@ -604,6 +609,7 @@ fn treeInCell(self: Terrain, cx: i32, cz: i32, spheres: ?[]const Sphere) ?Tree {
         .height = switch (kind) {
             .oak => 4 + @min(extra, 2),
             .spruce, .palm => 6 + extra,
+            .bamboo => 8 + extra,
         },
         .kind = kind,
     };
@@ -640,6 +646,7 @@ fn treeBlock(self: Terrain, t: Tree, x: i32, y: i32, z: i32) ?BlockId {
     const dx = x - t.x;
     const dz = z - t.z;
     if (t.kind == .palm) return self.palmBlock(t, dx, y, dz);
+    if (t.kind == .bamboo) return self.bambooBlock(t, dx, y, dz);
     if (dx == 0 and dz == 0 and y >= t.base and y < t.top()) return .log;
     // layers below the top of the canopy
     const d = t.top() - y;
@@ -663,8 +670,18 @@ fn treeBlock(self: Terrain, t: Tree, x: i32, y: i32, z: i32) ?BlockId {
             if (dx * dx + dz * dz > @max(r * r + r - 1, 0)) return null;
             return .leaves;
         },
-        .palm => unreachable,
+        .palm, .bamboo => unreachable,
     }
+}
+
+/// The block bamboo `t` puts at (`dx`, y, `dz`) from its middle, if any: a clump of
+/// stalks, one in the middle and some around it, each up to four blocks shorter. They go
+/// down to the ground, which may be lower there.
+fn bambooBlock(self: Terrain, t: Tree, dx: i32, y: i32, dz: i32) ?BlockId {
+    if (@abs(dx) > 1 or @abs(dz) > 1 or y < t.bottom()) return null;
+    const h = self.hash(t.x + dx, t.z + dz, 6);
+    if ((dx != 0 or dz != 0) and h % 5 >= 2) return null;
+    return if (y <= t.top() - @as(i32, @intCast((h >> 8) % 5))) .bamboo else null;
 }
 
 /// The block palm `t` puts at (`dx`, y, `dz`) from its trunk column, if any: a trunk
@@ -1991,7 +2008,7 @@ test "tropical coasts have broad beaches, shallow lagoons and leaning palms" {
             // the area may reach past the coast, where other trees grow
             for (map.trees[0..map.tree_count]) |t| {
                 const tropical = terrain.biomeAt(t.x, t.z) == .@"tropical coast";
-                try std.testing.expectEqual(tropical, t.kind == .palm);
+                try std.testing.expectEqual(tropical, t.kind == .palm or t.kind == .bamboo);
                 if (tropical) palms += 1;
             }
             var cy: i32 = @divFloor(sea_level, Chunk.size);
@@ -2011,6 +2028,39 @@ test "tropical coasts have broad beaches, shallow lagoons and leaning palms" {
     try std.testing.expect(lagoon > deep);
     try std.testing.expect(palms > 0);
     try std.testing.expect(fronds > logs and logs > 0);
+}
+
+test "bamboo grows in clumps inland on tropical coasts, down to the ground" {
+    const terrain: Terrain = .{ .seed = 7 };
+    const map = try std.testing.allocator.create(Heightmap);
+    defer std.testing.allocator.destroy(map);
+    const start = testBiomeColumn(terrain, .@"tropical coast", false) orelse
+        return error.BiomeNotFound;
+    var clumps: usize = 0;
+    var stalks: usize = 0;
+    var dz: i32 = -8;
+    while (dz <= 8) : (dz += 1) {
+        var dx: i32 = -8;
+        while (dx <= 8) : (dx += 1) {
+            terrain.heightmap(start[0] + dx, start[1] + dz, map);
+            for (map.trees[0..map.tree_count]) |t| {
+                if (t.kind != .bamboo) continue;
+                clumps += 1;
+                for ([_]i32{ -1, 0, 1 }) |x| for ([_]i32{ -1, 0, 1 }) |z| {
+                    const stalk = terrain.treeBlock(t, t.x + x, t.base, t.z + z) orelse continue;
+                    try std.testing.expectEqual(.bamboo, stalk);
+                    stalks += 1;
+                    // it stands on the ground, or in it
+                    const ground_y = terrain.height(t.x + x, t.z + z);
+                    try std.testing.expect(ground_y + 1 >= t.bottom());
+                };
+                try std.testing.expectEqual(.bamboo, terrain.treeBlock(t, t.x, t.base, t.z).?);
+                try std.testing.expectEqual(null, terrain.treeBlock(t, t.x, t.top() + 1, t.z));
+            }
+        }
+    }
+    try std.testing.expect(clumps > 0);
+    try std.testing.expect(stalks > 2 * clumps);
 }
 
 test "palms lean one block, and every block stays within reach of the trunk" {

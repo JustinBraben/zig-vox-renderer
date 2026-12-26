@@ -4,7 +4,7 @@
 // is corner gl_VertexIndex % 4 of quad gl_VertexIndex / 4 in the mesh arena.
 //   words[0]: x:6 y:6 z:6 face:3 rotate:1 back:1 solid:1 block:8
 //   words[1]: per corner 8 bits: sky light:4 (high) block light:4
-//   words[2]: per corner ao:2; size u:6 v:6; flat:1
+//   words[2]: per corner ao:2; size u:6 v:6; flat:1 thin:1
 layout(std430, set = 0, binding = 3) readonly buffer Quads {
     uint words[];
 } quads;
@@ -92,6 +92,9 @@ const uvec3 quad_axes[16] = uvec3[](
     uvec3(0, 0, 0), uvec3(0, 0, 0)
 );
 
+// how wide a thin quad's block is (block.stalk_width)
+const float stalk_width = 0.375;
+
 // light reaching a corner by number of open neighbors (0 = enclosed)
 const float ao_curve[4] = float[](0.35, 0.55, 0.78, 1.0);
 
@@ -114,6 +117,11 @@ void main() {
         quad_axes[face * 2u] * (uv.x * (size.x - 1u)) +
         quad_axes[face * 2u + 1u] * (uv.y * (size.y - 1u));
     vec3 local = vec3(corner);
+    // thin: closer to the middle of its block, sideways; the texture's middle stays on it
+    if (((w2 >> 21) & 1u) != 0u) {
+        vec2 middle = vec2(w0 & 63u, (w0 >> 12) & 63u) + 0.5;
+        local.xz = middle + (local.xz - middle) * stalk_width;
+    }
 
     vec3 rel = in_origin.xyz + local * in_origin.w;
     gl_Position = scene.view_proj * vec4(rel, 1.0);

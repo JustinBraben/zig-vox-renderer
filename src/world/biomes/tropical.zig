@@ -1,6 +1,6 @@
 //! Tropical coast, after Maragogi in Brazil: broad white beaches backed by coconut
 //! palm groves, shallow lagoons over sand ("piscinas naturais") with sandbars and
-//! islets, and lush grass inland. Hot, humid and by the sea.
+//! islets, and lush grass with stands of bamboo inland. Hot, humid and by the sea.
 
 const std = @import("std");
 const Terrain = @import("../Terrain.zig");
@@ -8,10 +8,10 @@ const biome = @import("../biome.zig");
 const BlockId = @import("../block.zig").BlockId;
 const plains = @import("plains.zig");
 
-/// Salts: 2000..2006.
+/// Salts: 2000..2007.
 pub const def: biome.Biome = .{
     .name = "tropical coast",
-    .salts = &.{ 2000, 2001, 2002, 2003, 2004, 2006 },
+    .salts = &.{ 2000, 2001, 2002, 2003, 2004, 2006, 2007 },
     .dither_salt = 2005,
     .climate = .{
         .temperature = .atLeast(0.56),
@@ -103,14 +103,27 @@ fn treeCover(t: Terrain, x: i32, z: i32, surface: ?i32) f32 {
     const grove_noise = t.fbm(fx / 50, fz / 50, 2, 2002);
     const grove = Terrain.smooth(std.math.clamp((grove_noise - 0.4) / 0.2, 0, 1));
     const s = surface orelse return 0.75;
-    return if (s <= Terrain.sea_level + beach_height + beach_jitter + 3)
-        0.1 + 0.65 * grove
-    else
-        0.03 + 0.15 * grove;
+    if (s <= palm_top) return 0.1 + 0.65 * grove;
+    return if (inStand(t, x, z)) 0.7 else 0.03 + 0.15 * grove;
 }
 
-fn treeKind(_: Terrain, _: biome.Column, _: u64) Terrain.Tree.Kind {
-    return .palm;
+/// The palm groves end this high; above it bamboo grows too.
+const palm_top = Terrain.sea_level + beach_height + beach_jitter + 3;
+
+/// Bamboo grows in stands, where their noise is above this.
+const stand_threshold = 0.56;
+const stand_scale = 45;
+
+fn inStand(t: Terrain, x: i32, z: i32) bool {
+    const fx: f32 = @floatFromInt(x);
+    const fz: f32 = @floatFromInt(z);
+    return t.fbm(fx / stand_scale, fz / stand_scale, 2, 2007) > stand_threshold;
+}
+
+/// Bamboo in its stands, where the ground is even enough for a clump of it.
+fn treeKind(t: Terrain, col: biome.Column, _: u64) Terrain.Tree.Kind {
+    const stand = col.surface > palm_top and col.slope <= 1 and inStand(t, col.x, col.z);
+    return if (stand) .bamboo else .palm;
 }
 
 /// Tall grass on about one grass column in four, and a few flowers.

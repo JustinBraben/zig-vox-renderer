@@ -68,12 +68,21 @@ In the third-person camera with the free mouse (the default view):
 | Shift + left mouse | Break the block, or in build mode place the block in hand, after what the player was told before; they walk within reach first |
 | V | Blueprint mode, on or off (see below) |
 | Enter | Build the blueprint, or pause building it |
+| R | In blueprint mode, the shape a drag fills: rectangle, ellipse or triangle |
+| X | In blueprint mode, copy: drag over what to copy, then click to plan it again elsewhere |
+| T | In blueprint mode, turn the copy a quarter |
+| Z | In blueprint mode, clear: drag over what to dig away |
 | H | Show or hide the controls listed on screen: on the left, or in blueprint mode on the right. Each is remembered |
 | Esc | Stop what the player was told to do; then leave the mode; then the pause menu |
 
 The outline shows the block a click would break, or in build mode where the block would go. A dashed line runs along the ground on the way the player found, and straight on to each later stop, whose way isn't known until they set off for it; a ring marks each stop. When flying, the line is dotted and goes through the air. Blocks told to break are tinted lighter: the next one is the brightest, each later one a bit softer, and they brighten as the ones before them are done. A dotted line runs from the player through the blocks in the order they are done, and shows through terrain. While Shift is held, the block under the mouse and the way to it are shown faintly, as a click would add them. The debug window (F3) can change the tint, under Blocks to break. A click without Shift, walking with the keys, a teleport or dying ends the orders. While doing them the player doesn't sprint.
 
-**Blueprint mode** plans a structure before it's built. Pick a block from the row above the hotbar (every kind you carry) or with 1-9, then click to add see-through blocks, or drag to fill a line or a rectangle; hold Ctrl to take them off again. These controls are listed on the right of the screen; H hides them, and that is remembered. Planning uses nothing up, and the list under the controls shows what the plan needs against what you carry; when it is long, the mouse wheel over it scrolls it. Enter has the player build it from their inventory, from the bottom up. Blocks they don't carry, can't reach, or that something is in the way of turn red and stay planned; Enter tries them again. The player finds their way to each block, but builds no scaffolding and digs nothing out of the way. The blueprint (up to 1024 blocks) is saved with the world.
+**Blueprint mode** plans a structure before it's built. Pick a block from the row above the hotbar (every kind you carry) or with 1-9, then click to add see-through blocks, or drag to fill a shape: a line or rectangle, an ellipse or a triangle (R goes through them). Hold Shift for equal sides (squares and circles), and Ctrl to take blocks off again. These controls are listed on the right of the screen; H hides them, and that is remembered. Planning uses nothing up, and the list under the controls shows what the plan needs against what you carry; when it is long, the mouse wheel over it scrolls it. A blueprint holds up to 4096 blocks and is saved with the world.
+
+- **Copy** (X): drag over what to copy, planned or built, with the mouse wheel for how deep. The copy then follows the mouse: T turns it, and each click plans it there. Esc puts it away.
+- **Clear** (Z): drag over the ground to mark blocks to dig, shown in orange, with the mouse wheel for how deep. Bedrock, chests, furnaces and the like are left.
+
+Enter has the player do it: first the digging, from the top down, then the building, from the bottom up. When they run out of a block, they take more from the chests within 16 blocks (not in someone else's multiplayer game, where the game doesn't know what's in them). To what's too high for them they climb: they jump and put scaffolds under themselves, build what they reach from there, then dig the scaffolds away on the way down and keep them. That takes scaffolds, carried or in a chest nearby (see Crafting and tools); in creative, one is enough. Blocks they don't have, can't get to, or that something is in the way of turn red and stay planned; Enter tries them again. Scaffolds left standing when you pause or quit are remembered, and go when the building goes on.
 
 In the inventory and other screens:
 
@@ -124,6 +133,7 @@ The inventory holds 36 slots: the hotbar and a 27-slot backpack, opened with E. 
 - log → 4 planks; two planks stacked → 4 sticks; 2×2 planks → crafting table
 - pickaxe (three of the material over two sticks), axe, shovel and sword (two of the material over a stick) in wood (planks), stone (cobblestone), iron (ingots), gold (ingots) and crystal
 - coal over a stick → 4 lamps
+- two bamboo over two sticks → 4 scaffolds, for building higher than you reach (see Blueprint mode); they break quickly and always drop themselves
 - eight cobblestone around an empty middle → furnace; eight planks the same way → chest
 
 A chest holds 27 stacks. A furnace smelts what's in its top slot, burning the fuel below it, one item every 5 seconds: iron and gold ore into ingots, sand into glass, cobblestone into stone, logs into coal. Coal burns for 8 items, logs and planks for 1.5, a stick for half of one. Furnaces keep going while you're away, and breaking a chest or furnace drops everything in it.
@@ -135,7 +145,7 @@ The right tool breaks blocks faster: a pickaxe for stone and ores, an axe for wo
 Large regions of the world have their own climate, and with it their own land:
 
 - **Plains:** rolling grassland with oak forests, spruces on higher ground, tall grass and patches of flowers. Everywhere no other biome claims.
-- **Tropical coast:** in hot, humid places by the sea. Broad white beaches backed by groves of leaning palms, shallow lagoons and tidal pools over sand with sandbars and islets, and lush grass inland. Palm logs make planks like other logs.
+- **Tropical coast:** in hot, humid places by the sea. Broad white beaches backed by groves of leaning palms, shallow lagoons and tidal pools over sand with sandbars and islets, and lush grass inland with stands of bamboo, which makes scaffolds. Bamboo is a thin stalk in the middle of its block: you can slip between two of them, and click past them. Palm logs make planks like other logs.
 - **Mountains:** ranges that rise out of any of the others, with cliffs, a treeline, scree and snow.
 
 Biomes fade into each other, so their borders never form cliffs. The Stats section of the debug window shows the biome you're in. To find one, use `/locate biome` (see Commands), or pick it under Travel to in the debug window's Stats and press Go to be taken there.
@@ -160,7 +170,7 @@ The world goes down to y = -64, where an unbreakable bedrock floor ends it; belo
 
 ## Saves
 
-Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`) are saved in a `saves/` folder next to the executable (`zig-out/Debug/bin/saves`, or `zig-out/ReleaseFast/bin/saves` with `-Doptimize=ReleaseFast`: each build mode has its own), one `world-<seed>` folder per seed: when a world is picked, every 30 seconds, when chunks unload, when switching seeds, when quitting to the title screen and on exit. The title screen lists the folders with a saved player. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
+Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`), and the blueprint (`blueprint.dat`) are saved in a `saves/` folder next to the executable (`zig-out/Debug/bin/saves`, or `zig-out/ReleaseFast/bin/saves` with `-Doptimize=ReleaseFast`: each build mode has its own), one `world-<seed>` folder per seed: when a world is picked, every 30 seconds, when chunks unload, when switching seeds, when quitting to the title screen and on exit. The title screen lists the folders with a saved player. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
 
 ## Multiplayer (LAN)
 
@@ -170,11 +180,11 @@ One player hosts and others join, over UDP with [client_server](https://github.c
 - **Join:** on the title screen pick **Join a game**, type a name and the host's IP address (with `:port` if it isn't 7777), and press **Join**. The host's edited chunks load first, then you're in. **Disconnect** in the pause menu leaves. Nothing of a joined world is saved on your side.
 - **From the command line:** `zig build run -- --host` opens the world played last (or a new creative one) to LAN, and `zig build run -- --join=127.0.0.1 --name=alex` joins it. For a second window on the same machine, start the installed game instead (`zig-out/Debug/bin/zig_vox_renderer --join=127.0.0.1 --name=alex`): on Windows, `zig build run` can't replace the exe while it runs. See [With a headless server in BUILD.md](BUILD.md#with-a-headless-server) for doing this with hot reloading. `zig build run -- --help` lists every option the game takes.
 
-Everyone builds in the same world and sees each other. The host's game is the one that counts, and is saved: each joined player is a player in it, moved by the input of every physics step they send, so it's the host that digs, places, crafts and fills their inventory, and the others see them there, drawn smoothly a moment in the past. A joined player doesn't wait for that: they predict their own steps (movement, the hotbar and the inventory screens), and when the host says where they are after a step, they start again from there and run the steps it hasn't had yet, so a correction fades in instead of jumping. Peaceful and the difficulty are the host's. A host and a player on different versions of the game refuse each other. The time of day follows the host's. Shades, dropped items, chests and furnaces are the host's too, shared by everyone: the shades go after whichever player is nearest, anyone can pick up what another dropped, and two players at one chest see the same slots. Each player is sent the shades and items within 64 blocks of them, twenty times a second. The host keeps what each joined player carries, their health, hunger and where they were, under their name (`saves/world-<seed>/players/`): joining again under the same name, they're back as they left.
+Everyone builds in the same world and sees each other. The host's game is the one that counts, and is saved: each joined player is a player in it, moved by the input of every physics step they send, so it's the host that digs, places, crafts and fills their inventory, and the others see them there, drawn smoothly a moment in the past. A joined player doesn't wait for that: they predict their own steps (movement, the hotbar and the inventory screens), and when the host says where they are after a step, they start again from there and run the steps it hasn't had yet, so a correction fades in instead of jumping. Peaceful and the difficulty are the host's. A host and a player on different versions of the game refuse each other. The time of day follows the host's. Shades, dropped items, chests and furnaces are the host's too, shared by everyone: the shades go after whichever player is nearest, anyone can pick up what another dropped, and two players at one chest see the same slots. Each player is sent the shades and items within 64 blocks of them, twenty times a second. The blueprint is one for everyone: anyone can plan and take off blocks, and anyone can press Enter to build it, several at once too. The host's counts, and is saved. What's red, and the scaffolds a player put up, are their own. The host keeps what each joined player carries, their health, hunger and where they were, under their name (`saves/world-<seed>/players/`): joining again under the same name, they're back as they left.
 
 ### Dedicated server
 
-`zig build server -- --seed=<n>` hosts a world without a window, a GPU or a player of its own, for players to join as above (`--port=<n>` to listen elsewhere, `--creative` for new players to start in creative, `--help` for the rest; with no seed, the world played last). It keeps the ground under each player loaded, runs the shades, dropped items and furnaces, and saves in the same `saves/world-<seed>` folder as the game, every 30 seconds and when Ctrl-C stops it, so the game can open the world too (not both at once). With no host player, "host" is a name like any other.
+`zig build server -- --seed=<n>` hosts a world without a window, a GPU or a player of its own, for players to join as above (`--port=<n>` to listen elsewhere, `--creative` for new players to start in creative, `--help` for the rest; with no seed, the world played last). It keeps the ground under each player loaded, runs the shades, dropped items and furnaces, keeps the blueprint, and saves in the same `saves/world-<seed>` folder as the game, every 30 seconds and when Ctrl-C stops it, so the game can open the world too (not both at once). With no host player, "host" is a name like any other.
 
 Windows asks whether to let the game through the firewall the first time a world is opened to LAN; allow it on private networks so others can join.
 
@@ -216,7 +226,7 @@ The ink lines can be turned off with **Ink outlines** on the Graphics screen, wh
 
 ## Entities (ECS)
 
-Players, shades, dropped items, chests and furnaces live in a small entity component system, `src/ecs.zig`, modeled on EnTT. An entity is a 32-bit handle (20-bit index, 12-bit version), so a handle to a destroyed entity stays invalid after its index is reused. Each component type is kept in its own sparse set, packed for fast iteration. Unlike EnTT, the component types are fixed when the registry type is made, so storages are found at compile time, and asking for a type that isn't registered is a compile error:
+Players, shades, dropped items, chests, furnaces and planned blocks live in a small entity component system, `src/ecs.zig`, modeled on EnTT. An entity is a 32-bit handle (20-bit index, 12-bit version), so a handle to a destroyed entity stays invalid after its index is reused. Each component type is kept in its own sparse set, packed for fast iteration. Unlike EnTT, the component types are fixed when the registry type is made, so storages are found at compile time, and asking for a type that isn't registered is a compile error:
 
 ```zig
 pub const Registry = ecs.Registry(.{ Body, Shade, Item });
@@ -232,6 +242,8 @@ while (it.next()) |e| {
 ```
 
 Views walk from the back of the smallest storage among their components, so the current entity can be destroyed or lose components mid-walk. Zero-sized structs work as tags. The game's registry and its component list are in `src/game/entities.zig`; `Game` owns it and passes it to the systems in `Mobs.zig` and `Items.zig`. Each player is a `Body`, `Health`, `Hunger` and `Seat` (their mode, inventory and open screen): `Game.tickPlayer` steps one of them by their input, and `Game.stepWorld` steps what is no one's, the shades going after whichever player is nearest.
+
+Each block of the blueprint is an entity too (`src/game/Blueprint.zig`): a `Planned` with its position, and a `Place` with the block to put there, a `Clear` when it's to be dug first, or both. A `Scaffold` marks one the player put up, and `Blocked` one that couldn't be done.
 
 Whoever is going somewhere has a `Route` next to their `Body`: the player on the way to what they were told to do, and shades going around something. It holds the blocks to go through (`src/game/Route.zig`), found with A* over the blocks (`src/game/pathfind.zig`), with one set of moves for walking and another for flying. `Route.follow` turns it into the direction for each physics step, and says when to search again. The player still moves only through their `TickInput`, so replays and multiplayer don't need to know about it. A search looks at a set number of blocks and never at the clock, so that replays come out the same.
 
@@ -254,7 +266,7 @@ How much loading a frame may do adapts to the machine (`src/world/LoadSpeed.zig`
 Each biome is one file in `src/world/biomes/`, listed once in `src/world/biome.zig`:
 
 1. Copy the closest existing biome (`plains.zig` for a base biome, `mountains.zig` for one that rises out of others) to a new file.
-2. Give it a `name`, and fresh noise salts: take the next free block of a thousand (plains uses 0..2 and 1000..1003, tropical 2000..2006), list every salt its hooks use in `salts`, and give it a `dither_salt`. The build fails if two biomes share a salt.
+2. Give it a `name`, and fresh noise salts: take the next free block of a thousand (plains uses 0..2 and 1000..1003, tropical 2000..2007), list every salt its hooks use in `salts`, and give it a `dither_salt`. The build fails if two biomes share a salt.
 3. Choose its `climate`: ranges of temperature, humidity and continentalness (low by the sea), each in [0, 1) and mostly between 0.25 and 0.75. It fades out over `climate_blend` outside them.
 4. Fill in the hooks: `height`, `top` (surface block) and `subsurface` (the layers under it), `tree_cover`, `tree_kind` and `tree_ground`, `plant` and `lod_canopy` (what distant terrain shows over dense trees). Beaches, cliffs and caves are shared by all biomes and come for free.
 5. Add it to `base` (or `relief`) in `src/world/biome.zig`.
@@ -276,11 +288,12 @@ Done items are at the top. They stay for twenty commits after the one that finis
 
 | Done | Item | Finished in |
 | --- | --- | --- |
-| [x] | Pathfinding: find a way around obstacles, for walking to a click, queued orders, building blueprints and what comes later | 6599ff5 |
-| [x] | Multiplayer: the host moves everyone, with prediction on the clients | e3e233d |
-| [x] | Multiplayer: share shades, dropped items, chests and furnaces | b7be304 |
-| [x] | Multiplayer: a dedicated server without a window | 8cf2455 |
-| [x] | Pack each mesh quad (32 bytes) into less memory, for a longer render distance on every machine | 28e565b |
+| [x] | Blueprints: brushes for squares, rectangles, circles and triangles | 30cfbb3 |
+| [x] | Blueprints: copy one, or reuse it elsewhere | b23b8bb |
+| [x] | Blueprints: clear the ground for one | cb3b76b |
+| [x] | Blueprints: scaffolding, to build higher than the player reaches | b2ffdad |
+| [x] | Blueprints: share them in multiplayer | 1f3e836 |
+| [x] | Blueprints: consider using blocks from chests within a nearby radius | 99dfb5b |
 | [ ] | Save shades with the world | |
 | [ ] | Try hot reloading on Linux | |
 | [ ] | More biomes: desert, tundra, swamp, ... (see Adding a biome) | |
@@ -288,20 +301,15 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | Texture packs: pick a cel-shaded default, and tune the ink lines in game | |
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | ukiyo_e: a test scene with stone, grass, water, an ore and a machine, to check near, mid and far (see [the art direction](docs/art/ukiyo_e.md)) | |
-| [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
+| [ ] | Things that grow and die over time, with the ecs `Scheduler`: leaves decay when no log is near, bamboo and trees grow | |
+| [ ] | Bamboo: cutting a stalk drops everything above it | |
 | [ ] | Shades: dumb down their pathfinding, perhaps smarter the higher the difficulty | |
 | [ ] | Third-person camera: cut away roofs, trees and caves that hide the player | |
 | [ ] | Third-person camera: in caves, hide the parts the player hasn't reached yet, so the view from further away doesn't spoil them | |
 | [ ] | Third-person camera: load terrain around an unlocked camera, not only around the player | |
 | [ ] | Third-person camera: keep moving around with the inventory open; it snaps to the top left or is dragged anywhere, and minimizes to look around until clicked | |
 | [ ] | Make the inventory more see-through | |
-| [ ] | Use our ECS wherever it fits; look at moving blueprints and orders onto it | |
-| [ ] | Blueprints: brushes for squares, rectangles, circles and triangles | |
-| [ ] | Blueprints: copy one, or reuse it elsewhere | |
-| [ ] | Blueprints: clear the ground for one | |
-| [ ] | Blueprints: scaffolding, to build higher than the player reaches | |
-| [ ] | Blueprints: share them in multiplayer | |
-| [ ] | Blueprints: consider using blocks from chests within a nearby radius | |
+| [ ] | Use our ECS wherever it fits; look at moving orders onto it | |
 | [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |
 | [ ] | Review the pickup, hurt, eating and block-breaking sounds | |
 | [ ] | Add options for graphics to have `Fullscreen`, `Borderless`, `Windowed`  | |

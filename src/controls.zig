@@ -32,6 +32,10 @@ pub const Action = enum {
     build_mode,
     blueprint_mode,
     build_blueprint,
+    blueprint_shape,
+    blueprint_copy,
+    blueprint_turn,
+    blueprint_clear,
     blueprint_help,
     pause,
     debug_window,
@@ -100,6 +104,10 @@ const infos = blk: {
         .build_mode => .{ .name = "Build mode (third person)", .category = .game, .default = .{ .key = .b } },
         .blueprint_mode => .{ .name = "Blueprint mode (third person)", .category = .game, .default = .{ .key = .v } },
         .build_blueprint => .{ .name = "Build / pause blueprint (third person)", .category = .game, .default = .{ .key = .enter } },
+        .blueprint_shape => .{ .name = "Blueprint shape (blueprint mode)", .category = .game, .default = .{ .key = .r } },
+        .blueprint_copy => .{ .name = "Copy / paste (blueprint mode)", .category = .game, .default = .{ .key = .x } },
+        .blueprint_turn => .{ .name = "Turn the copy (blueprint mode)", .category = .game, .default = .{ .key = .t } },
+        .blueprint_clear => .{ .name = "Clear the ground (blueprint mode)", .category = .game, .default = .{ .key = .z } },
         .blueprint_help => .{ .name = "Show / hide controls on screen", .category = .game, .default = .{ .key = .h } },
         .pause => .{ .name = "Pause / close", .category = .game, .fixed = "Esc" },
         .debug_window => .{ .name = "Debug window", .category = .game, .default = .{ .key = .f3 } },
@@ -517,11 +525,11 @@ test "swapping gives the other action the old input" {
     try testing.expect(b.get(.jump).eql(.{ .key = .q }));
     try testing.expect(b.get(.throw_item).eql(.{ .key = .space }));
     // a free key takes no other action with it
-    try testing.expectEqual(@as(?Action, null), b.swap(.jump, .{ .key = .z }));
+    try testing.expectEqual(@as(?Action, null), b.swap(.jump, .{ .key = .n }));
     try testing.expect(b.get(.throw_item).eql(.{ .key = .space }));
     // binding an action to its own input changes nothing
-    try testing.expectEqual(@as(?Action, null), b.swap(.jump, .{ .key = .z }));
-    try testing.expect(b.get(.jump).eql(.{ .key = .z }));
+    try testing.expectEqual(@as(?Action, null), b.swap(.jump, .{ .key = .n }));
+    try testing.expect(b.get(.jump).eql(.{ .key = .n }));
 }
 
 test "held reads keys and mouse buttons" {

@@ -15,7 +15,7 @@ const OutlinePipeline = @This();
 const PushConstants = extern struct {
     /// xyz: block minimum corner relative to the camera, w: 0 = block outline, 1 = crosshair
     origin: [4]f32,
-    /// xy: crosshair half-size in NDC
+    /// xy: crosshair half-size in NDC, or x: the block's width (`BlockId.width`)
     params: [4]f32,
 };
 
@@ -106,11 +106,17 @@ pub fn bind(
     );
 }
 
-/// Outlines the block whose minimum corner is at `origin` (relative to the camera).
-pub fn drawBlock(self: *const OutlinePipeline, cmd: vk.CommandBuffer, origin: [3]f32) void {
+/// Outlines the block whose minimum corner is at `origin` (relative to the camera),
+/// `width` wide (`BlockId.width`).
+pub fn drawBlock(
+    self: *const OutlinePipeline,
+    cmd: vk.CommandBuffer,
+    origin: [3]f32,
+    width: f32,
+) void {
     self.push(
         cmd,
-        .{ .origin = .{ origin[0], origin[1], origin[2], 0 }, .params = .{ 0, 0, 0, 0 } },
+        .{ .origin = .{ origin[0], origin[1], origin[2], 0 }, .params = .{ width, 0, 0, 0 } },
     );
     self.device.cmdDraw(cmd, 24, 1, 0, 0);
 }

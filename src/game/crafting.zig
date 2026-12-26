@@ -45,6 +45,13 @@ const shaped = [_]Shaped{
         .result = .lamp,
         .count = 4,
     },
+    // for building higher than the player reaches (Blueprint.zig)
+    .{
+        .rows = &.{ "BB", "SS" },
+        .key = &.{ .{ 'B', .bamboo }, .{ 'S', .stick } },
+        .result = .scaffold,
+        .count = 4,
+    },
     ring(.cobblestone, .furnace),
     ring(.planks, .chest),
     .{

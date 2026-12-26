@@ -33,6 +33,8 @@ pub const BlockId = enum(u8) {
     bluebell,
     palm_log,
     palm_fronds,
+    bamboo,
+    scaffold,
     _,
 
     /// Every named block except air, in declaration order (the player's block palette).
@@ -52,6 +54,9 @@ pub const BlockId = enum(u8) {
         cutout,
         /// blended, drawn after everything opaque
         translucent,
+        /// a thin upright pole in the middle of the block (`width`), drawn with the opaque
+        /// blocks
+        stalk,
         /// two crossed upright quads (grass, flowers), drawn with the opaque blocks
         plant,
     };
@@ -59,7 +64,8 @@ pub const BlockId = enum(u8) {
     pub fn layer(self: BlockId) Layer {
         return switch (self) {
             .air => .none,
-            .leaves, .palm_fronds => .cutout,
+            .leaves, .palm_fronds, .scaffold => .cutout,
+            .bamboo => .stalk,
             .water, .glass => .translucent,
             .tall_grass, .buttercup, .poppy, .bluebell => .plant,
             else => .opaque_cube,
@@ -74,7 +80,7 @@ pub const BlockId = enum(u8) {
     /// Whether trees are made of it.
     pub fn isTree(self: BlockId) bool {
         return switch (self) {
-            .log, .leaves, .palm_log, .palm_fronds => true,
+            .log, .leaves, .palm_log, .palm_fronds, .bamboo => true,
             else => false,
         };
     }
@@ -89,6 +95,17 @@ pub const BlockId = enum(u8) {
         return self != .air and self != .water and !self.isPlant();
     }
 
+    /// How wide it is, in blocks, around the middle of its cell; as tall as the cell. For
+    /// what is drawn as a block or a stalk, and for what bumps into it.
+    pub fn width(self: BlockId) f32 {
+        return if (self.layer() == .stalk) stalk_width else 1;
+    }
+
+    /// `width` of what blocks movement, 0 for the rest.
+    pub fn solidWidth(self: BlockId) f32 {
+        return if (self.isSolid()) self.width() else 0;
+    }
+
     /// Can be targeted (broken, built against); rays pass through the rest.
     pub fn isTargetable(self: BlockId) bool {
         return self != .air and self != .water;
@@ -98,7 +115,7 @@ pub const BlockId = enum(u8) {
     /// 15 stops it.
     pub fn lightOpacity(self: BlockId) u4 {
         return switch (self.layer()) {
-            .none, .plant => 0,
+            .none, .plant, .stalk => 0,
             .opaque_cube => 15,
             .cutout => 1,
             .translucent => if (self == .water) 1 else 0,
@@ -111,7 +128,8 @@ pub const BlockId = enum(u8) {
     pub fn breakSeconds(self: BlockId) f32 {
         return switch (self) {
             .tall_grass, .buttercup, .poppy, .bluebell => 0.05,
-            .leaves, .palm_fronds, .snow => 0.3,
+            .scaffold => 0.2,
+            .leaves, .palm_fronds, .snow, .bamboo => 0.3,
             .glass, .lamp => 0.45,
             .dirt, .sand => 0.75,
             .grass, .gravel, .clay => 0.9,
@@ -133,7 +151,7 @@ pub const BlockId = enum(u8) {
     pub fn toolKind(self: BlockId) ?ToolKind {
         return switch (self) {
             .stone, .cobblestone, .deepstone, .coal_ore, .iron_ore, .gold_ore, .crystal_ore, .lamp, .glass, .furnace => .pickaxe,
-            .log, .palm_log, .planks, .crafting_table, .chest => .axe,
+            .log, .palm_log, .planks, .crafting_table, .chest, .bamboo, .scaffold => .axe,
             .grass, .dirt, .sand, .gravel, .clay, .snow => .shovel,
             else => null,
         };
@@ -202,6 +220,8 @@ pub const BlockId = enum(u8) {
             .bluebell => all(.bluebell),
             .palm_log => sided(.palm_log_side, .palm_log_top, .palm_log_top),
             .palm_fronds => all(.palm_fronds),
+            .bamboo => sided(.bamboo_side, .bamboo_top, .bamboo_top),
+            .scaffold => sided(.scaffold_side, .scaffold_top, .scaffold_top),
             _ => null,
         };
     }
@@ -240,10 +260,16 @@ pub const BlockId = enum(u8) {
             .bluebell => rgb(0x4c, 0x6c, 0xe0),
             .palm_log => rgb(0x9c, 0x84, 0x62),
             .palm_fronds => rgb(0x4e, 0x9a, 0x2e),
+            .bamboo => rgb(0x8c, 0xa8, 0x4a),
+            .scaffold => rgb(0xcc, 0xae, 0x68),
             _ => rgb(0xff, 0x00, 0xff),
         };
     }
 };
+
+/// Of `BlockId.Layer.stalk`, in blocks: whole texels of 16 and of 32, and narrow enough
+/// for the player to get between two of them side by side. voxel.vert has it too.
+pub const stalk_width = 6.0 / 16.0;
 
 /// Tiles of `assets/textures/blocks.png` in atlas order (left to right, 16 per row);
 /// the atlas is generated from this list by tools/gen_textures.zig.
@@ -332,6 +358,10 @@ pub const Tile = enum(u8) {
     palm_log_side,
     palm_log_top,
     palm_fronds,
+    bamboo_side,
+    bamboo_top,
+    scaffold_side,
+    scaffold_top,
 
     pub const count = @typeInfo(Tile).@"enum".field_names.len;
     pub const crack_stages = 10;

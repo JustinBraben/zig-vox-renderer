@@ -92,6 +92,23 @@ pub const Batch = struct {
         self.box(center, @splat(half), yaw, layers, colors);
     }
 
+    /// As `cube`, but as wide as `id` is: a stalk is thin, with the middle of its texture.
+    pub fn blockCube(
+        self: *Batch,
+        id: BlockId,
+        center: [3]f32,
+        half: f32,
+        yaw: f32,
+        layers: [6]u32,
+        colors: [6]u32,
+    ) void {
+        const w = id.width();
+        self.boxUv(center, .{ half * w, half, half * w }, yaw, .{
+            stalkUv(w, false),
+            stalkUv(w, true),
+        }, layers, colors);
+    }
+
     /// A box `2 * half` in size around `center`, otherwise as `cube`; before turning,
     /// its local +X and +Z are the world's.
     pub fn box(
@@ -99,6 +116,19 @@ pub const Batch = struct {
         center: [3]f32,
         half: [3]f32,
         yaw: f32,
+        layers: [6]u32,
+        colors: [6]u32,
+    ) void {
+        self.boxUv(center, half, yaw, @splat(.{ 0, 0, 1, 1 }), layers, colors);
+    }
+
+    /// As `box`, with `uvs` of the texture on its sides and on its ends.
+    fn boxUv(
+        self: *Batch,
+        center: [3]f32,
+        half: [3]f32,
+        yaw: f32,
+        uvs: [2]UvRect,
         layers: [6]u32,
         colors: [6]u32,
     ) void {
@@ -111,9 +141,10 @@ pub const Batch = struct {
             const z = if (i & 4 != 0) half[2] else -half[2];
             corner.* = .{ center[0] + x * c - z * s, center[1] + y, center[2] + x * s + z * c };
         }
-        for (cube_faces, layers, colors) |face, layer, color| {
-            self.quad(
+        for (cube_faces, layers, colors, 0..) |face, layer, color, i| {
+            self.quadUv(
                 .{ corners[face[0]], corners[face[1]], corners[face[2]], corners[face[3]] },
+                uvs[@intFromBool(i == 2 or i == 3)],
                 layer,
                 color,
             );
@@ -134,6 +165,13 @@ pub const Batch = struct {
         self.quad(.{ tr, tl, bl, br }, layer, color);
     }
 };
+
+/// The part of its texture on a block `width` wide: on a side, or on its top and bottom
+/// (`end`).
+pub fn stalkUv(width: f32, end: bool) UvRect {
+    const lo = (1 - width) / 2;
+    return if (end) .{ lo, lo, 1 - lo, 1 - lo } else .{ lo, 0, 1 - lo, 1 };
+}
 
 /// Corners (bit 0: +x, bit 1: +y, bit 2: +z) of each cube face, starting at the
 /// texture's top-left as seen from outside, matching voxel.vert's face_u / face_v.

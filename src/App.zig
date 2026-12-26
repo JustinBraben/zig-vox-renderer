@@ -234,9 +234,12 @@ orbit: Orbit,
 /// what the player was told to do in it
 orders: Orders,
 /// the structure planned in it, saved with the world
-blueprint: Blueprint,
-/// the rectangle being dragged in blueprint mode
+/// what is being dragged in blueprint mode
 drag: ?Blueprint.Drag,
+/// the shape drags fill
+plan_shape: Blueprint.Shape,
+/// what the mouse does in blueprint mode
+plan_tool: PlanTool,
 /// the block picked to plan with; the one in hand when null, or no longer carried
 plan_item: ?ItemId,
 /// where blueprint mode's controls and list were last drawn, and how far the list is
@@ -589,8 +592,6 @@ pub fn init(
     // stand on the terrain at the origin; the benchmark flies high above it instead
     self.game = try Game.init(gpa, spawnPoint(&self.world));
     errdefer self.game.deinit();
-    self.blueprint = .init(gpa);
-    errdefer self.blueprint.deinit();
     self.camera = .{ .position = self.game.body().eye(1) };
     if (self.worldOnly()) {
         self.game.seedRandom(self.world.terrain.seed);
@@ -600,7 +601,7 @@ pub fn init(
         player.setFlying(true);
         self.camera.position = player.eye(1);
     } else {
-        restorePlayer(&self.world, &self.camera, &self.settings, &self.game, &self.blueprint);
+        restorePlayer(&self.world, &self.camera, &self.settings, &self.game);
     }
     if (self.record) |record| {
         self.game.setPeaceful(true);
@@ -617,6 +618,8 @@ pub fn init(
     self.orders = .{};
     self.drag = null;
     self.plan_item = null;
+    self.plan_shape = .rectangle;
+    self.plan_tool = .place;
     self.plan_column = .{};
     self.plan_scroll = 0;
     self.breaking = false;
@@ -705,7 +708,6 @@ pub fn deinit(self: *App) void {
         &self.camera,
         &self.settings,
         &self.game,
-        &self.blueprint,
     );
     // tells the other players
     if (self.session) |session| {
@@ -714,7 +716,6 @@ pub fn deinit(self: *App) void {
     }
 
     self.banner.deinit();
-    self.blueprint.deinit();
     self.game.deinit();
     self.lod.deinit();
     self.world.deinit();
@@ -1089,22 +1090,38 @@ fn queuedSpot(self: *const App) ?Spot {
 }
 
 fn plannedSpot(self: *const App) ?Spot {
-    return self.pointedSpot(self.withBlueprint());
+    return self.pointedSpot(self.withBlueprint(true));
 }
 
-fn withBlueprint(self: *const App) Blueprint.Overlay(*const World) {
-    return .{ .world = &self.world, .blueprint = &self.blueprint };
+/// The world with the plan in it; with `cleared`, without the blocks to dig.
+fn withBlueprint(self: *const App, cleared: bool) Blueprint.Overlay(*const World) {
+    return .{
+        .world = &self.world,
+        .game = &self.game,
+        .cleared = cleared,
+    };
 }
 
-/// The planned block pointed at.
-fn pointedPlan(self: *const App) ?raycast.Hit {
+/// The block pointed at that could be marked to be dug, past those that are already.
+fn pointedClear(self: *const App) ?raycast.Hit {
     const hit = raycast.cast(
-        self.withBlueprint(),
+        self.withBlueprint(true),
         self.view.position,
         self.mouseRay(),
         Orbit.pick_reach,
     ) orelse return null;
-    return if (self.blueprint.get(hit.block) != null) hit else null;
+    return if (std.meta.eql(hit.normal, .{ 0, 0, 0 })) null else hit;
+}
+
+/// The block of the plan pointed at.
+fn pointedPlan(self: *const App) ?raycast.Hit {
+    const hit = raycast.cast(
+        self.withBlueprint(false),
+        self.view.position,
+        self.mouseRay(),
+        Orbit.pick_reach,
+    ) orelse return null;
+    return if (self.game.blueprint.get(hit.block) != null) hit else null;
 }
 
 /// The block to outline: in the third-person camera, what a click would break, or where
@@ -1116,7 +1133,12 @@ fn outlinedCell(self: *const App) ?[3]i32 {
         .blueprint => {
             if (self.drag != null or self.plan_column.contains(self.mouse)) return null;
             if (modHeld(c.SDL_KMOD_CTRL)) return if (self.pointedPlan()) |hit| hit.block else null;
-            return if (self.plannedSpot()) |spot| spot.cell else null;
+            return switch (self.plan_tool) {
+                .clear => if (self.pointedClear()) |hit| hit.block else null,
+                .place, .copy => if (self.plannedSpot()) |spot| spot.cell else null,
+                // the copy itself shows
+                .stamp => null,
+            };
         },
         .build => if (modHeld(c.SDL_KMOD_SHIFT)) {
             return if (self.queuedSpot()) |spot| spot.cell else null;
@@ -1146,7 +1168,7 @@ fn order(self: *App, new: Orders.Order) void {
 fn clearOrders(self: *App) void {
     if (self.orders.digging() and self.game.seat().break_held) self.queue(.break_stop);
     self.orders.clear(&self.game);
-    self.blueprint.building = false;
+    self.game.blueprint.building = false;
 }
 
 /// The right button in the third-person camera: the player walks to the block pointed
@@ -1187,11 +1209,51 @@ fn orbitRelease(self: *App) void {
     self.breaking = false;
     const drag = self.drag orelse return;
     self.drag = null;
-    const fits = self.blueprint.apply(&self.world, drag) catch |err| blk: {
-        log.err("planning failed: {t}", .{err});
-        break :blk true;
+    self.applyDrag(drag) catch |err| log.err("planning failed: {t}", .{err});
+}
+
+fn applyDrag(self: *App, drag: Blueprint.Drag) !void {
+    const plan = &self.game.blueprint;
+    if (drag.does != .copy) {
+        if (!try plan.apply(&self.game.registry, &self.world, drag)) self.sayFull();
+    } else if (try plan.copyFrom(&self.game.registry, &self.world, drag)) {
+        self.plan_tool = .stamp;
+    } else {
+        self.command_line.say("Nothing to copy there, or too much", self.backend.nanoTime());
+    }
+}
+
+/// What the mouse does in blueprint mode, but for Ctrl, which takes blocks off the plan.
+const PlanTool = enum {
+    place,
+    /// a drag marks blocks to dig
+    clear,
+    /// a drag copies what is planned or built there
+    copy,
+    /// a click plans the copy
+    stamp,
+};
+
+/// The key for copying: selects what to copy, then plans the last copy again, then goes
+/// back to placing blocks.
+fn nextCopyTool(self: *App) void {
+    self.drag = null;
+    self.plan_tool = switch (self.plan_tool) {
+        .copy => if (self.game.blueprint.copy.parts.items.len > 0) .stamp else .place,
+        .stamp => .place,
+        else => .copy,
     };
-    if (!fits) self.command_line.say("The blueprint is full", self.backend.nanoTime());
+}
+
+/// Where a click would plan the copy: its lowest corner.
+fn stampCorner(self: *const App) ?[3]i32 {
+    if (self.controls_rect.contains(self.mouse) or self.plan_column.contains(self.mouse)) return null;
+    const spot = self.plannedSpot() orelse return null;
+    return self.game.blueprint.copy.cornerAt(spot.cell);
+}
+
+fn sayFull(self: *App) void {
+    self.command_line.say("The blueprint is full", self.backend.nanoTime());
 }
 
 /// A press in blueprint mode: picks a block from the palette, or starts dragging blocks
@@ -1208,15 +1270,31 @@ fn startDrag(self: *App) void {
         self.mouse[1],
     )) |i| {
         self.plan_item = kinds[i];
+        self.plan_tool = .place;
     } else if (self.plan_column.contains(self.mouse)) {
         // not onto what the controls or the list hide
     } else if (modHeld(c.SDL_KMOD_CTRL)) {
         const hit = self.pointedPlan() orelse return;
-        self.drag = .init(null, hit.block, hit.normal, false);
+        self.drag = .init(.erase, hit.block, hit.normal, false);
+    } else if (self.plan_tool == .stamp) {
+        const corner = self.stampCorner() orelse return;
+        const fits = self.game.blueprint.stamp(
+            &self.game.registry,
+            &self.world,
+            corner,
+        ) catch |err| return log.err("planning failed: {t}", .{err});
+        if (!fits) self.sayFull();
+    } else if (self.plan_tool == .clear) {
+        const hit = self.pointedClear() orelse return;
+        self.drag = .init(.clear, hit.block, hit.normal, false);
     } else {
-        const item = self.planItem() orelse return;
+        const does: Blueprint.Drag.Does = switch (self.plan_tool) {
+            .place => .{ .place = self.planItem() orelse return },
+            .copy => .copy,
+            .clear, .stamp => unreachable,
+        };
         const spot = self.plannedSpot() orelse return;
-        self.drag = .init(item, spot.cell, spot.normal, spot.against);
+        self.drag = .init(does, spot.cell, spot.normal, spot.against);
     }
 }
 
@@ -1231,12 +1309,14 @@ fn planItem(self: *const App) ?ItemId {
     return self.heldBlock();
 }
 
-/// Esc in the third-person camera ends one thing at a time: a drag, the orders, the
-/// mode. False when there is nothing left to end.
+/// Esc in the third-person camera ends one thing at a time: a drag, copying, the orders,
+/// the mode. False when there is nothing left to end.
 fn escapeOrbit(self: *App) bool {
     if (self.drag != null) {
         self.drag = null;
-    } else if (self.orders.len > 0 or self.blueprint.building) {
+    } else if (self.orbit.mode == .blueprint and self.plan_tool != .place) {
+        self.plan_tool = .place;
+    } else if (self.orders.len > 0 or self.game.blueprint.building) {
         self.clearOrders();
     } else if (self.orbit.mode != .normal) {
         self.orbit.mode = .normal;
@@ -1262,10 +1342,11 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
             move.up = 0;
         }
         if (math.length(wish) > 0 or self.actions.has(.teleport)) {
-            if (self.orders.len > 0 or self.blueprint.building) self.clearOrders();
+            if (self.orders.len > 0 or self.game.blueprint.building) self.clearOrders();
         } else {
-            if (self.orders.len == 0 and self.blueprint.building) {
-                if (self.blueprint.next(&self.world, &self.game)) |next| {
+            if (self.orders.len == 0 and self.game.blueprint.building) {
+                self.game.blueprint.knows_chests = !self.joined();
+                if (try self.game.blueprint.next(&self.world, &self.game)) |next| {
                     self.order(next);
                 } else self.sayBuilt();
             }
@@ -1278,13 +1359,12 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
                 // Shift adds orders, so it can't also mean sprinting here
                 move.sprint = false;
                 if (next.command) |command| self.queue(command);
-                if (next.ended) |ended| switch (ended.order) {
-                    .place => |p| if (p.planned) self.blueprint.ended(p.cell, ended.done),
-                    .walk => if (!ended.done) {
+                if (next.ended) |ended| {
+                    try self.game.blueprint.ended(&self.world, &self.game, ended);
+                    if (ended.order == .walk and !ended.done) {
                         self.banner.show("You picked quite a spot didn't you?");
-                    },
-                    .dig => {},
-                };
+                    }
+                }
             }
         }
     }
@@ -1321,17 +1401,21 @@ fn panUp(self: *const App, input: Player.Input) f32 {
 
 /// Says how building the blueprint went, now that it's over.
 fn sayBuilt(self: *App) void {
-    const left = self.blueprint.count();
+    const left = self.game.blueprint.count();
     var buf: [96]u8 = undefined;
     const text = if (left == 0)
         "The blueprint is built"
     else
         std.fmt.bufPrint(
             &buf,
-            "{d} planned block{s} couldn't be placed (red)",
+            "{d} planned block{s} couldn't be done (red)",
             .{ left, if (left == 1) "" else "s" },
         ) catch return;
     self.command_line.say(text, self.backend.nanoTime());
+    if (self.game.blueprint.needs_scaffolds) self.command_line.say(
+        "Some are too high: carry scaffolds, made of bamboo and sticks",
+        self.backend.nanoTime(),
+    );
 }
 
 /// The planned blocks, see-through, and what is being dragged; red where they couldn't
@@ -1339,26 +1423,86 @@ fn sayBuilt(self: *App) void {
 fn drawBlueprint(self: *const App, batch: *sprites.Batch) void {
     const erasing: ?Blueprint.Drag = blk: {
         const drag = self.drag orelse break :blk null;
-        break :blk if (drag.item == null) drag else null;
+        break :blk if (drag.does == .erase) drag else null;
     };
-    var it = self.blueprint.blocks.iterator();
-    while (it.next()) |planned| {
-        const cell = planned.key_ptr.*;
+    const registry = &self.game.registry;
+    var it = registry.viewConst(.{ Blueprint.Planned, Blueprint.Place });
+    while (it.next()) |e| {
+        const cell = it.get(Blueprint.Planned, e).cell;
         const erased = if (erasing) |drag| drag.covers(cell) else false;
         self.drawGhost(
             batch,
             cell,
-            planned.value_ptr.item,
-            if (planned.value_ptr.blocked or erased) sprites.rgba(255, 80, 80, 0) else null,
+            it.get(Blueprint.Place, e).item,
+            if (registry.has(Blueprint.Blocked, e) or erased) sprites.rgba(255, 80, 80, 0) else null,
         );
     }
-    const drag = self.drag orelse return;
-    const item = drag.item orelse return;
-    var cells = drag.cells();
-    while (cells.next()) |cell| {
-        if (self.blueprint.get(cell) != null or !Blueprint.free(&self.world, cell)) continue;
-        self.drawGhost(batch, cell, item, null);
+    var clears = registry.viewConst(.{ Blueprint.Planned, Blueprint.Clear });
+    while (clears.next()) |e| {
+        const cell = clears.get(Blueprint.Planned, e).cell;
+        const erased = if (erasing) |drag| drag.covers(cell) else false;
+        const red = erased or registry.has(Blueprint.Blocked, e);
+        self.drawMark(batch, cell, if (red) sprites.rgba(255, 40, 40, 170) else clear_color);
     }
+    if (self.plan_tool == .stamp and self.orbit.mode == .blueprint and self.drag == null and
+        !modHeld(c.SDL_KMOD_CTRL))
+    {
+        const corner = self.stampCorner() orelse return;
+        for (self.game.blueprint.copy.parts.items) |part| {
+            const cell = Blueprint.partCell(corner, part);
+            if (self.game.blueprint.free(registry, &self.world, cell)) self.drawGhost(batch, cell, part.item, null);
+        }
+        return;
+    }
+    const drag = self.drag orelse return;
+    switch (drag.does) {
+        .erase => {},
+        .clear => self.drawBox(batch, drag, clear_color),
+        .copy => self.drawBox(batch, drag, sprites.rgba(120, 190, 255, 70)),
+        .place => |item| {
+            var cells = drag.cells();
+            while (cells.next()) |cell| {
+                if (self.game.blueprint.itemAt(registry, cell) != null) continue;
+                if (self.game.blueprint.free(registry, &self.world, cell)) self.drawGhost(batch, cell, item, null);
+            }
+        },
+    }
+}
+
+/// on the blocks to dig
+const clear_color = sprites.rgba(255, 105, 40, 110);
+
+/// Covers the block at `cell` in one color, a little larger so as not to fight with it.
+fn drawMark(self: *const App, batch: *sprites.Batch, cell: [3]i32, color: u32) void {
+    const at: @Vector(3, f64) = @floatFromInt(@as(@Vector(3, i32), cell));
+    batch.cube(
+        @as(math.Vec3, @floatCast(at + @as(@Vector(3, f64), @splat(0.5)) - self.view.position)),
+        0.505,
+        0,
+        @splat(sprites.no_texture),
+        @splat(color),
+    );
+}
+
+/// The box around `drag`, in one color, a little larger so its faces are clear of the
+/// blocks' own.
+fn drawBox(self: *const App, batch: *sprites.Batch, drag: Blueprint.Drag, color: u32) void {
+    const low, const high = drag.box();
+    var center: @Vector(3, f64) = undefined;
+    var half: math.Vec3 = undefined;
+    inline for (0..3) |i| {
+        const a: f64 = @floatFromInt(low[i]);
+        const b: f64 = @floatFromInt(high[i] + 1);
+        center[i] = (a + b) / 2;
+        half[i] = @floatCast((b - a) / 2 + 0.01);
+    }
+    batch.box(
+        @as(math.Vec3, @floatCast(center - self.view.position)),
+        half,
+        0,
+        @splat(sprites.no_texture),
+        @splat(color),
+    );
 }
 
 fn drawGhost(
@@ -1388,7 +1532,7 @@ fn drawGhost(
             faces.layers[0],
             faces.colors[2],
         );
-    } else batch.cube(at, 0.49, 0, faces.layers, faces.colors);
+    } else batch.blockCube(id, at, 0.49, 0, faces.layers, faces.colors);
 }
 
 /// The marks of `drawOrders`, by how they are drawn.
@@ -1416,13 +1560,14 @@ fn drawOrders(self: *const App, batch: *sprites.Batch, now_ns: i128) OrderMarks 
 
     const first = batch.len;
     for (orders, 0..) |next, i| switch (next) {
-        .walk => {},
+        .walk, .take, .rise => {},
         .dig => |cell| {
             const strength = markers.strength(self.orders.digsBefore(i));
             self.markDig(batch, cell, strength);
         },
         .place => |p| if (!p.planned) {
-            markers.blockEdges(batch, self.fromView(cellCenter(p.cell)), tint, 0.9);
+            const width = if (p.item.block()) |id| id.width() else 1;
+            markers.blockEdges(batch, self.fromView(cellCenter(p.cell)), width, tint, 0.9);
         },
     };
     if (adding) |cell| self.markDig(batch, cell, adding_strength);
@@ -1458,9 +1603,16 @@ fn markDig(self: *const App, batch: *sprites.Batch, cell: [3]i32, strength: f32)
     const tint = self.settings.order_tint;
     const at = self.fromView(cellCenter(cell));
     const share = strength * self.settings.order_tint_strength;
-    markers.blockTint(batch, at, markers.colorOf(tint, share));
+    const width = self.widthAt(cell);
+    markers.blockTint(batch, at, width, markers.colorOf(tint, share));
     // the edges stay clear on snow and sand, where the tint hardly shows
-    markers.blockEdges(batch, at, tint, @max(0.65, strength));
+    markers.blockEdges(batch, at, width, tint, @max(0.65, strength));
+}
+
+/// `BlockId.width` of the block of the world at `cell`.
+fn widthAt(self: *const App, cell: [3]i32) f32 {
+    const id = self.world.getBlock(cell[0], cell[1], cell[2]) orelse return 1;
+    return id.width();
 }
 
 fn cellCenter(cell: [3]i32) @Vector(3, f64) {
@@ -1766,8 +1918,10 @@ pub fn iterate(self: *App) !bool {
                     self.plan_scroll = self.plan_column.scrolled(
                         self.plan_scroll,
                         event.wheel.y,
-                        self.blueprint.needs(&needs).len,
+                        Blueprint.needs(&self.game.registry, &needs).len,
                     );
+                } else if (self.drag != null and self.drag.?.does.deep()) {
+                    if (event.wheel.y != 0) self.drag.?.deepen(if (event.wheel.y > 0) 1 else -1);
                 } else self.orbit.zoom(event.wheel.y);
             } else if (self.playing and event.wheel.y != 0) {
                 self.queue(.{ .scroll = if (event.wheel.y < 0) 1 else -1 });
@@ -2013,7 +2167,11 @@ pub fn iterate(self: *App) !bool {
     }
     // seen from the eye, or in third person from around the player
     self.view = if (self.in_world and menu.screen != .title) self.viewCamera() else camera.*;
-    if (self.drag) |*drag| drag.moveTo(self.view.position, self.mouseRay());
+    if (self.drag) |*drag| {
+        drag.shape = self.plan_shape;
+        drag.equal = modHeld(c.SDL_KMOD_SHIFT);
+        drag.moveTo(self.view.position, self.mouseRay());
+    }
     // the block outline: what the player looks at (in the third-person camera, would look
     // at to break or place where the mouse points), which a shade in front hides
     const look_dir = if (self.orbiting()) blk: {
@@ -2032,6 +2190,7 @@ pub fn iterate(self: *App) !bool {
     }
 
     // the other players: what they did, and what this one did
+    if (self.session == null) game.blueprint.changed.clearRetainingCapacity();
     if (self.session) |session| {
         const body = game.bodyConst();
         const outcome = try session.update(NetContext{
@@ -2151,7 +2310,8 @@ pub fn iterate(self: *App) !bool {
         const center: @Vector(3, f64) = .{ @as(f64, @floatFromInt(crack.block[0])) + 0.5, @as(f64, @floatFromInt(crack.block[1])) + 0.5, @as(f64, @floatFromInt(crack.block[2])) + 0.5 };
         const rel: math.Vec3 = @floatCast(center - view.position);
         // a little larger than the block, so it doesn't z-fight with its faces
-        batch.cube(
+        batch.blockCube(
+            self.world.getBlock(crack.block[0], crack.block[1], crack.block[2]) orelse .stone,
             rel,
             0.502,
             0,
@@ -2617,11 +2777,11 @@ pub fn iterate(self: *App) !bool {
     // a joined world is the host's to change
     if (actions.regenerate and self.savesLocally()) {
         // the player stays with the world it was in, and returns to where it was in the new one
-        saveGame(world, camera, settings, game, &self.blueprint);
+        saveGame(world, camera, settings, game);
         try world.regenerate(&self.arena, settings.seed, self.frame_counter, .disk);
         try self.lod.clear(&self.arena, self.frame_counter);
         game.spawn = spawnPoint(world);
-        restorePlayer(world, camera, settings, game, &self.blueprint);
+        restorePlayer(world, camera, settings, game);
         // a new world: the loading screen until the terrain around the player is in
         self.last_column = null;
         self.last_save_ns = now_ns;
@@ -2639,12 +2799,12 @@ pub fn iterate(self: *App) !bool {
                 // a new world: the loading screen until the terrain around the player is in
                 self.last_column = null;
             }
-            restorePlayer(world, camera, settings, game, &self.blueprint);
+            restorePlayer(world, camera, settings, game);
             self.banner.clear();
             self.in_world = true;
             self.resetOrbit();
             // written now, so the world is listed even if the game doesn't exit cleanly
-            saveGame(world, camera, settings, game, &self.blueprint);
+            saveGame(world, camera, settings, game);
             self.last_save_ns = now_ns;
             menu.screen = null;
             self.setPlaying(true);
@@ -2667,7 +2827,7 @@ pub fn iterate(self: *App) !bool {
         .controls_changed => saveControls(self.io, gpa, self.saves_dir, &self.bindings),
         .graphics_closed => saveGraphics(self.io, gpa, self.saves_dir, settings),
         .to_title => {
-            saveGame(world, camera, settings, game, &self.blueprint);
+            saveGame(world, camera, settings, game);
             // the players still here are saved, and told the game stopped
             if (self.session) |session| {
                 session.release(world, game);
@@ -2713,7 +2873,7 @@ pub fn iterate(self: *App) !bool {
     }
     const autosave_due = now_ns - self.last_save_ns > autosave_interval_ns;
     if (self.in_world and self.savesLocally() and autosave_due) {
-        saveGame(world, camera, settings, game, &self.blueprint);
+        saveGame(world, camera, settings, game);
         if (self.session) |session| session.savePlayers(world, game);
         self.last_save_ns = now_ns;
     }
@@ -2803,7 +2963,7 @@ fn leaveGame(self: *App, screen: menu_ui.Screen, now_ns: i128) !void {
         try world.regenerate(&self.arena, self.settings.seed, self.frame_counter, .disk);
         try self.lod.clear(&self.arena, self.frame_counter);
         self.game.spawn = spawnPoint(world);
-        restorePlayer(world, &self.camera, &self.settings, &self.game, &self.blueprint);
+        restorePlayer(world, &self.camera, &self.settings, &self.game);
     }
     self.in_world = false;
     self.game.seat().screen = null;
@@ -2836,7 +2996,7 @@ const NetContext = struct {
         app.game.spawn = w.spawn;
         app.game.setMode(if (w.creative) .creative else .survival);
         // nothing is saved for a joined world, so this starts a new player
-        restorePlayer(&app.world, &app.camera, &app.settings, &app.game, &app.blueprint);
+        restorePlayer(&app.world, &app.camera, &app.settings, &app.game);
         app.banner.clear();
         app.in_world = true;
         app.resetOrbit();
@@ -2982,7 +3142,6 @@ fn saveGame(
     camera: *const Camera,
     settings: *const Settings,
     game: *const Game,
-    blueprint: *const Blueprint,
 ) void {
     world.saveAll() catch |err| log.err("saving the world failed: {t}", .{err});
     // what's in an open screen's crafting grid and on the cursor counts as carried
@@ -3004,7 +3163,7 @@ fn saveGame(
         .difficulty = game.difficulty,
         .random = game.randomState(),
     }) catch |err| log.err("saving the player failed: {t}", .{err});
-    saveBlueprint(world, blueprint) catch |err| log.err("saving the blueprint failed: {t}", .{err});
+    saveBlueprint(world, game) catch |err| log.err("saving the blueprint failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
     defer entities.deinit(game.allocator);
     game.encodeEntities(&entities) catch |err| {
@@ -3017,19 +3176,19 @@ fn saveGame(
     );
 }
 
-fn saveBlueprint(world: *World, blueprint: *const Blueprint) !void {
+fn saveBlueprint(world: *World, game: *const Game) !void {
     var data: std.ArrayList(u8) = .empty;
-    defer data.deinit(blueprint.allocator);
-    try blueprint.encode(&data);
+    defer data.deinit(game.allocator);
+    try game.blueprint.encode(&game.registry, &data);
     try world.saveBlueprint(data.items);
 }
 
 /// The world's saved blueprint, or an empty one.
-fn restoreBlueprint(world: *World, blueprint: *Blueprint) void {
-    blueprint.clear();
-    const data = world.savedBlueprint(blueprint.allocator) orelse return;
-    defer blueprint.allocator.free(data);
-    blueprint.decode(data) catch |err| {
+fn restoreBlueprint(world: *World, game: *Game) void {
+    game.blueprint.clear(&game.registry);
+    const data = world.savedBlueprint(game.allocator) orelse return;
+    defer game.allocator.free(data);
+    game.blueprint.decode(&game.registry, data) catch |err| {
         log.err("blueprint.dat is damaged ({t}); the blueprint is lost", .{err});
     };
 }
@@ -3054,9 +3213,8 @@ fn restorePlayer(
     camera: *Camera,
     settings: *Settings,
     game: *Game,
-    blueprint: *Blueprint,
 ) void {
-    restoreBlueprint(world, blueprint);
+    restoreBlueprint(world, game);
     game.seat().mining = null;
     game.seat().break_held = false;
     // shades, dropped items, chests and furnaces; the save brings all but the shades back
@@ -3256,14 +3414,25 @@ fn actionPressed(self: *App, action: controls.Action) void {
             self.orbit.toggleMode(.blueprint);
         },
         .build_blueprint => if (orbit) {
-            if (self.blueprint.count() == 0) {
+            if (self.game.blueprint.count() == 0) {
                 self.command_line.say("Nothing is planned to build", self.backend.nanoTime());
             } else {
-                const building = self.blueprint.building;
+                const building = self.game.blueprint.building;
                 self.clearOrders();
-                self.blueprint.building = building;
-                self.blueprint.toggleBuilding();
+                self.game.blueprint.building = building;
+                self.game.blueprint.toggleBuilding(&self.game.registry);
             }
+        },
+        .blueprint_shape => if (orbit and self.orbit.mode == .blueprint) {
+            self.plan_shape = self.plan_shape.next();
+        },
+        .blueprint_clear => if (orbit and self.orbit.mode == .blueprint) {
+            self.drag = null;
+            self.plan_tool = if (self.plan_tool == .clear) .place else .clear;
+        },
+        .blueprint_copy => if (orbit and self.orbit.mode == .blueprint) self.nextCopyTool(),
+        .blueprint_turn => if (orbit and self.orbit.mode == .blueprint) {
+            self.game.blueprint.copy.turn();
         },
         .blueprint_help => {
             const settings = &self.settings;
@@ -3321,11 +3490,18 @@ fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
     const build = self.bindings.get(.build_mode).name(&keys[0]);
     const lock = self.bindings.get(.camera_lock).name(&keys[1]);
     const start = self.bindings.get(.build_blueprint).name(&keys[2]);
-    const planned = self.blueprint.count();
+    const planned = self.game.blueprint.count();
     // the blueprint's own orders are counted with it
     var told: usize = 0;
     for (self.orders.items()) |next| {
-        if (next != .place or !next.place.planned) told += 1;
+        const planned_too = switch (next) {
+            .place => |p| p.planned,
+            .dig => |cell| self.game.blueprint.building and
+                self.game.blueprint.clears(&self.game.registry, cell),
+            .take, .rise => true,
+            .walk => false,
+        };
+        if (!planned_too) told += 1;
     }
 
     var buf: [256]u8 = undefined;
@@ -3344,7 +3520,7 @@ fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
             gap = next_gap;
         },
     }
-    if (self.blueprint.building) {
+    if (self.game.blueprint.building) {
         out.print("{s}Building, {d} to go", .{ gap, planned }) catch {};
         if (self.orbit.mode != .blueprint) out.print(" ({s} to pause)", .{start}) catch {};
         gap = next_gap;
@@ -3441,23 +3617,66 @@ fn drawPlanHud(
         self.mouse,
     );
 
-    var keys: [3][16]u8 = undefined;
+    var keys: [7][16]u8 = undefined;
     const help_key = self.bindings.get(.blueprint_help).name(&keys[2]);
-    const removing = if (self.drag) |drag| drag.item == null else modHeld(c.SDL_KMOD_CTRL);
-    const all_lines = [_]hud.HelpLine{
-        .{ .keys = "Left click", .does = "Place a block" },
-        .{ .keys = "Drag", .does = "Place a line or rectangle" },
+    const removing = if (self.drag) |drag| drag.does == .erase else modHeld(c.SDL_KMOD_CTRL);
+    const equal = modHeld(c.SDL_KMOD_SHIFT);
+    const tool = self.plan_tool;
+    var shape_buf: [32]u8 = undefined;
+    const shape_line: hud.HelpLine = .{
+        .keys = self.bindings.get(.blueprint_shape).name(&keys[3]),
+        .does = std.fmt.bufPrint(
+            &shape_buf,
+            "Shape: {s}",
+            .{self.plan_shape.name(equal)},
+        ) catch "Shape",
+    };
+    const equal_line: hud.HelpLine = .{ .keys = "Shift + drag", .does = "Equal sides", .lit = equal };
+    const height_line: hud.HelpLine = .{ .keys = "Wheel in a drag", .does = "Higher or lower" };
+    const copy_key = self.bindings.get(.blueprint_copy).name(&keys[4]);
+    const last_copy = self.game.blueprint.copy.parts.items.len > 0;
+    const clear_key = self.bindings.get(.blueprint_clear).name(&keys[6]);
+    const tool_lines: [5]hud.HelpLine = switch (tool) {
+        .place => .{
+            .{ .keys = "Left click / drag", .does = "Place blocks" },
+            shape_line,
+            equal_line,
+            .{ .keys = copy_key, .does = "Copy" },
+            .{ .keys = clear_key, .does = "Clear the ground" },
+        },
+        .clear => .{
+            .{ .keys = "Left click / drag", .does = "Mark blocks to dig", .lit = true },
+            height_line,
+            shape_line,
+            equal_line,
+            .{ .keys = clear_key, .does = "Stop clearing" },
+        },
+        .copy => .{
+            .{ .keys = "Left drag", .does = "Copy what is there", .lit = true },
+            height_line,
+            equal_line,
+            .{ .keys = copy_key, .does = if (last_copy) "Paste the last copy" else "Stop copying" },
+            .{ .keys = clear_key, .does = "Clear the ground" },
+        },
+        .stamp => .{
+            .{ .keys = "Left click", .does = "Paste the copy", .lit = true },
+            .{
+                .keys = self.bindings.get(.blueprint_turn).name(&keys[5]),
+                .does = "Turn it around",
+            },
+            .{ .keys = "Mouse wheel", .does = "Zoom" },
+            .{ .keys = copy_key, .does = "Stop pasting" },
+            .{ .keys = clear_key, .does = "Clear the ground" },
+        },
+    };
+    const all_lines = tool_lines ++ [_]hud.HelpLine{
         .{ .keys = "Ctrl + click / drag", .does = "Remove blocks", .lit = removing },
         .{ .keys = "1-9 or the row below", .does = "Pick a block" },
         .{
             .keys = self.bindings.get(.build_blueprint).name(&keys[0]),
-            .does = if (self.blueprint.building) "Pause building" else "Build it",
+            .does = if (self.game.blueprint.building) "Pause building" else "Build it",
         },
         .{ .keys = "Esc", .does = "Cancel or go back" },
-        .{
-            .keys = self.bindings.get(.blueprint_mode).name(&keys[1]),
-            .does = "Leave blueprint mode",
-        },
         .{ .keys = help_key, .does = "Hide these controls" },
     };
     const hidden_lines = [_]hud.HelpLine{
@@ -3469,7 +3688,7 @@ fn drawPlanHud(
         &hidden_lines;
 
     var needs_buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
-    const needs = self.blueprint.needs(&needs_buf);
+    const needs = Blueprint.needs(&self.game.registry, &needs_buf);
     self.plan_column = .init(
         width,
         height,
@@ -3499,7 +3718,8 @@ fn outlineBlock(self: *const App, cmd: vk.CommandBuffer, block: [3]i32) void {
         @floatFromInt(block[1]),
         @floatFromInt(block[2]),
     };
-    self.outline.drawBlock(cmd, @as(math.Vec3, @floatCast(corner - self.view.position)));
+    const origin: math.Vec3 = @floatCast(corner - self.view.position);
+    self.outline.drawBlock(cmd, origin, self.widthAt(block));
 }
 
 /// Keys and typing while the command line is open; true if `event` was for it.

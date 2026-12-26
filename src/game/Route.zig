@@ -302,6 +302,10 @@ const Steps = struct {
         return self.getBlock(x, y, z).?.isSolid();
     }
 
+    pub fn solidWidth(self: Steps, x: i32, y: i32, z: i32) f32 {
+        return self.getBlock(x, y, z).?.solidWidth();
+    }
+
     pub fn isWater(_: Steps, _: i32, _: i32, _: i32) bool {
         return false;
     }
@@ -473,4 +477,19 @@ test "flies straight out of a sealed room" {
     body.setFlying(true);
     try testing.expect(try travel(&world, &body, .{ 12, 2, 2 }, 10));
     try expectIn(.{ 12, 2, 2 }, &body);
+}
+
+test "a walker finds the way out from between two stalks" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    // a row of them along x, and one more behind the player
+    for (0..6) |i| for (0..4) |y| {
+        try world.setBlock(@intCast(i), @intCast(y), 0, .bamboo);
+    };
+    for ([_]Pos{ .{ 3, 0, 0.5 }, .{ 3, 0, 0.9 }, .{ 3.2, 0, 1.05 } }) |from| {
+        for ([_]Cell{ .{ 3, 0, 5 }, .{ 3, 0, -5 } }) |goal| {
+            var body: Player = .init(from);
+            try testing.expect(try travel(&world, &body, goal, 20));
+        }
+    }
 }

@@ -389,6 +389,7 @@ pub fn paintTile(style: *const Style, tile: Tile, out: *[tile_size * tile_size]R
             paint(style, tile, @intCast(x), @intCast(y));
     };
     inkTile(style, &px, !icon, out);
+    if (tile == .bamboo_side or tile == .bamboo_top) extendStalk(out, tile == .bamboo_top);
 }
 
 fn isCrack(tile: Tile) bool {
@@ -533,6 +534,10 @@ fn paint(s: *const Style, tile: Tile, x: i32, y: i32) Px {
         .palm_log_top => rings(s, x, y, p.palm_dark, p.wood, p.palm),
         .leaves => leaves(s, x, y, seed),
         .palm_fronds => fronds(s, x, y, seed),
+        .bamboo_side => bambooStalk(s, x, y),
+        .bamboo_top => bambooEnd(s, x, y),
+        .scaffold_side => scaffoldFrame(s, x, y),
+        .scaffold_top => scaffoldSlats(s, x, y),
         .clay => clay(s, x, y),
         .planks => planks(s, x, y),
         .water => water(s, x, y),
@@ -716,6 +721,76 @@ fn palmBark(s: *const Style, x: i32, y: i32) Px {
     const height: f32 = if (s.detail == 1) 8 else 16;
     const band: u32 = @intFromFloat(@mod(v, Tf) / height);
     return .{ .id = band + 1, .color = if (band % 2 == 0) p.palm else p.palm_dark };
+}
+
+/// Bamboo's muted green, between the leaves and the wood: it's terrain, not a thing to
+/// stand out.
+fn bambooColor(p: *const Palette) u24 {
+    return mix(p.leaves_light, p.planks, 0.45);
+}
+
+/// The stalk's part of its tiles: the middle, as wide as the block is.
+const stalk_lo: i32 = (T - stalk_px) / 2;
+const stalk_px: i32 = @intFromFloat(block.stalk_width * Tf);
+
+/// One stalk with a joint in each block.
+fn bambooStalk(s: *const Style, x: i32, y: i32) Px {
+    if (x < stalk_lo or x >= stalk_lo + stalk_px) return clear;
+    const v = @mod(y + 10, T);
+    const color = bambooColor(&s.palette);
+    // a pale ring just over the joint
+    if (v >= T - 4) return .{ .id = 2, .color = mix(color, s.palette.wood, 0.6) };
+    return .{ .id = 1, .color = color };
+}
+
+/// The hollow end of the stalk.
+fn bambooEnd(s: *const Style, x: i32, y: i32) Px {
+    const inside = x >= stalk_lo and x < stalk_lo + stalk_px and
+        y >= stalk_lo and y < stalk_lo + stalk_px;
+    if (!inside) return clear;
+    const color = bambooColor(&s.palette);
+    const dx = @as(f32, @floatFromInt(x)) - 15.5;
+    const dy = @as(f32, @floatFromInt(y)) - 15.5;
+    if (dx * dx + dy * dy < 9) {
+        return .{ .id = 2, .color = mix(color, s.palette.bark, 0.7), .bevel = false };
+    }
+    return .{ .id = 1, .color = mix(color, s.palette.wood, 0.4) };
+}
+
+/// Goes on with the edge of the stalk beside it (and past its end, with `ends`): nothing
+/// shows it, but then smaller mip levels don't mix gaps into the stalk.
+fn extendStalk(out: *[tile_size * tile_size]Rgba, ends: bool) void {
+    const from = out.*;
+    for (0..tile_size) |y| for (0..tile_size) |x| {
+        const lo: usize = @intCast(stalk_lo);
+        const hi: usize = @intCast(stalk_lo + stalk_px - 1);
+        const at_y = if (ends) std.math.clamp(y, lo, hi) else y;
+        out[y * tile_size + x] = from[at_y * tile_size + std.math.clamp(x, lo, hi)];
+    };
+}
+
+/// Poles at the edges, tied to two rails, and a brace across.
+fn scaffoldFrame(s: *const Style, x: i32, y: i32) Px {
+    const p = &s.palette;
+    const pole = x < 5 or x >= T - 5;
+    const rail = y < 5 or y >= T - 5;
+    if (pole and rail) return .{ .id = 1, .color = p.bark };
+    if (pole) return .{ .id = if (x < 5) 2 else 3, .color = p.planks };
+    if (rail) return .{ .id = if (y < 5) 4 else 5, .color = p.planks };
+    if (@abs(x + y - (T - 1)) <= 3) return .{ .id = 6, .color = p.planks_dark };
+    return clear;
+}
+
+/// Slats to stand on, between two poles.
+fn scaffoldSlats(s: *const Style, x: i32, y: i32) Px {
+    const p = &s.palette;
+    if (x < 4 or x >= T - 4) return .{ .id = if (x < 4) 1 else 2, .color = p.bark_light };
+    const slat = @divFloor(y, 8);
+    if (@mod(y, 8) == 7) return clear;
+    return .{
+        .id = @intCast(3 + slat),
+        .color = if (@mod(slat, 2) == 0) p.planks else p.planks_dark,
+    };
 }
 
 /// Leaves: pointed leaves over a dark canopy, with gaps for cutout rendering.
@@ -951,7 +1026,7 @@ pub fn rgba(c: u24, a: u8) Rgba {
     return .{ @truncate(c >> 16), @truncate(c >> 8), @truncate(c), a };
 }
 
-test "every style paints every tile, and block tiles have no holes but leaves' and fronds'" {
+test "every style paints every tile, and block tiles have no holes but the cutout blocks'" {
     var out: [tile_size * tile_size]Rgba = undefined;
     for (&styles) |*style| {
         for (0..Tile.count) |t| {
@@ -960,6 +1035,7 @@ test "every style paints every tile, and block tiles have no holes but leaves' a
             if (isIcon(tile) or isCrack(tile)) continue;
             switch (tile) {
                 .leaves, .palm_fronds, .water, .glass => continue,
+                .scaffold_side, .scaffold_top => continue,
                 else => {},
             }
             for (out) |px| try std.testing.expectEqual(0xff, px[3]);

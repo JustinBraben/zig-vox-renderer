@@ -437,7 +437,8 @@ pub const Outcome = enum { ok, ended };
 ///
 /// - `world: *World`
 /// - `game: *Game`: on the host, the game every joined player is an entity of, moved
-///   by their steps; on a client, the game of its own player, as the host says it is
+///   by their steps; on a client, the game of its own player, as the host says it is.
+///   Its blueprint is shared: what's `changed` in it goes to everyone
 /// - `area: game_input.Step.AreaSize`, the area a step sees (`Area`)
 /// - `edits: []const Edit`, the blocks the host's player set this frame (already set)
 /// - `pose: Pose`, the player's, after their last step (`addStep`)
@@ -521,6 +522,11 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
                     .png = png,
                 } }) catch |err| log.warn("passing on a skin failed: {t}", .{err});
             },
+            .plan => |plan| {
+                if (plan.len > protocol.max_plan or self.remote(event.client) == null) continue;
+                const game: *Game = ctx.game;
+                for (plan) |one| try game.blueprint.setShared(&game.registry, one, false);
+            },
             .command => |command| {
                 if (command.line.len > commands.max_line_len) continue;
                 // from where the player is
@@ -568,6 +574,20 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
             .id = protocol.host_id,
             .png = self.own_skin.items,
         } }) catch |err| log.warn("sending the skin failed: {t}", .{err});
+    }
+    {
+        // to those joining, all of the plan goes at the end
+        const game: *Game = ctx.game;
+        var plan = try game.blueprint.takeChanged(&game.registry, arena);
+        while (plan.len > 0) {
+            const part = plan[0..@min(plan.len, protocol.max_plan)];
+            plan = plan[part.len..];
+            for (h.peers.items) |*peer| if (peer.sync == null) {
+                server.send(peer.id, .reliable, .{ .plan = part }) catch |err| {
+                    log.warn("sending the blueprint failed: {t}", .{err});
+                };
+            };
+        }
     }
     for (h.peers.items) |*peer| self.continueSync(h, peer, ctx) catch |err| {
         log.err("sending the world failed: {t}", .{err});
@@ -672,6 +692,17 @@ fn continueSync(self: *Session, h: *Host, peer: *Peer, ctx: anytype) !void {
     }
     if (sync.chunks.items.len > 0) return;
     for (sync.edits.items) |edit| try server.send(peer.id, .reliable, .{ .block = edit });
+    {
+        const game: *Game = ctx.game;
+        const all = try game.blueprint.sharedAll(&game.registry, self.gpa);
+        defer self.gpa.free(all);
+        var plan = all;
+        while (plan.len > 0) {
+            const part = plan[0..@min(plan.len, protocol.max_plan)];
+            plan = plan[part.len..];
+            try server.send(peer.id, .reliable, .{ .plan = part });
+        }
+    }
     // in the game from now on: as they left it, if they played here before
     const r = self.remote(peer.id) orelse return error.NoSuchPlayer;
     const game: *Game = ctx.game;
@@ -943,6 +974,10 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
                 if (!protocol.validSkin(s.png)) continue;
                 try (try self.remoteOrAdd(s.id)).setSkin(self.gpa, s.png);
             },
+            .plan => |plan| {
+                const game: *Game = ctx.game;
+                for (plan) |one| try game.blueprint.setShared(&game.registry, one, true);
+            },
             .command_result => |result| ctx.commandResult(result),
             .you => |you| try reconcile(c, you, ctx),
             .entities => |part| try self.heardSeen(c, part, ctx.game),
@@ -972,6 +1007,15 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
             self.skin_unsent = false;
             client.send(.reliable, .{ .skin = self.own_skin.items }) catch |err| {
                 log.warn("sending the skin failed: {t}", .{err});
+            };
+        }
+        const game: *Game = ctx.game;
+        var plan = try game.blueprint.takeChanged(&game.registry, arena);
+        while (plan.len > 0) {
+            const part = plan[0..@min(plan.len, protocol.max_plan)];
+            plan = plan[part.len..];
+            client.send(.reliable, .{ .plan = part }) catch |err| {
+                log.warn("sending the blueprint failed: {t}", .{err});
             };
         }
         // every step the host lacks, each frame, so a lost one goes again with the next
@@ -1828,4 +1872,90 @@ test "a host without a player: two players see each other, and one's digging rea
         }
     }{ .world = sides[1].world });
     try testing.expectEqual(.air, server_side.world.getBlock(0, 199, 0).?);
+}
+
+test "the blueprint is one for everyone, and the host keeps it" {
+    var host_side: TestSide = try .init(7);
+    defer host_side.deinit();
+    const host_plan = &host_side.game.blueprint;
+    const host_reg = &host_side.game.registry;
+    // more than fits one message
+    for (0..700) |i| _ = try host_plan.put(host_reg, .{ @intCast(i), 200, 0 }, .planks);
+    const host_session = try Session.host(testing.allocator, testing.io, 0);
+    defer host_session.destroy();
+    const port = host_session.status().hosting.port;
+    var sides: [2]TestSide = undefined;
+    var sessions: [2]*Session = undefined;
+    for (&sides, &sessions, [_][]const u8{ "alex", "sam" }, 0..) |*side, *session, name, i| {
+        errdefer for (sides[0..i], sessions[0..i]) |*s, joined| {
+            joined.destroy();
+            s.deinit();
+        };
+        side.* = try .init(1);
+        errdefer side.deinit();
+        session.* = try Session.join(testing.allocator, testing.io, localhost(port), name);
+    }
+    defer for (&sides, sessions) |*side, session| {
+        session.destroy();
+        side.deinit();
+    };
+
+    const Same = struct {
+        host: *Game,
+        sides: *[2]TestSide,
+
+        fn check(d: @This()) bool {
+            const plan = &d.host.blueprint;
+            for (d.sides) |*side| {
+                if (!side.is_ready or side.game.blueprint.count() != plan.count()) return false;
+                var it = plan.map.keyIterator();
+                while (it.next()) |cell| {
+                    const here = side.game.blueprint.sharedAt(&side.game.registry, cell.*);
+                    const there = plan.sharedAt(&d.host.registry, cell.*);
+                    if (!std.meta.eql(here, there)) return false;
+                }
+            }
+            return plan.changed.count() == 0;
+        }
+    };
+    const same: Same = .{ .host = host_side.game, .sides = &sides };
+    const settle = struct {
+        fn settle(
+            host_s: *Session,
+            host_t: *TestSide,
+            all: *[2]*Session,
+            each: *[2]TestSide,
+            done: Same,
+            count: usize,
+        ) !void {
+            for (0..5000) |_| {
+                _ = try host_s.update(host_t);
+                for (all, each) |session, *side| {
+                    if (try session.update(side) == .ended) return error.Ended;
+                }
+                if (done.host.blueprint.count() == count and done.check()) return;
+                try testing.io.sleep(.fromMilliseconds(1), .awake);
+            }
+            return error.TimedOut;
+        }
+    }.settle;
+    try settle(host_session, &host_side, &sessions, &sides, same, 700);
+
+    // one adds and takes away, the other hears of it
+    const alex = sides[0].game;
+    _ = try alex.blueprint.putClear(&alex.registry, .{ 0, 200, 5 });
+    _ = try alex.blueprint.put(&alex.registry, .{ 1, 200, 0 }, .glass);
+    alex.blueprint.unplan(&alex.registry, .{ 2, 200, 0 });
+    alex.blueprint.unplan(&alex.registry, .{ 3, 200, 0 });
+    try settle(host_session, &host_side, &sessions, &sides, same, 699);
+    try testing.expectEqual(.glass, sides[1].game.blueprint.itemAt(&sides[1].game.registry, .{ 1, 200, 0 }).?);
+
+    // the host's plan is full, though alex doesn't know: it comes off theirs again
+    var i: i32 = 0;
+    while (host_plan.count() < @TypeOf(host_plan.*).capacity) : (i += 1) {
+        _ = try host_plan.put(host_reg, .{ i, 210, 0 }, .planks);
+    }
+    _ = try alex.blueprint.put(&alex.registry, .{ 0, 220, 0 }, .planks);
+    try settle(host_session, &host_side, &sessions, &sides, same, @TypeOf(host_plan.*).capacity);
+    try testing.expectEqual(null, alex.blueprint.get(.{ 0, 220, 0 }));
 }

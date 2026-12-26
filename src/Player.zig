@@ -59,7 +59,8 @@ pub fn init(position: Pos) Player {
     return .{ .motion = .init(position, .{ 0, 0, 0 }) };
 }
 
-/// Advances one fixed step. `world.isSolid(x, y, z) bool` decides what blocks movement,
+/// Advances one fixed step. `world.solidWidth(x, y, z) f32` says what blocks movement (as
+/// `BlockId.solidWidth`: 0 for nothing, 1 for a whole block, a stalk's width),
 /// `world.isWater(x, y, z) bool` where the player swims.
 pub fn step(self: *Player, world: anytype, input: Input, yaw: f32, pitch: f32, dt: f64) void {
     self.motion.startStep();
@@ -169,6 +170,18 @@ fn bounds(p: Pos) Box {
     };
 }
 
+/// The box of a block `width` wide in `cell`.
+fn blockBox(cell: [3]i32, width: f64) Box {
+    const low: Pos = .{ @floatFromInt(cell[0]), @floatFromInt(cell[1]), @floatFromInt(cell[2]) };
+    const inset: Pos = .{ (1 - width) / 2, 0, (1 - width) / 2 };
+    return .{ .min = low + inset, .max = low + @as(Pos, @splat(1)) - inset };
+}
+
+fn overlap(a: Box, b: Box, eps: f64) bool {
+    const by: Pos = @splat(eps);
+    return @reduce(.And, a.max - by > b.min) and @reduce(.And, a.min + by < b.max);
+}
+
 /// Moves along one axis and pushes back out of any solid block. Steps are short
 /// (at most 1 block at terminal speed and 60 Hz), so nothing is skipped over.
 fn moveAxis(self: *Player, world: anytype, comptime axis: usize, delta: f64) void {
@@ -185,31 +198,32 @@ fn moveAxis(self: *Player, world: anytype, comptime axis: usize, delta: f64) voi
         hi[i] = @intFromFloat(@floor(b.max[i] - eps));
     }
 
-    // the blocking cell nearest to where the box came from
-    var blocked: ?i32 = null;
+    // the side of a block nearest to where the box came from
+    var blocked: ?f64 = null;
     var y = lo[1];
     while (y <= hi[1]) : (y += 1) {
         var z = lo[2];
         while (z <= hi[2]) : (z += 1) {
             var x = lo[0];
             while (x <= hi[0]) : (x += 1) {
-                if (!world.isSolid(x, y, z)) continue;
-                const c = switch (axis) {
-                    0 => x,
-                    1 => y,
-                    else => z,
-                };
-                blocked = if (blocked) |prev| (if (delta > 0) @min(prev, c) else @max(prev, c)) else c;
+                const width: f64 = world.solidWidth(x, y, z);
+                if (width == 0) continue;
+                const solid = blockBox(.{ x, y, z }, width);
+                // in the cell of a stalk, but beside it
+                if (width < 1 and !overlap(b, solid, eps)) continue;
+                const side = if (delta > 0) solid.min[axis] else solid.max[axis];
+                const prev = blocked orelse side;
+                blocked = if (delta > 0) @min(prev, side) else @max(prev, side);
             }
         }
     }
 
-    const cell: f64 = @floatFromInt(blocked orelse return);
+    const side = blocked orelse return;
     const extent: [2]f64 = if (axis == 1) .{ 0, height } else .{ half_width, half_width };
     if (delta > 0) {
-        self.motion.position[axis] = cell - extent[1];
+        self.motion.position[axis] = side - extent[1];
     } else {
-        self.motion.position[axis] = cell + 1 + extent[0];
+        self.motion.position[axis] = side + extent[0];
         if (axis == 1) self.on_ground = true;
     }
     self.motion.velocity[axis] = 0;
@@ -217,8 +231,8 @@ fn moveAxis(self: *Player, world: anytype, comptime axis: usize, delta: f64) voi
 
 /// Solid below y = 0, a wall at x >= 3 and a ceiling at y >= 4 for z >= 5.
 const TestWorld = struct {
-    pub fn isSolid(_: TestWorld, x: i32, y: i32, z: i32) bool {
-        return y < 0 or x >= 3 or (z >= 5 and y >= 4);
+    pub fn solidWidth(_: TestWorld, x: i32, y: i32, z: i32) f32 {
+        return if (y < 0 or x >= 3 or (z >= 5 and y >= 4)) 1 else 0;
     }
 
     pub fn isWater(_: TestWorld, _: i32, _: i32, _: i32) bool {
@@ -228,8 +242,8 @@ const TestWorld = struct {
 
 /// Solid below y = 0, water from y = 0 up to y = 9.
 const PoolWorld = struct {
-    pub fn isSolid(_: PoolWorld, _: i32, y: i32, _: i32) bool {
-        return y < 0;
+    pub fn solidWidth(_: PoolWorld, _: i32, y: i32, _: i32) f32 {
+        return if (y < 0) 1 else 0;
     }
 
     pub fn isWater(_: PoolWorld, _: i32, y: i32, _: i32) bool {
@@ -329,4 +343,32 @@ test "sinks slowly in water and swims up while jump is held" {
 
     for (0..60) |_| p.step(PoolWorld{}, .{ .jump = true }, 0, 0, dt);
     try std.testing.expect(p.motion.position[1] > sunk + 1);
+}
+
+/// Solid below y = 0, with stalks three blocks high in the cells at x = 3, on the even z.
+const StalkWorld = struct {
+    pub fn solidWidth(_: StalkWorld, x: i32, y: i32, z: i32) f32 {
+        if (y < 0) return 1;
+        return if (x == 3 and y < 3 and @mod(z, 2) == 0) 6.0 / 16.0 else 0;
+    }
+
+    pub fn isWater(_: StalkWorld, _: i32, _: i32, _: i32) bool {
+        return false;
+    }
+};
+
+test "a stalk stops the player at its own side, and there is room beside it" {
+    const dt = 1.0 / 60.0;
+    var ahead = Player.init(.{ 0.5, 0, 0.5 });
+    for (0..60) |_| ahead.step(StalkWorld{}, .{ .right = 1 }, 0, 0, dt);
+    try std.testing.expectApproxEqAbs(3.5 - 3.0 / 16.0 - half_width, ahead.motion.position[0], 1e-6);
+    // half in the stalk's cell, but past it
+    var beside = Player.init(.{ 0.5, 0, 1.05 });
+    for (0..90) |_| beside.step(StalkWorld{}, .{ .right = 1 }, 0, 0, dt);
+    try std.testing.expect(beside.motion.position[0] > 5);
+    // it can be stood on
+    var over = Player.init(.{ 3.5, 5, 0.5 });
+    for (0..90) |_| over.step(StalkWorld{}, .{}, 0, 0, dt);
+    try std.testing.expectEqual(3, over.motion.position[1]);
+    try std.testing.expect(over.on_ground);
 }

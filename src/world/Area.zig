@@ -100,6 +100,10 @@ pub fn View(comptime Inner: type) type {
             return self.blockOrTerrain(x, y, z).isSolid();
         }
 
+        pub fn solidWidth(self: Self, x: i32, y: i32, z: i32) f32 {
+            return self.blockOrTerrain(x, y, z).solidWidth();
+        }
+
         pub fn isWater(self: Self, x: i32, y: i32, z: i32) bool {
             return self.blockOrTerrain(x, y, z) == .water;
         }

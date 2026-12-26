@@ -498,23 +498,28 @@ fn wearBar(batch: *Batch, x: f32, y: f32, w: f32, u: f32, left: f32) void {
 }
 
 /// An isometric cube `2 * w` across centered on (cx, cy): top, front (+Z) and right (+X)
-/// faces. Plants are drawn flat instead, as their texture.
+/// faces. Plants are drawn flat instead, as their texture; a stalk is thin.
 pub fn icon(batch: *Batch, id: BlockId, cx: f32, cy: f32, w: f32) void {
     const faces = sprites.Faces.of(id);
     if (id.isPlant()) {
         batch.rect(cx - w, cy - w, 2 * w, 2 * w, faces.layers[0], sprites.white);
         return;
     }
-    const t = [3]f32{ cx, cy - w, 0 };
-    const l = [3]f32{ cx - w, cy - w / 2, 0 };
-    const r = [3]f32{ cx + w, cy - w / 2, 0 };
-    const c = [3]f32{ cx, cy, 0 };
-    const bl = [3]f32{ cx - w, cy + w / 2, 0 };
-    const br = [3]f32{ cx + w, cy + w / 2, 0 };
-    const b = [3]f32{ cx, cy + w, 0 };
-    batch.quad(.{ t, r, c, l }, faces.layers[2], faces.colors[2]);
-    batch.quad(.{ l, c, b, bl }, faces.layers[4], sprites.shade(faces.colors[4], 0.8));
-    batch.quad(.{ c, r, br, b }, faces.layers[0], sprites.shade(faces.colors[0], 0.6));
+    // half as wide and as deep as the block is; the top's middle is `w / 2` up
+    const k = w * id.width();
+    const top = cy - w / 2;
+    const t = [3]f32{ cx, top - k / 2, 0 };
+    const l = [3]f32{ cx - k, top, 0 };
+    const r = [3]f32{ cx + k, top, 0 };
+    const c = [3]f32{ cx, top + k / 2, 0 };
+    const bl = [3]f32{ cx - k, top + w, 0 };
+    const br = [3]f32{ cx + k, top + w, 0 };
+    const b = [3]f32{ cx, top + k / 2 + w, 0 };
+    const side = sprites.stalkUv(id.width(), false);
+    const end = sprites.stalkUv(id.width(), true);
+    batch.quadUv(.{ t, r, c, l }, end, faces.layers[2], faces.colors[2]);
+    batch.quadUv(.{ l, c, b, bl }, side, faces.layers[4], sprites.shade(faces.colors[4], 0.8));
+    batch.quadUv(.{ c, r, br, b }, side, faces.layers[0], sprites.shade(faces.colors[0], 0.6));
 }
 
 /// A rectangle outline `u` thick.
@@ -795,7 +800,7 @@ test "blueprint mode's column stays on screen, its boxes apart, and scrolls to b
         const w, const h = size;
         const scale = textScale(h);
         // the controls shown, and hidden: a single line
-        for ([_][2]f32{ .{ 360, 8 * help_row + help_pad }, .{ 260, help_row + help_pad } }) |units| {
+        for ([_][2]f32{ .{ 360, 10 * help_row + help_pad }, .{ 260, help_row + help_pad } }) |units| {
             const help = [2]f32{ units[0] * scale, units[1] * scale };
             for ([_]usize{ 0, 1, 5, 40 }) |needs| for ([_]usize{ 0, 9, 36 }) |kinds| {
                 const column: PlanColumn = .init(w, h, help, needs, kinds);

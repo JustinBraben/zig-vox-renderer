@@ -158,10 +158,10 @@ pub const Relief = struct {
 };
 
 /// 2D noise and hash salts (`fbm`, `valueNoise`, `hash`) the terrain uses outside the
-/// biomes: tree cells and canopies (3, 4, 5), cave entrances (14), the climate (80,
+/// biomes: tree cells and canopies (3, 4, 5, 6), cave entrances (14), the climate (80,
 /// 81). 3D noise (`hash3`, `gradientNoise`: bedrock, ores, caves) is a different
 /// function, so its salts don't clash with these.
-pub const global_salts = [_]u64{ 3, 4, 5, 14, temperature_salt, humidity_salt };
+pub const global_salts = [_]u64{ 3, 4, 5, 6, 14, temperature_salt, humidity_salt };
 const temperature_salt = 80;
 const humidity_salt = 81;
 

@@ -109,42 +109,46 @@ pub fn colorOf(color: [3]f32, alpha: f32) u32 {
     return sprites.rgba(bytes[0], bytes[1], bytes[2], bytes[3]);
 }
 
-/// a little larger than a block, so marks don't z-fight with its faces
-const block_half = 0.502;
+/// Half the size of the marks on a block `width` wide (`BlockId.width`): a little larger, so
+/// they don't z-fight with its faces.
+fn markHalf(width: f32) Vec3 {
+    return .{ width / 2 + 0.002, 0.502, width / 2 + 0.002 };
+}
 /// the marks on blocks are drawn this share of the way closer to the camera: the same
 /// on screen, but in front of the block from far away too
 const closer = 0.002;
 
-/// The faces of the block around `center` (relative to the camera) that face the camera,
+/// The faces of the box around `center` (relative to the camera) that face the camera,
 /// indexed by axis and then by side: 0 for the negative one, 1 for the positive one.
-fn facing(center: Vec3) [3][2]bool {
+fn facing(center: Vec3, half: Vec3) [3][2]bool {
     var out: [3][2]bool = undefined;
-    for (&out, @as([3]f32, center)) |*sides, at| sides.* = .{
-        at - block_half > 0,
-        at + block_half < 0,
+    for (&out, @as([3]f32, center), @as([3]f32, half)) |*sides, at, h| sides.* = .{
+        at - h > 0,
+        at + h < 0,
     };
     return out;
 }
 
-fn corner(center: Vec3, axis: usize, along: f32, u: f32, v: f32) Vec3 {
+fn corner(center: Vec3, half: Vec3, axis: usize, along: f32, u: f32, v: f32) Vec3 {
     var offset: [3]f32 = undefined;
     offset[axis] = along;
     offset[(axis + 1) % 3] = u;
     offset[(axis + 2) % 3] = v;
-    return center + @as(Vec3, offset) * splat(block_half);
+    return center + @as(Vec3, offset) * half;
 }
 
 /// Covers the faces of a block that are turned to the camera; `center` is the middle of
-/// the block, relative to the camera.
-pub fn blockTint(batch: *Batch, center: Vec3, color: u32) void {
+/// the block, relative to the camera, and `width` its `BlockId.width`.
+pub fn blockTint(batch: *Batch, center: Vec3, width: f32, color: u32) void {
     const near = splat(1 - closer);
-    for (facing(center), 0..) |sides, axis| for (sides, [_]f32{ -1, 1 }) |shown, side| {
+    const half = markHalf(width);
+    for (facing(center, half), 0..) |sides, axis| for (sides, [_]f32{ -1, 1 }) |shown, side| {
         if (!shown) continue;
         batch.quad(.{
-            corner(center, axis, side, -1, -1) * near,
-            corner(center, axis, side, 1, -1) * near,
-            corner(center, axis, side, 1, 1) * near,
-            corner(center, axis, side, -1, 1) * near,
+            corner(center, half, axis, side, -1, -1) * near,
+            corner(center, half, axis, side, 1, -1) * near,
+            corner(center, half, axis, side, 1, 1) * near,
+            corner(center, half, axis, side, -1, 1) * near,
         }, sprites.no_texture, color);
     };
 }
@@ -160,9 +164,17 @@ fn edgeHalfWidth(distance: f32) f32 {
 }
 
 /// Draws the edges of a block that are turned to the camera, as strips that face it.
-/// `center` is the middle of the block, relative to the camera.
-pub fn blockEdges(batch: *Batch, center: Vec3, color: [3]f32, alpha: f32) void {
-    const faces = facing(center);
+/// `center` is the middle of the block, relative to the camera, and `width` its
+/// `BlockId.width`.
+pub fn blockEdges(
+    batch: *Batch,
+    center: Vec3,
+    width: f32,
+    color: [3]f32,
+    alpha: f32,
+) void {
+    const half = markHalf(width);
+    const faces = facing(center, half);
     // all of the rim first, so it doesn't cover the edges where they meet
     for ([_]f32{ rim_share, 1 }, [_]u32{
         colorOf(rim_color, alpha * 0.7),
@@ -172,8 +184,8 @@ pub fn blockEdges(batch: *Batch, center: Vec3, color: [3]f32, alpha: f32) void {
             if (!faces[(axis + 1) % 3][ui] and !faces[(axis + 2) % 3][vi]) continue;
             strip(
                 batch,
-                corner(center, axis, -1, u, v),
-                corner(center, axis, 1, u, v),
+                corner(center, half, axis, -1, u, v),
+                corner(center, half, axis, 1, u, v),
                 wider,
                 c,
             );
@@ -369,7 +381,7 @@ test "the tint covers the faces turned to the camera" {
     var batch: Batch = .{ .vertices = &storage };
     // below, ahead and to the right: the top, back and left faces show
     const center: Vec3 = .{ 4, -5, -6 };
-    blockTint(&batch, center, sprites.white);
+    blockTint(&batch, center, 1, sprites.white);
     try testing.expectEqual(3 * 6, batch.len);
     var low: Vec3 = @splat(100);
     var high: Vec3 = @splat(-100);
@@ -383,7 +395,7 @@ test "the tint covers the faces turned to the camera" {
     }
     // straight ahead, only one does
     batch.len = 0;
-    blockTint(&batch, .{ 0, 0, -6 }, sprites.white);
+    blockTint(&batch, .{ 0, 0, -6 }, 1, sprites.white);
     try testing.expectEqual(6, batch.len);
 }
 
@@ -393,7 +405,7 @@ test "edges get wider further away" {
     var storage: [200]sprites.Vertex = undefined;
     var batch: Batch = .{ .vertices = &storage };
     // the 9 edges of three faces, each with its rim
-    blockEdges(&batch, .{ 4, -5, -6 }, .{ 1, 1, 1 }, 1);
+    blockEdges(&batch, .{ 4, -5, -6 }, 1, .{ 1, 1, 1 }, 1);
     try testing.expectEqual(2 * 9 * 6, batch.len);
 }
 
@@ -422,8 +434,8 @@ test "the dots stay between the ends and drift to the last" {
 test "a dimmed copy keeps the differences in alpha" {
     var storage: [100]sprites.Vertex = undefined;
     var batch: Batch = .{ .vertices = &storage };
-    blockTint(&batch, .{ 0, 0, -6 }, colorOf(.{ 1, 1, 1 }, 0.8));
-    blockTint(&batch, .{ 0, 0, -6 }, colorOf(.{ 1, 1, 1 }, 0.4));
+    blockTint(&batch, .{ 0, 0, -6 }, 1, colorOf(.{ 1, 1, 1 }, 0.8));
+    blockTint(&batch, .{ 0, 0, -6 }, 1, colorOf(.{ 1, 1, 1 }, 0.4));
     const copy = dimmed(&batch, batch.since(0), 0.5);
     try testing.expectEqual(12, copy.count);
     try testing.expectEqual(102, storage[copy.first].color >> 24);

@@ -60,10 +60,15 @@ pub const Command = union(enum) {
     set_slot: struct { slot: u8, item: ItemId },
     /// places one of `item`, from anywhere in the inventory, at `cell` (`Game.build`)
     build: Build,
+    /// moves up to `count` of `item` from the chest at `cell` into the inventory
+    /// (`Game.take`)
+    take: Take,
 
     pub const Tag = std.meta.Tag(Command);
 
     pub const Build = struct { cell: [3]i32, item: ItemId };
+
+    pub const Take = struct { cell: [3]i32, item: ItemId, count: u16 };
 
     pub const Click = struct {
         slot: SlotRef,
@@ -110,6 +115,11 @@ pub const Command = union(enum) {
             .build => |build| {
                 for (build.cell) |v| try out.writeInt(i32, v, .little);
                 try out.writeInt(u16, @backingInt(build.item), .little);
+            },
+            .take => |take| {
+                for (take.cell) |v| try out.writeInt(i32, v, .little);
+                try out.writeInt(u16, @backingInt(take.item), .little);
+                try out.writeInt(u16, take.count, .little);
             },
         }
     }
@@ -175,6 +185,19 @@ pub const Command = union(enum) {
                 break :blk .{ .build = .{
                     .cell = cell,
                     .item = try readEnum(ItemId, try in.takeInt(u16, .little)),
+                } };
+            },
+            .take => blk: {
+                var cell: [3]i32 = undefined;
+                for (&cell) |*v| {
+                    v.* = try in.takeInt(i32, .little);
+                    // blocks next to it are looked at too, which must not overflow
+                    if (@abs(v.*) > 1 << 30) return error.BadCommand;
+                }
+                break :blk .{ .take = .{
+                    .cell = cell,
+                    .item = try readEnum(ItemId, try in.takeInt(u16, .little)),
+                    .count = try in.takeInt(u16, .little),
                 } };
             },
         };
@@ -323,8 +346,8 @@ pub const Recording = struct {
     pub const magic = "VOXI";
     /// version 1 had a byte for every command's payload, and no step kinds; version 2 no
     /// step areas; version 3 no `build` command; before version 5, shades went straight
-    /// at the player
-    pub const version = 5;
+    /// at the player; version 5 no `take` command
+    pub const version = 6;
 
     /// the world the input was played in
     seed: u64,
