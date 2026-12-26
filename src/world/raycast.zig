@@ -1,5 +1,6 @@
 //! Voxel ray traversal (Amanatides & Woo): walks every block a ray passes through,
-//! in order, and reports the first targetable one (see `BlockId.isTargetable`).
+//! in order, and reports the first targetable one (see `BlockId.isTargetable`). It passes
+//! beside a stalk, which fills only part of its block (`BlockId.width`).
 
 const std = @import("std");
 const BlockId = @import("block.zig").BlockId;
@@ -49,7 +50,17 @@ pub fn cast(world: anytype, origin: @Vector(3, f64), dir: math.Vec3, max_dist: f
     var distance: f32 = 0;
     while (true) {
         const id = world.getBlock(cell[0], cell[1], cell[2]) orelse return null;
-        if (id.isTargetable()) return .{
+        if (id.isTargetable() and id.width() < 1) {
+            if (hitStalk(origin, dir, cell, id.width())) |hit| {
+                if (hit.distance > max_dist) return null;
+                return .{
+                    .block = cell,
+                    .normal = hit.normal,
+                    .id = id,
+                    .distance = hit.distance,
+                };
+            }
+        } else if (id.isTargetable()) return .{
             .block = cell,
             .normal = normal,
             .id = id,
@@ -70,16 +81,55 @@ pub fn cast(world: anytype, origin: @Vector(3, f64), dir: math.Vec3, max_dist: f
     }
 }
 
+/// Where the ray enters the stalk `width` wide in `cell`; null when it passes it.
+fn hitStalk(
+    origin: @Vector(3, f64),
+    dir: math.Vec3,
+    cell: [3]i32,
+    width: f32,
+) ?struct { normal: [3]i32, distance: f32 } {
+    const inset = (1 - width) / 2;
+    var in: f32 = -std.math.inf(f32);
+    var out: f32 = std.math.inf(f32);
+    var normal: [3]i32 = .{ 0, 0, 0 };
+    for (0..3) |i| {
+        const from: f32 = @floatCast(@as([3]f64, origin)[i] - @as(f64, @floatFromInt(cell[i])));
+        const along = @as([3]f32, dir)[i];
+        const lo: f32 = if (i == 1) 0 else inset;
+        const hi = 1 - lo;
+        if (along == 0) {
+            if (from <= lo or from >= hi) return null;
+            continue;
+        }
+        const near = ((if (along > 0) lo else hi) - from) / along;
+        const far = ((if (along > 0) hi else lo) - from) / along;
+        if (near > in) {
+            in = near;
+            normal = .{ 0, 0, 0 };
+            normal[i] = if (along > 0) -1 else 1;
+        }
+        out = @min(out, far);
+    }
+    if (out <= @max(in, 0)) return null;
+    // from inside it
+    if (in < 0) return .{ .normal = .{ 0, 0, 0 }, .distance = 0 };
+    return .{ .normal = normal, .distance = in };
+}
+
 /// Sparse test world: listed blocks are stone, everything else is air, and
 /// blocks with |coordinate| > `loaded` are not loaded.
 const TestWorld = struct {
     solid: []const [3]i32,
+    stalks: []const [3]i32 = &.{},
     loaded: i32 = 100,
 
     pub fn getBlock(self: TestWorld, x: i32, y: i32, z: i32) ?BlockId {
         if (@max(@abs(x), @abs(y), @abs(z)) > self.loaded) return null;
         for (self.solid) |p| {
             if (p[0] == x and p[1] == y and p[2] == z) return .stone;
+        }
+        for (self.stalks) |p| {
+            if (p[0] == x and p[1] == y and p[2] == z) return .bamboo;
         }
         return .air;
     }
@@ -123,4 +173,30 @@ test "starting inside a block hits it immediately" {
     try std.testing.expectEqual([3]i32{ 0, 0, 0 }, hit.block);
     try std.testing.expectEqual([3]i32{ 0, 0, 0 }, hit.normal);
     try std.testing.expectEqual(@as(f32, 0), hit.distance);
+}
+
+test "a ray hits a stalk on its own sides, or passes beside it" {
+    const world: TestWorld = .{
+        .solid = &.{.{ 5, 0, 0 }},
+        .stalks = &.{ .{ 2, 0, 0 }, .{ 3, 0, 0 } },
+    };
+    const ahead = cast(world, .{ 0.5, 0.5, 0.5 }, .{ 1, 0, 0 }, 10).?;
+    try std.testing.expectEqual([3]i32{ 2, 0, 0 }, ahead.block);
+    try std.testing.expectEqual([3]i32{ -1, 0, 0 }, ahead.normal);
+    try std.testing.expectApproxEqAbs(1.5 + 5.0 / 16.0, ahead.distance, 1e-5);
+    // in the reach of its cell, but not of it
+    try std.testing.expectEqual(null, cast(world, .{ 0.5, 0.5, 0.5 }, .{ 1, 0, 0 }, 1.6));
+    // beside both, to the stone behind them
+    const past = cast(world, .{ 0.5, 0.5, 0.1 }, .{ 1, 0, 0 }, 10).?;
+    try std.testing.expectEqual([3]i32{ 5, 0, 0 }, past.block);
+    // from above, its top; from inside, at once
+    const top = cast(world, .{ 2.5, 3.5, 0.5 }, .{ 0, -1, 0 }, 10).?;
+    try std.testing.expectEqual([3]i32{ 0, 1, 0 }, top.normal);
+    try std.testing.expectApproxEqAbs(2.5, top.distance, 1e-5);
+    const inside = cast(world, .{ 2.5, 0.5, 0.5 }, .{ 0, -1, 0 }, 10).?;
+    try std.testing.expectEqual([3]i32{ 0, 0, 0 }, inside.normal);
+    // from beside it in its own cell
+    const near = cast(world, .{ 2.1, 0.5, 0.5 }, .{ 1, 0, 0 }, 10).?;
+    try std.testing.expectEqual([3]i32{ 2, 0, 0 }, near.block);
+    try std.testing.expectEqual([3]i32{ -1, 0, 0 }, near.normal);
 }

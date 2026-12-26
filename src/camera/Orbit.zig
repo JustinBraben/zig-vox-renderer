@@ -507,8 +507,8 @@ test "the player moves the way asked wherever they look" {
 }
 
 const EmptyWorld = struct {
-    pub fn isSolid(_: EmptyWorld, _: i32, _: i32, _: i32) bool {
-        return false;
+    pub fn solidWidth(_: EmptyWorld, _: i32, _: i32, _: i32) f32 {
+        return 0;
     }
 
     pub fn isWater(_: EmptyWorld, _: i32, _: i32, _: i32) bool {

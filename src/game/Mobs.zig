@@ -597,6 +597,10 @@ const TestWorld = struct {
         return self.getBlock(x, y, z).?.isSolid();
     }
 
+    pub fn solidWidth(self: TestWorld, x: i32, y: i32, z: i32) f32 {
+        return self.getBlock(x, y, z).?.solidWidth();
+    }
+
     pub fn isWater(_: TestWorld, _: i32, _: i32, _: i32) bool {
         return false;
     }

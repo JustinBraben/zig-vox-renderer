@@ -439,6 +439,11 @@ pub fn isSolid(self: *const World, x: i32, y: i32, z: i32) bool {
     return self.blockOrTerrain(x, y, z).isSolid();
 }
 
+/// `BlockId.solidWidth` of the block, as `isSolid` finds it.
+pub fn solidWidth(self: *const World, x: i32, y: i32, z: i32) f32 {
+    return self.blockOrTerrain(x, y, z).solidWidth();
+}
+
 pub fn isWater(self: *const World, x: i32, y: i32, z: i32) bool {
     return self.blockOrTerrain(x, y, z) == .water;
 }
