@@ -36,6 +36,12 @@ const press_seconds = 0.2;
 const pause_seconds = 0.18;
 /// how long the player tries to get out of the way of a block
 const step_out_seconds = 1.5;
+/// how often breaking one block may be interrupted before giving up on it
+const max_interruptions = 5;
+/// slower than this (blocks per second, level) is standing still
+const still_speed = 0.3;
+/// sinking faster than this in water, the player swims up a little to keep their depth
+const sinking_speed = 0.15;
 
 pub const Order = union(enum) {
     /// the block the feet go in
@@ -91,6 +97,8 @@ const Current = struct {
     since_press: f64 = press_seconds,
     idle: f64 = 0,
     stepping_out: f64 = 0,
+    /// how often the player lost the block they were breaking
+    interruptions: u8 = 0,
 };
 
 pub fn items(self: *const Orders) []const Order {
@@ -273,18 +281,36 @@ fn dig(
     out: *Step,
 ) !Outcome {
     if (world.getBlock(cell[0], cell[1], cell[2])) |id| if (!id.isTargetable()) return .done;
-    const eye = eyeAfter(game.bodyConst(), dt);
+    const player = game.bodyConst();
+    const held = game.seat().break_held;
+    const survival = game.seat().mode == .survival;
     // once it's being dug, all of the reach will do
-    const reach: f32 = Game.block_reach - @as(f32, if (game.seat().break_held) 0 else reach_slack);
-    const spot = pathfind.visibleSpot(world, eye, cell, reach) orelse
+    const reach: f32 = Game.block_reach - @as(f32, if (held) 0 else reach_slack);
+    // breaking takes time in survival, so what is only seen from a jump won't do
+    const stays = !survival or player.on_ground or player.in_water or player.flying;
+    const seen = if (stays) pathfind.visibleSpot(world, eyeAfter(player, dt), cell, reach) else null;
+    const spot = seen orelse {
+        if (held) {
+            self.current.interruptions += 1;
+            if (self.current.interruptions == max_interruptions) return .failed;
+            // not to break what is on the way
+            out.command = .break_stop;
+        }
         return if (try self.approach(world, game, reachGoal(cell, true), dt, out)) .going else .failed;
+    };
     out.look = spot;
+    if (survival) out.jump = player.in_water and player.motion.velocity[1] < -sinking_speed;
 
-    // creative breaks on a press, survival while the button is held
-    const again = game.seat().mode == .creative and self.current.since_press >= press_seconds;
-    if (!game.seat().break_held or again) {
+    // creative breaks on a press, survival while the button is held, standing still
+    const press = if (survival)
+        !held and isStill(player)
+    else
+        !held or self.current.since_press >= press_seconds;
+    if (press) {
         out.command = .break_start;
         self.current.since_press = 0;
+        // pushed away from here, the player needs another way
+        _ = game.registry.remove(Route, game.player);
     }
     const progress = if (game.seat().mining) |m| std.meta.eql(m.block, cell) else false;
     self.current.idle = if (progress) 0 else self.current.idle + dt;
@@ -323,6 +349,11 @@ fn place(
         self.current.since_press = 0;
     }
     return .going;
+}
+
+fn isStill(player: *const Player) bool {
+    const v = player.motion.velocity;
+    return v[0] * v[0] + v[2] * v[2] < still_speed * still_speed;
 }
 
 /// Where the eye will be once a step of `dt` has moved it, for looking from there.
@@ -365,17 +396,23 @@ pub fn playOrders(orders: *Orders, world: *TestWorld, game: *Game, seconds: f64)
     var look: Orbit.Angles = .{ .yaw = 0, .pitch = 0 };
     var t: f64 = 0;
     while (t < seconds and orders.len > 0) : (t += test_dt) {
-        const next = try orders.step(world, game, test_dt);
-        if (next.look) |point| look = Orbit.angles(eyeAfter(game.bodyConst(), test_dt), point);
-        var tick: TickInput = .{ .yaw = look.yaw, .pitch = look.pitch };
-        tick.move.jump = next.jump;
-        tick.move.fly_speed = @min(tick.move.fly_speed, next.max_speed);
-        Orbit.apply(&tick.move, next.heading, look, game.bodyConst().flying);
-        if (next.command) |command| _ = tick.add(command);
-        if (next.ended) |ended| done += @intFromBool(ended.done);
-        _ = try game.tick(world, tick, 1, test_dt);
+        done += @intFromBool(try playStep(orders, world, game, &look));
     }
     return done;
+}
+
+/// One step of `playOrders`, with the player's `look` kept from one to the next; returns
+/// whether an order was done.
+fn playStep(orders: *Orders, world: *TestWorld, game: *Game, look: *Orbit.Angles) !bool {
+    const next = try orders.step(world, game, test_dt);
+    if (next.look) |point| look.* = Orbit.angles(eyeAfter(game.bodyConst(), test_dt), point);
+    var tick: TickInput = .{ .yaw = look.yaw, .pitch = look.pitch };
+    tick.move.jump = next.jump;
+    tick.move.fly_speed = @min(tick.move.fly_speed, next.max_speed);
+    Orbit.apply(&tick.move, next.heading, look.*, game.bodyConst().flying);
+    if (next.command) |command| _ = tick.add(command);
+    _ = try game.tick(world, tick, 1, test_dt);
+    return if (next.ended) |ended| ended.done else false;
 }
 
 fn testGame(world: *TestWorld, mode: Game.Mode) !Game {
@@ -546,4 +583,107 @@ test "a teleport forgets the orders" {
     game.body().motion.position[0] += 20;
     _ = try orders.step(&world, &game, test_dt);
     try testing.expectEqual(0, orders.len);
+}
+
+test "a block first seen from a jump is broken from where the player lands" {
+    // from different places, so that the jump up the step goes differently
+    for (0..8) |i| {
+        var world: TestWorld = .{};
+        defer world.deinit();
+        var game = try testGame(&world, .survival);
+        defer game.deinit();
+        game.body().motion = .init(.{ -1.5 + 0.35 * @as(f64, @floatFromInt(i)), 0, 0.5 }, .{ 0, 0, 0 });
+        // a step, then a floor two blocks up with the block sunk into it
+        for (0..17) |side| {
+            const z = @as(i32, @intCast(side)) - 8;
+            for (2..9) |x| try world.setBlock(@intCast(x), 0, z, .stone);
+            for (3..9) |x| try world.setBlock(@intCast(x), 1, z, .stone);
+        }
+        const cell = [3]i32{ 5, 1, 0 };
+        try world.setBlock(cell[0], cell[1], cell[2], .log);
+
+        var orders: Orders = .{};
+        _ = orders.add(.{ .dig = cell });
+        var look: Orbit.Angles = .{ .yaw = 0, .pitch = 0 };
+        var done = false;
+        var steps: usize = 0;
+        while (orders.len > 0 and steps < 60 * 15) : (steps += 1) {
+            done = try playStep(&orders, &world, &game, &look);
+            if (game.seat().mining) |m| {
+                try testing.expectEqual(cell, m.block);
+                try testing.expect(game.bodyConst().on_ground);
+            }
+        }
+        try testing.expect(done);
+        try testing.expectEqual(.air, world.getBlock(cell[0], cell[1], cell[2]).?);
+    }
+}
+
+/// Plays the orders, and throws the player away from the block each time they are a bit
+/// into breaking it, `times` at most; returns how often.
+fn playKnocked(orders: *Orders, world: *TestWorld, game: *Game, times: usize, done: *bool) !usize {
+    var look: Orbit.Angles = .{ .yaw = 0, .pitch = 0 };
+    var knocks: usize = 0;
+    var steps: usize = 0;
+    while (orders.len > 0 and steps < 60 * 40) : (steps += 1) {
+        done.* = try playStep(orders, world, game, &look);
+        const m = game.seat().mining orelse continue;
+        if (m.progress < 0.3 or knocks == times or !game.bodyConst().on_ground) continue;
+        game.body().motion.velocity = .{ -8, 6, 0 };
+        knocks += 1;
+    }
+    return knocks;
+}
+
+test "knocked away from a block, the player comes back to it, but not forever" {
+    for ([_]usize{ 1, 100 }) |times| {
+        var world: TestWorld = .{};
+        defer world.deinit();
+        var game = try testGame(&world, .survival);
+        defer game.deinit();
+        try world.setBlock(6, 0, 0, .log);
+        var orders: Orders = .{};
+        _ = orders.add(.{ .dig = .{ 6, 0, 0 } });
+        var done = false;
+        const knocks = try playKnocked(&orders, &world, &game, times, &done);
+        try testing.expectEqual(0, orders.len);
+        try testing.expect(!game.seat().break_held);
+        try testing.expectEqual(times == 1, done);
+        try testing.expectEqual(@min(times, max_interruptions), knocks);
+    }
+}
+
+test "the player keeps their depth in water while breaking a block" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame(&world, .survival);
+    defer game.deinit();
+    for (0..10) |x| for (0..9) |z| for (1..13) |down| {
+        const at_z = @as(i32, @intCast(z)) - 4;
+        try world.setBlock(@as(i32, @intCast(x)) + 1, -@as(i32, @intCast(down)), at_z, .water);
+    };
+    // in the far wall, too deep to reach from the surface
+    try world.setBlock(11, -7, 0, .log);
+    var orders: Orders = .{};
+    _ = orders.add(.{ .dig = .{ 11, -7, 0 } });
+    try testing.expectEqual(1, try playOrders(&orders, &world, &game, 20));
+    try testing.expectEqual(.air, world.getBlock(11, -7, 0).?);
+    try testing.expect(game.bodyConst().motion.position[1] > -10);
+}
+
+test "a block seen only from a jump is skipped" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame(&world, .survival);
+    defer game.deinit();
+    // too high for the player on the ground, which is all there is to stand on
+    try world.setBlock(4, 7, 0, .log);
+    try world.setBlock(3, 0, 3, .dirt);
+    var orders: Orders = .{};
+    _ = orders.add(.{ .dig = .{ 4, 7, 0 } });
+    _ = orders.add(.{ .dig = .{ 3, 0, 3 } });
+    try testing.expectEqual(1, try playOrders(&orders, &world, &game, 20));
+    try testing.expectEqual(0, orders.len);
+    try testing.expectEqual(.log, world.getBlock(4, 7, 0).?);
+    try testing.expectEqual(.air, world.getBlock(3, 0, 3).?);
 }
