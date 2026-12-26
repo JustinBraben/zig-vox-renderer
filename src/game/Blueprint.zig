@@ -1,16 +1,18 @@
 //! A structure planned in the third-person camera's blueprint mode: which block goes
-//! where. Planning costs nothing; the player builds it from what they carry (`next`
-//! picks the block to place, one at a time, for `Orders`).
+//! where, and which to dig out of the way. Planning costs nothing; the player builds it
+//! from what they carry (`next` picks the block to dig or place, one at a time, for
+//! `Orders`).
 //!
-//! Each planned block is an entity (entities.zig) with a `Planned` and a `Place`, and a
-//! `Blocked` when it couldn't be placed; this keeps the entity of each by its position.
+//! Each block of the plan is an entity (entities.zig) with a `Planned`, and a `Clear`, a
+//! `Place` or both, for a block to dig and then another to put there; and a `Blocked`
+//! when that couldn't be done. This keeps the entity of each by its position.
 //!
 //! A part of the plan or of the world can be copied (`copyFrom`), turned and planned
 //! again elsewhere (`stamp`).
 //!
 //! Kept with the world in blueprint.dat, little endian: "VOXB", u32 version, u32 count,
-//! then per block i32 x, y, z, u8 what is there (bit 0 a block to place) and its u16
-//! item; then the copy: u8 size x, y, z, u32 count, per block u8 x, y, z and u16 item.
+//! then per block i32 x, y, z, u8 what is there (bit 0 a block to place, bit 1 one
+//! to dig) and with bit 0 its u16 item; then the copy: u8 size x, y, z, u32 count, per block u8 x, y, z and u16 item.
 //! Version 1 had only the blocks to place, without the u8.
 
 const std = @import("std");
@@ -18,6 +20,7 @@ const raycast = @import("../world.zig").raycast;
 const BlockId = @import("../world.zig").BlockId;
 const Game = @import("Game.zig");
 const Orders = @import("Orders.zig");
+const Containers = @import("Containers.zig");
 const ItemId = @import("item.zig").ItemId;
 const math = @import("../math.zig");
 const entities = @import("entities.zig");
@@ -27,7 +30,8 @@ const Pos = @Vector(3, f64);
 
 const Blueprint = @This();
 
-pub const capacity = 1024;
+/// blocks to place or dig
+pub const capacity = 4096;
 /// more kinds of block than there are, for `needs`
 pub const max_kinds = @typeInfo(ItemId).@"enum".field_names.len;
 /// the longest side of what is dragged
@@ -39,7 +43,8 @@ const version = 2;
 /// What a planned block's u8 in blueprint.dat says.
 const Flags = packed struct(u8) {
     place: bool = false,
-    _: u7 = 0,
+    clear: bool = false,
+    _: u6 = 0,
 };
 
 /// Something to do at a block, as a component.
@@ -47,6 +52,9 @@ pub const Planned = struct { cell: [3]i32 };
 
 /// A block of `item` is to go there.
 pub const Place = struct { item: ItemId };
+
+/// The block there is to be dug.
+pub const Clear = struct {};
 
 /// It couldn't be done the last time it was tried.
 pub const Blocked = struct {};
@@ -87,19 +95,52 @@ pub fn itemAt(self: *const Blueprint, registry: *const Registry, cell: [3]i32) ?
     return place.item;
 }
 
-/// Plans `item`, a block, at `cell`, in place of what was planned there. False when full.
+/// Plans `item`, a block, at `cell`, in place of the one that was planned there. False
+/// when full.
 pub fn put(self: *Blueprint, registry: *Registry, cell: [3]i32, item: ItemId) !bool {
     std.debug.assert(item.block() != null);
-    if (self.count() >= capacity and !self.map.contains(cell)) return false;
+    const e = try self.entityAt(registry, cell) orelse return false;
+    errdefer self.drop(registry, e);
+    if (registry.tryGet(Place, e)) |place| {
+        place.item = item;
+    } else _ = try registry.emplace(Place, e, .{ .item = item });
+    return true;
+}
+
+/// Plans to dig the block at `cell`; what is to be placed there goes after. False when
+/// full.
+pub fn putClear(self: *Blueprint, registry: *Registry, cell: [3]i32) !bool {
+    const e = try self.entityAt(registry, cell) orelse return false;
+    errdefer self.drop(registry, e);
+    if (!registry.has(Clear, e)) _ = try registry.emplace(Clear, e, .{});
+    return true;
+}
+
+/// The entity for `cell`, to plan something new there: a new one if need be, or null when
+/// the plan is full.
+fn entityAt(self: *Blueprint, registry: *Registry, cell: [3]i32) !?Entity {
+    if (self.get(cell)) |e| {
+        _ = registry.remove(Blocked, e);
+        return e;
+    }
+    if (self.count() >= capacity) return null;
     try self.map.ensureUnusedCapacity(registry.allocator, 1);
     const e = try registry.create();
     errdefer registry.destroy(e);
     _ = try registry.emplace(Planned, e, .{ .cell = cell });
-    _ = try registry.emplace(Place, e, .{ .item = item });
-    const entry = self.map.getOrPutAssumeCapacity(cell);
-    if (entry.found_existing) registry.destroy(entry.value_ptr.*);
-    entry.value_ptr.* = e;
-    return true;
+    self.map.putAssumeCapacityNoClobber(cell, e);
+    return e;
+}
+
+/// Takes `e` off the plan if there is nothing left to do there.
+fn drop(self: *Blueprint, registry: *Registry, e: Entity) void {
+    if (registry.has(Place, e) or registry.has(Clear, e)) return;
+    _ = self.remove(registry, registry.get(Planned, e).cell);
+}
+
+/// Whether the block at `cell` is to be dug.
+pub fn clears(self: *const Blueprint, registry: *const Registry, cell: [3]i32) bool {
+    return registry.has(Clear, self.get(cell) orelse return false);
 }
 
 pub fn remove(self: *Blueprint, registry: *Registry, cell: [3]i32) bool {
@@ -118,11 +159,12 @@ pub fn toggleBuilding(self: *Blueprint, registry: *Registry) void {
     if (self.building) registry.storage(Blocked).clear();
 }
 
-/// The next block for the player to place: the lowest, then the nearest, of those with
-/// something to attach to. Null when there is none, which ends the building; what's left
-/// is `Blocked`. Blocks that are there already are taken off the plan. The plan is that
-/// of `game`.
+/// The next block for the player to dig or place. All the digging comes first, from the
+/// top down; then the lowest, then the nearest, of the blocks to place with something to
+/// attach to. Null when there is none, which ends the building; what's left is
+/// `Blocked`. What is done already is taken off the plan. The plan is that of `game`.
 pub fn next(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order {
+    if (try self.nextClear(world, game)) |cell| return .{ .dig = cell };
     const registry = &game.registry;
     const pos = game.bodyConst().motion.position;
     var best: ?Orders.Order.Place = null;
@@ -158,6 +200,37 @@ pub fn next(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order {
     return null;
 }
 
+/// The next block to dig: the highest, then the nearest.
+fn nextClear(self: *Blueprint, world: anytype, game: *Game) !?[3]i32 {
+    const registry = &game.registry;
+    const pos = game.bodyConst().motion.position;
+    var best: ?[3]i32 = null;
+    var best_distance: f64 = 0;
+    var it = registry.view(.{ Planned, Clear });
+    while (it.next()) |e| {
+        const cell = it.get(Planned, e).cell;
+        if (world.getBlock(cell[0], cell[1], cell[2])) |id| if (!id.isTargetable()) {
+            _ = registry.remove(Clear, e);
+            self.drop(registry, e);
+            continue;
+        } else if (!clearable(id)) try block(registry, e);
+        if (registry.has(Blocked, e)) continue;
+        const distance = levelDistance(pos, cell);
+        if (best) |b| {
+            if (cell[1] < b[1]) continue;
+            if (cell[1] == b[1] and !before(cell, distance, b, best_distance)) continue;
+        }
+        best = cell;
+        best_distance = distance;
+    }
+    return best;
+}
+
+/// Whether a block may be marked to be dug: not what never breaks, nor what holds things.
+fn clearable(id: BlockId) bool {
+    return id.isTargetable() and id != .bedrock and Containers.Kind.of(id) == null;
+}
+
 /// How far `cell` is from `pos` on the level, squared.
 fn levelDistance(pos: Pos, cell: [3]i32) f64 {
     const dx = @as(f64, @floatFromInt(cell[0])) + 0.5 - pos[0];
@@ -172,7 +245,17 @@ fn before(a: [3]i32, a_distance: f64, b: [3]i32, b_distance: f64) bool {
     return std.mem.lessThan(i32, &a, &b);
 }
 
-/// An order from `next` ended: the block is built, or couldn't be.
+/// An order to dig `cell` ended. It may not be from `next`; then this changes nothing,
+/// unless the plan was to dig there too.
+pub fn dug(self: *Blueprint, registry: *Registry, cell: [3]i32, done: bool) !void {
+    const e = self.get(cell) orelse return;
+    if (!registry.has(Clear, e)) return;
+    if (!done) return block(registry, e);
+    _ = registry.remove(Clear, e);
+    self.drop(registry, e);
+}
+
+/// An order from `next` to place a block ended: it's there, or couldn't be.
 pub fn ended(self: *Blueprint, registry: *Registry, cell: [3]i32, done: bool) !void {
     if (done) {
         _ = self.remove(registry, cell);
@@ -264,13 +347,15 @@ pub const Drag = struct {
 
     pub const Does = union(enum) {
         place: ItemId,
+        /// marks blocks to dig
+        clear,
         /// takes blocks off the plan
         erase,
         copy,
 
         /// Whether the mouse wheel gives the drag a height.
         pub fn deep(self: Does) bool {
-            return self == .copy;
+            return self == .copy or self == .clear;
         }
     };
 
@@ -388,9 +473,10 @@ pub const Drag = struct {
     };
 };
 
-/// Whether a block can be planned at `cell`: only where nothing solid is.
-pub fn free(world: anytype, cell: [3]i32) bool {
-    return !world.isSolid(cell[0], cell[1], cell[2]);
+/// Whether a block can be planned at `cell`: only where nothing solid is, or what is
+/// there is to be dug.
+pub fn free(self: *const Blueprint, registry: *const Registry, world: anytype, cell: [3]i32) bool {
+    return !world.isSolid(cell[0], cell[1], cell[2]) or self.clears(registry, cell);
 }
 
 /// Does what was dragged, but for a copy (`copyFrom`); false when some of it didn't fit.
@@ -398,8 +484,11 @@ pub fn apply(self: *Blueprint, registry: *Registry, world: anytype, drag: Drag) 
     var fits = true;
     var it = drag.cells();
     while (it.next()) |cell| switch (drag.does) {
-        .place => |item| if (free(world, cell) and !try self.put(registry, cell, item)) {
-            fits = false;
+        .place => |item| if (self.free(registry, world, cell)) {
+            if (!try self.put(registry, cell, item)) fits = false;
+        },
+        .clear => if (world.getBlock(cell[0], cell[1], cell[2])) |id| if (clearable(id)) {
+            if (!try self.putClear(registry, cell)) fits = false;
         },
         .erase => _ = self.remove(registry, cell),
         .copy => unreachable,
@@ -486,20 +575,24 @@ pub fn stamp(self: *Blueprint, registry: *Registry, world: anytype, corner: [3]i
     var fits = true;
     for (self.copy.parts.items) |part| {
         const cell = partCell(corner, part);
-        if (free(world, cell) and !try self.put(registry, cell, part.item)) fits = false;
+        if (!self.free(registry, world, cell)) continue;
+        if (!try self.put(registry, cell, part.item)) fits = false;
     }
     return fits;
 }
 
-/// The world with the plan's blocks in it, for pointing at them.
+/// The world with the plan's blocks in it, for pointing at them. With `cleared`, those to
+/// dig are gone already.
 pub fn Overlay(comptime World: type) type {
     return struct {
         world: World,
         game: *const Game,
+        cleared: bool,
 
         pub fn getBlock(self: @This(), x: i32, y: i32, z: i32) ?BlockId {
             const game = self.game;
             if (game.blueprint.itemAt(&game.registry, .{ x, y, z })) |item| return item.block();
+            if (self.cleared and game.blueprint.clears(&game.registry, .{ x, y, z })) return .air;
             return self.world.getBlock(x, y, z);
         }
     };
@@ -510,11 +603,15 @@ pub fn encode(self: *const Blueprint, registry: *const Registry, out: *std.Array
     try out.appendSlice(gpa, magic);
     try appendInt(gpa, out, u32, version);
     try appendInt(gpa, out, u32, @intCast(self.count()));
-    var it = registry.viewConst(.{ Planned, Place });
+    var it = registry.viewConst(.{Planned});
     while (it.next()) |e| {
         for (it.get(Planned, e).cell) |v| try appendInt(gpa, out, i32, v);
-        try out.append(gpa, @bitCast(Flags{ .place = true }));
-        try appendInt(gpa, out, u16, @backingInt(it.get(Place, e).item));
+        const place = registry.storageConst(Place).getConst(e);
+        try out.append(gpa, @bitCast(Flags{
+            .place = place != null,
+            .clear = registry.has(Clear, e),
+        }));
+        if (place) |p| try appendInt(gpa, out, u16, @backingInt(p.item));
     }
     try out.appendSlice(gpa, &self.copy.size);
     try appendInt(gpa, out, u32, @intCast(self.copy.parts.items.len));
@@ -546,8 +643,9 @@ pub fn decode(self: *Blueprint, registry: *Registry, data: []const u8) !void {
         // far outside any world; coordinates next to it must not overflow
         for (cell) |v| if (@abs(v) > 1 << 30) return error.BadCell;
         const flags: Flags = if (from == 1) .{ .place = true } else @bitCast(try in.takeByte());
-        if (flags != Flags{ .place = true }) return error.BadFlags;
-        _ = try self.put(registry, cell, try takeItem(&in));
+        if (flags._ != 0 or !(flags.place or flags.clear)) return error.BadFlags;
+        if (flags.place) _ = try self.put(registry, cell, try takeItem(&in));
+        if (flags.clear) _ = try self.putClear(registry, cell);
     }
     if (from == 1) return;
     const copy = &self.copy;
@@ -687,10 +785,11 @@ test "the plan holds only so many blocks" {
     defer game.deinit();
     const reg = &game.registry;
     const plan = &game.blueprint;
-    for (0..2) |y| {
+    const layers = @divExact(capacity, max_side * max_side);
+    for (0..layers + 1) |y| {
         var drag: Drag = .init(.{ .place = .dirt }, .{ 0, @intCast(y), 0 }, .{ 0, 1, 0 }, true);
         drag.end = .{ max_side - 1, @intCast(y), max_side - 1 };
-        try testing.expectEqual(y == 0, try plan.apply(reg, &world, drag));
+        try testing.expectEqual(y < layers, try plan.apply(reg, &world, drag));
     }
     try testing.expectEqual(capacity, plan.count());
 }
@@ -703,7 +802,7 @@ test "planned blocks can be pointed at" {
     const reg = &game.registry;
     const plan = &game.blueprint;
     _ = try plan.put(reg, .{ 0, 5, 0 }, .glass);
-    const overlay: Overlay(*const TestWorld) = .{ .world = &world, .game = &game };
+    const overlay: Overlay(*const TestWorld) = .{ .world = &world, .game = &game, .cleared = true };
     const hit = raycast.cast(overlay, .{ 0.5, 9.5, 0.5 }, .{ 0, -1, 0 }, 20).?;
     try testing.expectEqual([3]i32{ 0, 6, 0 }, hit.adjacent());
 }
@@ -872,4 +971,80 @@ test "a plan saved before there were copies still loads" {
         ItemId.planks,
         game.blueprint.itemAt(&game.registry, .{ 2, -1, 3 }).?,
     );
+}
+
+test "the ground is cleared from the top down before anything is placed" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testGame();
+    defer game.deinit();
+    game.seat().inventory.slots[3] = .of(.planks, 4);
+    const reg = &game.registry;
+    const plan = &game.blueprint;
+    // a mound 3 by 3 and 2 high, with a chest in it
+    for (0..2) |y| for (0..3) |x| for (0..3) |z| {
+        try world.setBlock(@intCast(x + 4), @intCast(y), @intCast(z), .dirt);
+    };
+    try world.setBlock(4, 0, 0, .chest);
+    var drag: Drag = .init(.clear, .{ 4, 1, 0 }, .{ 0, 1, 0 }, false);
+    drag.moveTo(.{ 6.5, 20, 2.5 }, .{ 0, -1, 0 });
+    // into the mound
+    drag.deepen(-1);
+    try testing.expect(try plan.apply(reg, &world, drag));
+    try testing.expectEqual(17, plan.count());
+    try testing.expect(!plan.clears(reg, .{ 4, 0, 0 }));
+
+    // through what is to go, the ground under it is pointed at
+    const cleared: Overlay(*const TestWorld) = .{ .world = &world, .game = &game, .cleared = true };
+    const down = math.Vec3{ 0, -1, 0 };
+    const hit = raycast.cast(cleared, .{ 5.5, 9.5, 1.5 }, down, 20).?;
+    try testing.expectEqual([3]i32{ 5, 0, 1 }, hit.adjacent());
+    const marked: Overlay(*const TestWorld) = .{ .world = &world, .game = &game, .cleared = false };
+    try testing.expectEqual([3]i32{ 5, 1, 1 }, raycast.cast(marked, .{ 5.5, 9.5, 1.5 }, down, 20).?.block);
+
+    // a floor in its place is planned as well, but for the chest
+    drag = .init(.{ .place = .planks }, .{ 4, 0, 0 }, .{ 0, 1, 0 }, true);
+    drag.moveTo(.{ 5.5, 20, 1.5 }, .{ 0, -1, 0 });
+    try testing.expect(try plan.apply(reg, &world, drag));
+    try testing.expectEqual(17, plan.count());
+    try testing.expect(plan.clears(reg, .{ 5, 0, 1 }));
+    try testing.expectEqual(ItemId.planks, plan.itemAt(reg, .{ 5, 0, 1 }).?);
+
+    // it reads back the same
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(testing.allocator);
+    try plan.encode(reg, &data);
+    try plan.decode(reg, data.items);
+    try testing.expectEqual(17, plan.count());
+    try testing.expect(plan.clears(reg, .{ 5, 0, 1 }));
+    try testing.expectEqual(ItemId.planks, plan.itemAt(reg, .{ 5, 0, 1 }).?);
+
+    plan.toggleBuilding(reg);
+    var orders: Orders = .{};
+    var last_y: i32 = 9;
+    var digs: usize = 0;
+    var places: usize = 0;
+    while (try plan.next(&world, &game)) |order| {
+        try testing.expect(orders.add(order));
+        const done = try Orders.playOrders(&orders, &world, &game, 30) == 1;
+        switch (order) {
+            .dig => |cell| {
+                try testing.expect(places == 0 and cell[1] <= last_y);
+                last_y = cell[1];
+                digs += 1;
+                try plan.dug(reg, cell, done);
+            },
+            .place => |p| {
+                places += 1;
+                try plan.ended(reg, p.cell, done);
+            },
+            .walk => unreachable,
+        }
+    }
+    try testing.expectEqual(17, digs);
+    try testing.expectEqual(3, places);
+    try testing.expectEqual(0, plan.count());
+    try testing.expectEqual(.chest, world.getBlock(4, 0, 0).?);
+    try testing.expectEqual(.planks, world.getBlock(5, 0, 1).?);
+    try testing.expectEqual(.air, world.getBlock(6, 0, 2).?);
 }

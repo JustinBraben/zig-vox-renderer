@@ -795,7 +795,7 @@ test "blueprint mode's column stays on screen, its boxes apart, and scrolls to b
         const w, const h = size;
         const scale = textScale(h);
         // the controls shown, and hidden: a single line
-        for ([_][2]f32{ .{ 360, 8 * help_row + help_pad }, .{ 260, help_row + help_pad } }) |units| {
+        for ([_][2]f32{ .{ 360, 10 * help_row + help_pad }, .{ 260, help_row + help_pad } }) |units| {
             const help = [2]f32{ units[0] * scale, units[1] * scale };
             for ([_]usize{ 0, 1, 5, 40 }) |needs| for ([_]usize{ 0, 9, 36 }) |kinds| {
                 const column: PlanColumn = .init(w, h, help, needs, kinds);

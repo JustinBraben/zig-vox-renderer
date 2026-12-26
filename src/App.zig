@@ -1090,17 +1090,33 @@ fn queuedSpot(self: *const App) ?Spot {
 }
 
 fn plannedSpot(self: *const App) ?Spot {
-    return self.pointedSpot(self.withBlueprint());
+    return self.pointedSpot(self.withBlueprint(true));
 }
 
-fn withBlueprint(self: *const App) Blueprint.Overlay(*const World) {
-    return .{ .world = &self.world, .game = &self.game };
+/// The world with the plan in it; with `cleared`, without the blocks to dig.
+fn withBlueprint(self: *const App, cleared: bool) Blueprint.Overlay(*const World) {
+    return .{
+        .world = &self.world,
+        .game = &self.game,
+        .cleared = cleared,
+    };
 }
 
-/// The planned block pointed at.
+/// The block pointed at that could be marked to be dug, past those that are already.
+fn pointedClear(self: *const App) ?raycast.Hit {
+    const hit = raycast.cast(
+        self.withBlueprint(true),
+        self.view.position,
+        self.mouseRay(),
+        Orbit.pick_reach,
+    ) orelse return null;
+    return if (std.meta.eql(hit.normal, .{ 0, 0, 0 })) null else hit;
+}
+
+/// The block of the plan pointed at.
 fn pointedPlan(self: *const App) ?raycast.Hit {
     const hit = raycast.cast(
-        self.withBlueprint(),
+        self.withBlueprint(false),
         self.view.position,
         self.mouseRay(),
         Orbit.pick_reach,
@@ -1117,7 +1133,12 @@ fn outlinedCell(self: *const App) ?[3]i32 {
         .blueprint => {
             if (self.drag != null or self.plan_column.contains(self.mouse)) return null;
             if (modHeld(c.SDL_KMOD_CTRL)) return if (self.pointedPlan()) |hit| hit.block else null;
-            return if (self.plannedSpot()) |spot| spot.cell else null;
+            return switch (self.plan_tool) {
+                .clear => if (self.pointedClear()) |hit| hit.block else null,
+                .place, .copy => if (self.plannedSpot()) |spot| spot.cell else null,
+                // the copy itself shows
+                .stamp => null,
+            };
         },
         .build => if (modHeld(c.SDL_KMOD_SHIFT)) {
             return if (self.queuedSpot()) |spot| spot.cell else null;
@@ -1205,6 +1226,8 @@ fn applyDrag(self: *App, drag: Blueprint.Drag) !void {
 /// What the mouse does in blueprint mode, but for Ctrl, which takes blocks off the plan.
 const PlanTool = enum {
     place,
+    /// a drag marks blocks to dig
+    clear,
     /// a drag copies what is planned or built there
     copy,
     /// a click plans the copy
@@ -1261,11 +1284,14 @@ fn startDrag(self: *App) void {
             corner,
         ) catch |err| return log.err("planning failed: {t}", .{err});
         if (!fits) self.sayFull();
+    } else if (self.plan_tool == .clear) {
+        const hit = self.pointedClear() orelse return;
+        self.drag = .init(.clear, hit.block, hit.normal, false);
     } else {
         const does: Blueprint.Drag.Does = switch (self.plan_tool) {
             .place => .{ .place = self.planItem() orelse return },
             .copy => .copy,
-            .stamp => unreachable,
+            .clear, .stamp => unreachable,
         };
         const spot = self.plannedSpot() orelse return;
         self.drag = .init(does, spot.cell, spot.normal, spot.against);
@@ -1341,7 +1367,11 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
                     .walk => if (!ended.done) {
                         self.banner.show("You picked quite a spot didn't you?");
                     },
-                    .dig => {},
+                    .dig => |cell| try self.game.blueprint.dug(
+                        &self.game.registry,
+                        cell,
+                        ended.done,
+                    ),
                 };
             }
         }
@@ -1386,7 +1416,7 @@ fn sayBuilt(self: *App) void {
     else
         std.fmt.bufPrint(
             &buf,
-            "{d} planned block{s} couldn't be placed (red)",
+            "{d} planned block{s} couldn't be done (red)",
             .{ left, if (left == 1) "" else "s" },
         ) catch return;
     self.command_line.say(text, self.backend.nanoTime());
@@ -1411,28 +1441,51 @@ fn drawBlueprint(self: *const App, batch: *sprites.Batch) void {
             if (registry.has(Blueprint.Blocked, e) or erased) sprites.rgba(255, 80, 80, 0) else null,
         );
     }
+    var clears = registry.viewConst(.{ Blueprint.Planned, Blueprint.Clear });
+    while (clears.next()) |e| {
+        const cell = clears.get(Blueprint.Planned, e).cell;
+        const erased = if (erasing) |drag| drag.covers(cell) else false;
+        const red = erased or registry.has(Blueprint.Blocked, e);
+        self.drawMark(batch, cell, if (red) sprites.rgba(255, 40, 40, 170) else clear_color);
+    }
     if (self.plan_tool == .stamp and self.orbit.mode == .blueprint and self.drag == null and
         !modHeld(c.SDL_KMOD_CTRL))
     {
         const corner = self.stampCorner() orelse return;
         for (self.game.blueprint.copy.parts.items) |part| {
             const cell = Blueprint.partCell(corner, part);
-            if (Blueprint.free(&self.world, cell)) self.drawGhost(batch, cell, part.item, null);
+            if (self.game.blueprint.free(registry, &self.world, cell)) self.drawGhost(batch, cell, part.item, null);
         }
         return;
     }
     const drag = self.drag orelse return;
     switch (drag.does) {
         .erase => {},
+        .clear => self.drawBox(batch, drag, clear_color),
         .copy => self.drawBox(batch, drag, sprites.rgba(120, 190, 255, 70)),
         .place => |item| {
             var cells = drag.cells();
             while (cells.next()) |cell| {
-                if (self.game.blueprint.get(cell) != null) continue;
-                if (Blueprint.free(&self.world, cell)) self.drawGhost(batch, cell, item, null);
+                if (self.game.blueprint.itemAt(registry, cell) != null) continue;
+                if (self.game.blueprint.free(registry, &self.world, cell)) self.drawGhost(batch, cell, item, null);
             }
         },
     }
+}
+
+/// on the blocks to dig
+const clear_color = sprites.rgba(255, 105, 40, 110);
+
+/// Covers the block at `cell` in one color, a little larger so as not to fight with it.
+fn drawMark(self: *const App, batch: *sprites.Batch, cell: [3]i32, color: u32) void {
+    const at: @Vector(3, f64) = @floatFromInt(@as(@Vector(3, i32), cell));
+    batch.cube(
+        @as(math.Vec3, @floatCast(at + @as(@Vector(3, f64), @splat(0.5)) - self.view.position)),
+        0.505,
+        0,
+        @splat(sprites.no_texture),
+        @splat(color),
+    );
 }
 
 /// The box around `drag`, in one color, a little larger so its faces are clear of the
@@ -3367,6 +3420,10 @@ fn actionPressed(self: *App, action: controls.Action) void {
         .blueprint_shape => if (orbit and self.orbit.mode == .blueprint) {
             self.plan_shape = self.plan_shape.next();
         },
+        .blueprint_clear => if (orbit and self.orbit.mode == .blueprint) {
+            self.drag = null;
+            self.plan_tool = if (self.plan_tool == .clear) .place else .clear;
+        },
         .blueprint_copy => if (orbit and self.orbit.mode == .blueprint) self.nextCopyTool(),
         .blueprint_turn => if (orbit and self.orbit.mode == .blueprint) {
             self.game.blueprint.copy.turn();
@@ -3431,7 +3488,13 @@ fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
     // the blueprint's own orders are counted with it
     var told: usize = 0;
     for (self.orders.items()) |next| {
-        if (next != .place or !next.place.planned) told += 1;
+        const planned_too = switch (next) {
+            .place => |p| p.planned,
+            .dig => |cell| self.game.blueprint.building and
+                self.game.blueprint.clears(&self.game.registry, cell),
+            .walk => false,
+        };
+        if (!planned_too) told += 1;
     }
 
     var buf: [256]u8 = undefined;
@@ -3547,7 +3610,7 @@ fn drawPlanHud(
         self.mouse,
     );
 
-    var keys: [6][16]u8 = undefined;
+    var keys: [7][16]u8 = undefined;
     const help_key = self.bindings.get(.blueprint_help).name(&keys[2]);
     const removing = if (self.drag) |drag| drag.does == .erase else modHeld(c.SDL_KMOD_CTRL);
     const equal = modHeld(c.SDL_KMOD_SHIFT);
@@ -3565,18 +3628,28 @@ fn drawPlanHud(
     const height_line: hud.HelpLine = .{ .keys = "Wheel in a drag", .does = "Higher or lower" };
     const copy_key = self.bindings.get(.blueprint_copy).name(&keys[4]);
     const last_copy = self.game.blueprint.copy.parts.items.len > 0;
-    const tool_lines: [4]hud.HelpLine = switch (tool) {
+    const clear_key = self.bindings.get(.blueprint_clear).name(&keys[6]);
+    const tool_lines: [5]hud.HelpLine = switch (tool) {
         .place => .{
             .{ .keys = "Left click / drag", .does = "Place blocks" },
             shape_line,
             equal_line,
             .{ .keys = copy_key, .does = "Copy" },
+            .{ .keys = clear_key, .does = "Clear the ground" },
+        },
+        .clear => .{
+            .{ .keys = "Left click / drag", .does = "Mark blocks to dig", .lit = true },
+            height_line,
+            shape_line,
+            equal_line,
+            .{ .keys = clear_key, .does = "Stop clearing" },
         },
         .copy => .{
             .{ .keys = "Left drag", .does = "Copy what is there", .lit = true },
             height_line,
             equal_line,
             .{ .keys = copy_key, .does = if (last_copy) "Paste the last copy" else "Stop copying" },
+            .{ .keys = clear_key, .does = "Clear the ground" },
         },
         .stamp => .{
             .{ .keys = "Left click", .does = "Paste the copy", .lit = true },
@@ -3586,6 +3659,7 @@ fn drawPlanHud(
             },
             .{ .keys = "Mouse wheel", .does = "Zoom" },
             .{ .keys = copy_key, .does = "Stop pasting" },
+            .{ .keys = clear_key, .does = "Clear the ground" },
         },
     };
     const all_lines = tool_lines ++ [_]hud.HelpLine{
@@ -3596,10 +3670,6 @@ fn drawPlanHud(
             .does = if (self.game.blueprint.building) "Pause building" else "Build it",
         },
         .{ .keys = "Esc", .does = "Cancel or go back" },
-        .{
-            .keys = self.bindings.get(.blueprint_mode).name(&keys[1]),
-            .does = "Leave blueprint mode",
-        },
         .{ .keys = help_key, .does = "Hide these controls" },
     };
     const hidden_lines = [_]hud.HelpLine{
