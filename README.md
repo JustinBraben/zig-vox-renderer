@@ -41,7 +41,7 @@ The sun, the sky and the light change with the time of day, with stars at night:
 | Middle mouse | Pick the targeted block (creative) |
 | Mouse wheel / 1-9 | Choose a hotbar slot |
 | Q | Throw the selected item |
-| E | Open the inventory (E or Esc closes it) |
+| E | Open the inventory (E or Esc closes it). A chest, crafting table or furnace also closes when you go too far from it |
 | G | Switch between survival and creative |
 | F | Toggle flying (creative) |
 | P | Toggle peaceful (no shades) |
@@ -62,10 +62,11 @@ In the third-person camera with the free mouse (the default view):
 | Mouse wheel | Zoom |
 | W A S D | Walk, relative to the view; with the camera unlocked, move the camera instead |
 | Space, Ctrl | Jump, or fly up and down; with the camera unlocked, raise and lower the camera instead (not Ctrl in blueprint mode, where it removes blocks) |
-| C | Unlock the camera from the player, or lock it to them again. Unlocked, it keeps its height over caves and valleys, and goes over hills and trees in its way |
+| C | Unlock the camera from the player, or lock it to them again. Unlocked, it keeps its height over caves and valleys, and goes over hills and trees in its way. It can go up to 1024 blocks away, and the terrain loads around it |
 | B | Build mode, on or off: the left mouse button places, eats and opens, as the right one does in first person |
 | Shift + right mouse | Walk there after what the player was told before |
 | Shift + left mouse | Break the block, or in build mode place the block in hand, after what the player was told before; they walk within reach first |
+| E | Open the inventory, which floats over the game: walk, zoom and turn the camera around it, and right-click to go somewhere. Drag it by its title bar (it stays there from then on), or minimize it with the button at the bar's right end and click the bar to bring it back |
 | V | Blueprint mode, on or off (see below) |
 | Enter | Build the blueprint, or pause building it |
 | R | In blueprint mode, the shape a drag fills: rectangle, ellipse or triangle |
@@ -74,6 +75,8 @@ In the third-person camera with the free mouse (the default view):
 | Z | In blueprint mode, clear: drag over what to dig away |
 | H | Show or hide the controls listed on screen: on the left, or in blueprint mode on the right. Each is remembered |
 | Esc | Stop what the player was told to do; then leave the mode; then the pause menu |
+
+Roofs, trees and hills between the camera and the player are cut away, from the player's feet up, and the mouse points through the hole too. The inside of what is cut is black.
 
 The outline shows the block a click would break, or in build mode where the block would go. A dashed line runs along the ground on the way the player found, and straight on to each later stop, whose way isn't known until they set off for it; a ring marks each stop. When flying, the line is dotted and goes through the air. Blocks told to break are tinted lighter: the next one is the brightest, each later one a bit softer, and they brighten as the ones before them are done. A dotted line runs from the player through the blocks in the order they are done, and shows through terrain. While Shift is held, the block under the mouse and the way to it are shown faintly, as a click would add them. The debug window (F3) can change the tint, under Blocks to break. A click without Shift, walking with the keys, a teleport or dying ends the orders. While doing them the player doesn't sprint.
 
@@ -288,6 +291,9 @@ Done items are at the top. They stay for twenty commits after the one that finis
 
 | Done | Item | Finished in |
 | --- | --- | --- |
+| [x] | Third-person camera: cut away roofs, trees and caves that hide the player | 0fb640d |
+| [x] | Third-person camera: keep moving around with the inventory open; it snaps to the top left or is dragged anywhere, and minimizes to look around until clicked | 3ba696c |
+| [x] | Third-person camera: load terrain around an unlocked camera, not only around the player | 0c12edb |
 | [x] | Blueprints: brushes for squares, rectangles, circles and triangles | 30cfbb3 |
 | [x] | Blueprints: copy one, or reuse it elsewhere | b23b8bb |
 | [x] | Blueprints: clear the ground for one | cb3b76b |
@@ -304,10 +310,7 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | Things that grow and die over time, with the ecs `Scheduler`: leaves decay when no log is near, bamboo and trees grow | |
 | [ ] | Bamboo: cutting a stalk drops everything above it | |
 | [ ] | Shades: dumb down their pathfinding, perhaps smarter the higher the difficulty | |
-| [ ] | Third-person camera: cut away roofs, trees and caves that hide the player | |
 | [ ] | Third-person camera: in caves, hide the parts the player hasn't reached yet, so the view from further away doesn't spoil them | |
-| [ ] | Third-person camera: load terrain around an unlocked camera, not only around the player | |
-| [ ] | Third-person camera: keep moving around with the inventory open; it snaps to the top left or is dragged anywhere, and minimizes to look around until clicked | |
 | [ ] | Make the inventory more see-through | |
 | [ ] | Use our ECS wherever it fits; look at moving orders onto it | |
 | [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |
