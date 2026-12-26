@@ -4,6 +4,9 @@
 //! survival inventory), the backpack, the hotbar, and the stack carried by the mouse
 //! (`buildCursor`, drawn last, over the player's figure from `figureRect`). Sizes are
 //! in HUD units.
+//!
+//! In the third-person camera with the free mouse it floats (`Floating`): a title bar
+//! drags it around and minimizes it, and the world stays in view.
 
 const std = @import("std");
 const sprites = @import("../gfx.zig").sprites;
@@ -24,7 +27,18 @@ const slot = hud.slot;
 const pad = 6;
 const columns = Inventory.hotbar;
 const panel_w = columns * slot + 2 * pad;
+const title_h = 14;
+/// kept free around a floating panel
+const margin = 4;
 const palette_rows = (ItemId.all.len + columns - 1) / columns;
+
+/// A panel that doesn't take up the window.
+pub const Floating = struct {
+    /// `Settings.inventory_at`
+    at: [2]f32 = .{ 0, 0 },
+    /// only the title bar shows
+    minimized: bool = false,
+};
 
 /// Where everything goes for a window `width` × `height` pixels.
 pub const Layout = struct {
@@ -39,28 +53,82 @@ pub const Layout = struct {
     grid_width: usize,
     /// the creative palette takes the crafting grid's place
     palette: bool,
+    floating: ?Floating,
 
-    pub fn init(width: f32, height: f32, screen: Game.Screen, creative: bool) Layout {
+    /// In the middle of the window, or where it floats.
+    pub fn init(
+        width: f32,
+        height: f32,
+        screen: Game.Screen,
+        creative: bool,
+        floating: ?Floating,
+    ) Layout {
         const u = hud.unit(height);
         const palette = creative and screen == .inventory;
         const top_h: f32 = if (palette) palette_rows * slot else 3 * slot;
-        const h = pad + top_h + pad + 3 * slot + 4 + slot + pad;
+        const title: f32 = if (floating != null) title_h else 0;
+        const h = title + pad + top_h + pad + 3 * slot + 4 + slot + pad;
+        const at: [2]f32 = if (floating) |f| f.at else .{ 0.5, 0.5 };
+        const edge: f32 = if (floating != null) margin * u else 0;
+        const free = freeRoom(width, height, panel_w * u, h * u, edge);
         return .{
             .u = u,
-            .x = @floor((width - panel_w * u) / 2),
-            .y = @floor(@max(0, (height - h * u) / 2)),
+            .x = @floor(edge + at[0] * free[0]),
+            .y = @floor(edge + at[1] * free[1]),
             .w = panel_w * u,
-            .h = h * u,
+            .h = if (floating != null and floating.?.minimized) title * u else h * u,
             .screen = screen,
             .grid_width = screen.gridWidth(),
             .palette = palette,
+            .floating = floating,
         };
+    }
+
+    /// How far a panel can move in the window.
+    fn freeRoom(width: f32, height: f32, w: f32, h: f32, edge: f32) [2]f32 {
+        return .{ @max(0, width - w - 2 * edge), @max(0, height - h - 2 * edge) };
+    }
+
+    /// `Floating.at` for the panel (not minimized) with its corner at (x, y), as far as
+    /// the window goes.
+    pub fn placeAt(self: Layout, width: f32, height: f32, x: f32, y: f32) [2]f32 {
+        const edge = margin * self.u;
+        const free = freeRoom(width, height, self.w, self.h, edge);
+        var at: [2]f32 = .{ 0, 0 };
+        if (free[0] > 0) at[0] = std.math.clamp((x - edge) / free[0], 0, 1);
+        if (free[1] > 0) at[1] = std.math.clamp((y - edge) / free[1], 0, 1);
+        return at;
+    }
+
+    pub fn minimized(self: Layout) bool {
+        return if (self.floating) |f| f.minimized else false;
+    }
+
+    pub fn contains(self: Layout, x: f32, y: f32) bool {
+        return Rect.contains(.{ .x = self.x, .y = self.y, .w = self.w, .h = self.h }, x, y);
+    }
+
+    /// The bar on top of a floating panel.
+    pub fn titleBar(self: Layout) ?Rect {
+        if (self.floating == null) return null;
+        return .{ .x = self.x, .y = self.y, .w = self.w, .h = title_h * self.u };
+    }
+
+    /// The button in it that minimizes the panel, or brings it back.
+    pub fn minimizeButton(self: Layout) ?Rect {
+        const bar = self.titleBar() orelse return null;
+        return .{ .x = bar.x + bar.w - bar.h, .y = bar.y, .w = bar.h, .h = bar.h };
+    }
+
+    /// Where the panel starts under its title bar.
+    fn top(self: Layout) f32 {
+        return self.y + if (self.titleBar()) |bar| bar.h else 0;
     }
 
     /// Where the player's figure stands on the inventory screen, in pixels: right of
     /// the crafting result in survival, beside the panel in creative (if there's room).
     pub fn figureRect(self: Layout) ?Rect {
-        if (self.screen != .inventory) return null;
+        if (self.screen != .inventory or self.minimized()) return null;
         const u = self.u;
         const h = 3 * slot * u;
         if (self.palette) {
@@ -68,7 +136,7 @@ pub const Layout = struct {
             if (self.x < w + pad * u) return null;
             return .{
                 .x = self.x - w - pad * u,
-                .y = self.y + pad * u,
+                .y = self.top() + pad * u,
                 .w = w,
                 .h = h,
             };
@@ -81,7 +149,7 @@ pub const Layout = struct {
         if (w <= 0) return null;
         return .{
             .x = right_of,
-            .y = self.y + pad * u,
+            .y = self.top() + pad * u,
             .w = w,
             .h = h,
         };
@@ -94,10 +162,11 @@ pub const Layout = struct {
 
     /// Every slot on screen.
     pub fn entries(self: Layout, buf: *[max_entries]Entry) []Entry {
+        if (self.minimized()) return buf[0..0];
         var n: usize = 0;
         const u = self.u;
         const left = self.x + pad * u;
-        var y = self.y + pad * u;
+        var y = self.top() + pad * u;
         if (self.palette) {
             for (ItemId.all, 0..) |id, i| {
                 buf[n] = .{
@@ -202,9 +271,17 @@ pub const Layout = struct {
     }
 };
 
-/// A mouse button pressed at (x, y) pixels.
 /// A rectangle in window pixels.
-pub const Rect = struct { x: f32, y: f32, w: f32, h: f32 };
+pub const Rect = struct {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+
+    pub fn contains(self: Rect, x: f32, y: f32) bool {
+        return x >= self.x and y >= self.y and x < self.x + self.w and y < self.y + self.h;
+    }
+};
 
 /// Draws the open screen, with the mouse at (mx, my) pixels, all but the carried stack
 /// (`buildCursor`). Returns the stack under the mouse, for its tooltip, when there is
@@ -219,9 +296,11 @@ pub fn build(
     my: f32,
 ) ?Stack {
     const u = layout.u;
-    batch.rect(0, 0, width, height, no_texture, rgba(0, 0, 0, 110));
+    if (layout.floating == null) batch.rect(0, 0, width, height, no_texture, rgba(0, 0, 0, 110));
     batch.rect(layout.x, layout.y, layout.w, layout.h, no_texture, rgba(46, 46, 52, 235));
     hud.frame(batch, layout.x, layout.y, layout.w, layout.h, u, rgba(150, 150, 160, 255));
+    if (layout.titleBar()) |bar| titleBar(batch, layout, bar, mx, my);
+    if (layout.minimized()) return null;
 
     const hovered = layout.hitTest(mx, my);
     const result = game.craftResult();
@@ -260,7 +339,7 @@ pub fn build(
     if (layout.screen == .furnace) {
         const furnace = game.openFurnace();
         const fx = layout.furnaceX();
-        const top = layout.y + pad * u;
+        const top = layout.top() + pad * u;
         const burn: f32 = if (furnace) |f| (if (f.burn_total > 0) f.burn_left / f.burn_total else 0) else 0;
         flame(batch, fx, top + slot * u, u, burn);
         const progress: f32 = if (furnace) |f| f.progress else 0;
@@ -270,8 +349,29 @@ pub fn build(
     return if (game.seat().cursor.count == 0) hovered_stack else null;
 }
 
-/// The stack carried by the mouse at (mx, my), over everything else on the screen.
+/// The bar over a floating panel, with the button that minimizes it: a line, or a small
+/// window to bring it back.
+fn titleBar(batch: *Batch, layout: Layout, bar: Rect, mx: f32, my: f32) void {
+    const u = layout.u;
+    batch.rect(bar.x + u, bar.y + u, bar.w - 2 * u, bar.h - 2 * u, no_texture, rgba(70, 70, 80, 235));
+    const button = layout.minimizeButton().?;
+    // all of a minimized bar brings the panel back
+    const lit = if (layout.minimized()) bar.contains(mx, my) else button.contains(mx, my);
+    const color = if (lit) rgba(255, 255, 255, 255) else rgba(190, 190, 200, 255);
+    if (layout.minimized()) {
+        hud.frame(batch, button.x + 4 * u, button.y + 4 * u, 6 * u, 6 * u, u, color);
+    } else batch.rect(button.x + 4 * u, button.y + 9 * u, 6 * u, u, no_texture, color);
+}
+
+/// The stack carried by the mouse at (mx, my), over everything else on the screen; while
+/// minimized, it waits in the title bar.
 pub fn buildCursor(batch: *Batch, layout: Layout, game: *const Game, mx: f32, my: f32) void {
+    if (layout.minimized()) {
+        const button = layout.minimizeButton().?;
+        const middle = button.h / 2;
+        hud.stackIcon(batch, game.seatConst().cursor, button.x - middle, button.y + middle, layout.u * 0.6, true);
+        return;
+    }
     hud.stackIcon(batch, game.seatConst().cursor, mx, my, layout.u, true);
 }
 
@@ -330,10 +430,16 @@ test "every slot is hit where it's drawn, and a full screen fits in a frame's ba
     defer game.deinit();
     for (0..Inventory.size) |_| _ = game.seat().inventory.add(.dirt, 64);
     for (std.enums.values(Game.Screen)) |screen| {
-        for ([_]bool{ false, true }) |creative| {
+        for ([_]bool{ false, true, false, true }, 0..) |creative, n| {
             game.openScreen(screen);
             for (game.grid()) |*s| s.* = .of(.planks, 63);
-            const layout = Layout.init(1600, 900, screen, creative);
+            const layout = Layout.init(
+                1600,
+                900,
+                screen,
+                creative,
+                if (n < 2) null else .{ .at = .{ 1, 0.5 } },
+            );
             var buf: [Layout.max_entries]Layout.Entry = undefined;
             const all = layout.entries(&buf);
             for (all) |e| {
@@ -357,12 +463,42 @@ test "every slot is hit where it's drawn, and a full screen fits in a frame's ba
     }
 }
 
+test "a floating panel stays in the window, where it's dragged" {
+    for ([_][2]f32{ .{ 0, 0 }, .{ 1, 1 }, .{ 0.3, 0.8 } }) |at| {
+        const layout = Layout.init(1600, 900, .chest, false, .{ .at = at });
+        try testing.expect(layout.x >= 0 and layout.y >= 0);
+        try testing.expect(layout.x + layout.w <= 1600 and layout.y + layout.h <= 900);
+        // dropped where it is, it stays
+        const same = layout.placeAt(1600, 900, layout.x, layout.y);
+        for (same, at) |a, b| try testing.expectApproxEqAbs(b, a, 0.01);
+        // past the edge, it stops there
+        try testing.expectEqual([2]f32{ 1, 0 }, layout.placeAt(1600, 900, 5000, -5000));
+    }
+}
+
+test "a minimized panel is its title bar only, at the same place" {
+    const open = Layout.init(1600, 900, .inventory, false, .{ .at = .{ 0.5, 0.5 } });
+    const layout = Layout.init(1600, 900, .inventory, false, .{
+        .at = .{ 0.5, 0.5 },
+        .minimized = true,
+    });
+    try testing.expectEqual(open.titleBar().?, layout.titleBar().?);
+    try testing.expectEqual(layout.titleBar().?.h, layout.h);
+    try testing.expectEqual(null, layout.figureRect());
+    var buf: [Layout.max_entries]Layout.Entry = undefined;
+    const slot_at = open.entries(&buf)[0];
+    try testing.expect(open.hitTest(slot_at.x + 1, slot_at.y + 1) != null);
+    try testing.expectEqual(null, layout.hitTest(slot_at.x + 1, slot_at.y + 1));
+    // in the middle of the window without a title bar when it doesn't float
+    try testing.expectEqual(null, Layout.init(1600, 900, .inventory, false, null).titleBar());
+}
+
 test "clicking moves stacks" {
     var game = try Game.init(testing.allocator, .{ 0, 0, 0 });
     defer game.deinit();
     game.seat().inventory.slots[Inventory.hotbar] = .of(.log, 2);
     game.openScreen(.inventory);
-    const layout = Layout.init(800, 600, .inventory, false);
+    const layout = Layout.init(800, 600, .inventory, false, null);
     var buf: [Layout.max_entries]Layout.Entry = undefined;
     const all = layout.entries(&buf);
     const backpack_first = for (all) |e| {
@@ -377,7 +513,7 @@ test "the hovered stack is returned for its tooltip only when nothing is carried
     defer game.deinit();
     game.seat().inventory.slots[0] = .of(.coal, 5);
     game.openScreen(.inventory);
-    const layout = Layout.init(800, 600, .inventory, false);
+    const layout = Layout.init(800, 600, .inventory, false, null);
     var buf: [Layout.max_entries]Layout.Entry = undefined;
     const first = for (layout.entries(&buf)) |e| {
         if (std.meta.eql(e.ref, SlotRef{ .inventory = 0 })) break e;

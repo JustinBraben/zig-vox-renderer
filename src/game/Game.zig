@@ -175,6 +175,8 @@ pub const Seat = struct {
     /// the break button is down (`tick`'s `break_start` until `break_stop`): survival digs
     break_held: bool = false,
     screen: ?Screen = null,
+    /// the crafting table, chest or furnace it was opened at: too far from it, it closes
+    opened_at: ?[3]i32 = null,
     /// the crafting grid, row by row, `screen.gridWidth()` wide
     craft: [9]Stack = @splat(.{}),
     /// the stack carried by the mouse in a screen
@@ -726,6 +728,10 @@ fn act(
     if (self.seat().screen != null) {
         self.seat().break_held = false;
         _ = try self.dig(world, null, false, false, @floatCast(dt));
+        if (self.leftScreen()) {
+            try self.closeScreen(math.fromDirection(in.yaw, in.pitch));
+            events.closed_screen = true;
+        }
         return;
     }
     const eye = self.body().eye(1);
@@ -1005,6 +1011,7 @@ pub fn use(self: *Game, world: anytype, target: ?raycast.Hit) !bool {
 pub fn place(self: *Game, world: anytype, hit: raycast.Hit) !bool {
     if (hit.id == .crafting_table) {
         self.openScreen(.table);
+        self.seat().opened_at = hit.block;
         return false;
     }
     if (Containers.Kind.of(hit.id)) |kind| {
@@ -1015,6 +1022,7 @@ pub fn place(self: *Game, world: anytype, hit: raycast.Hit) !bool {
             .chest => .chest,
             .furnace => .furnace,
         });
+        self.seat().opened_at = hit.block;
         return false;
     }
     if (std.meta.eql(hit.normal, .{ 0, 0, 0 })) return false;
@@ -1170,6 +1178,7 @@ fn throwStack(self: *Game, forward: math.Vec3, stack: Stack) !void {
 
 pub fn openScreen(self: *Game, screen: Screen) void {
     self.seat().screen = screen;
+    self.seat().opened_at = null;
     self.seat().mining = null;
     self.seat().break_held = false;
 }
@@ -1187,6 +1196,17 @@ pub fn closeScreen(self: *Game, forward: math.Vec3) !void {
     self.seat().craft = @splat(.{});
     self.seat().cursor = .{};
     self.seat().container = null;
+    self.seat().opened_at = null;
+}
+
+/// Whether the player went too far from what the open screen belongs to.
+fn leftScreen(self: *Game) bool {
+    const cell = self.seat().opened_at orelse return false;
+    const middle = @as(Pos, @floatFromInt(@as(@Vector(3, i32), cell))) + @as(Pos, @splat(0.5));
+    const d = middle - self.body().eye(1);
+    // a block reached at its near side has its middle a little further away
+    const farthest = block_reach + 1.5;
+    return @reduce(.Add, d * d) > farthest * farthest;
 }
 
 /// The slots of the open chest or furnace; empty when none is open.
@@ -1629,6 +1649,32 @@ test "a placed chest opens, holds items, and spills them when broken" {
     try testing.expect(try game.dig(&world, hitAt(.{ 3, 0, 0 }, .chest), true, false, 100));
     try testing.expectEqual(null, game.containers.get(.{ 3, 0, 0 }));
     try testing.expectEqual(3, Items.count(&game.registry));
+}
+
+test "walking away from a chest closes it, but the inventory stays open" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.body().* = .init(.{ 0.5, 0, 0.5 });
+    try world.setBlock(3, 0, 0, .chest);
+    for ([_]BlockId{ .chest, .crafting_table }) |id| {
+        game.body().* = .init(.{ 0.5, 0, 0.5 });
+        _ = try game.place(&world, hitAt(.{ 3, 0, 0 }, id));
+        try testing.expect(!(try game.tick(&world, .{}, 1, 0.05)).closed_screen);
+        try testing.expect(game.seat().screen != null);
+        game.seat().cursor = .of(.coal, 3);
+        game.body().* = .init(.{ -6.5, 0, 0.5 });
+        try testing.expect((try game.tick(&world, .{}, 1, 0.05)).closed_screen);
+        try testing.expectEqual(null, game.seat().screen);
+        try testing.expectEqual(null, game.seat().container);
+        // what was carried isn't lost
+        try testing.expectEqual(0, game.seat().cursor.count);
+    }
+    try testing.expectEqual(6, game.seat().inventory.countOf(.coal));
+    game.openScreen(.inventory);
+    game.body().* = .init(.{ 20.5, 0, 0.5 });
+    try testing.expect(!(try game.tick(&world, .{}, 1, 0.05)).closed_screen);
 }
 
 test "a furnace takes fuel and smeltables by shift-click, and its output can only be taken" {

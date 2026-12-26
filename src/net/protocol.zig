@@ -222,7 +222,7 @@ pub const ServerMsg = union(enum(u8)) {
 
 pub const Net = cs.Protocol(.{
     .id = "VOX1".*,
-    .version = 8,
+    .version = 9,
     .Join = Join,
     .ClientMsg = ClientMsg,
     .ServerMsg = ServerMsg,

@@ -346,8 +346,9 @@ pub const Recording = struct {
     pub const magic = "VOXI";
     /// version 1 had a byte for every command's payload, and no step kinds; version 2 no
     /// step areas; version 3 no `build` command; before version 5, shades went straight
-    /// at the player; version 5 no `take` command
-    pub const version = 6;
+    /// at the player; version 5 no `take` command; before version 7, a chest stayed open
+    /// however far the player went
+    pub const version = 7;
 
     /// the world the input was played in
     seed: u64,

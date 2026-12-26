@@ -70,6 +70,7 @@ const controls_help = @import("ui.zig").controls_help;
 const commands = @import("game.zig").commands;
 const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
+const Inventory = @import("game.zig").Inventory;
 const Orders = @import("game.zig").Orders;
 const pathfind = @import("game.zig").pathfind;
 const Blueprint = @import("game.zig").Blueprint;
@@ -281,6 +282,12 @@ playing: bool,
 actions: game_input.ActionQueue,
 /// mouse position in window pixels, for the inventory screen and the third-person camera
 mouse: [2]f32,
+/// the floating inventory is minimized to its title bar
+panel_minimized: bool = false,
+/// from the floating inventory's corner to the mouse dragging it
+panel_grab: ?[2]f32 = null,
+/// whether a screen was open last frame
+had_screen: bool = false,
 last_frame_ns: i128,
 frame_ms: f32,
 /// the Performance window's graphs
@@ -1139,6 +1146,7 @@ fn pointedPlan(self: *const App) ?raycast.Hit {
 /// however far.
 fn outlinedCell(self: *const App) ?[3]i32 {
     if (self.orbiting() and self.controls_rect.contains(self.mouse)) return null;
+    if (self.screenFloats()) return null;
     if (self.orbiting()) switch (self.orbit.mode) {
         .blueprint => {
             if (self.drag != null or self.plan_column.contains(self.mouse)) return null;
@@ -1334,6 +1342,83 @@ fn escapeOrbit(self: *App) bool {
     return true;
 }
 
+/// Whether a screen is open that floats over the game, which goes on around it.
+fn screenFloats(self: *const App) bool {
+    return self.orbiting() and self.game.seatConst().screen != null;
+}
+
+/// Where the open screen's panel is in a window of this size.
+fn screenLayout(self: *const App, screen: Game.Screen, width: f32, height: f32) inventory_screen.Layout {
+    return .init(
+        width,
+        height,
+        screen,
+        self.game.seatConst().mode == .creative,
+        if (self.orbiting()) .{
+            .at = self.settings.inventory_at,
+            .minimized = self.panel_minimized,
+        } else null,
+    );
+}
+
+/// A mouse button with a screen open: it uses the slots, or a floating panel's title bar.
+/// Around a floating panel, the player walks and the camera turns, but nothing is broken
+/// or placed.
+fn screenPressed(self: *App, screen: Game.Screen, button: c.SDL_MouseButtonEvent) void {
+    const density = c.SDL_GetWindowPixelDensity(self.window);
+    if (!self.orbit.rotating) self.mouse = .{ button.x * density, button.y * density };
+    const ext = windowExtent(self.window);
+    const layout = self.screenLayout(screen, @floatFromInt(ext.width), @floatFromInt(ext.height));
+    const x, const y = self.mouse;
+    if (layout.floating != null) {
+        if (button.button == c.SDL_BUTTON_MIDDLE or
+            (button.button == c.SDL_BUTTON_RIGHT and !layout.contains(x, y)))
+        {
+            return self.orbitPressed(button);
+        }
+        if (button.button == c.SDL_BUTTON_LEFT and layout.titleBar().?.contains(x, y)) {
+            if (layout.minimized()) {
+                self.panel_minimized = false;
+            } else if (layout.minimizeButton().?.contains(x, y)) {
+                self.panel_minimized = true;
+            } else self.panel_grab = .{ x - layout.x, y - layout.y };
+            return;
+        }
+    }
+    const clicked: Inventory.Button = switch (button.button) {
+        c.SDL_BUTTON_LEFT => .left,
+        c.SDL_BUTTON_RIGHT => .right,
+        else => return,
+    };
+    if (layout.hitTest(x, y)) |slot| self.queue(.{ .click_slot = .{
+        .slot = slot,
+        .button = clicked,
+        .shift = modHeld(c.SDL_KMOD_SHIFT),
+    } });
+}
+
+/// The mouse moved while it drags the floating inventory.
+fn dragPanel(self: *App) void {
+    const grab = self.panel_grab orelse return;
+    const screen = self.game.seatConst().screen orelse return;
+    const ext = windowExtent(self.window);
+    const width: f32 = @floatFromInt(ext.width);
+    const height: f32 = @floatFromInt(ext.height);
+    self.settings.inventory_at = self.screenLayout(screen, width, height).placeAt(
+        width,
+        height,
+        self.mouse[0] - grab[0],
+        self.mouse[1] - grab[1],
+    );
+}
+
+/// Lets go of the floating inventory, which stays there from now on.
+fn dropPanel(self: *App) void {
+    if (self.panel_grab == null) return;
+    self.panel_grab = null;
+    saveGraphics(self.io, self.gpa, self.saves_dir, &self.settings);
+}
+
 /// The next physics step's movement in the third-person camera, from the keys held
 /// (`input`): walking relative to the view, or doing what the player was told. Turns
 /// them to where they walk, or to what they break or place.
@@ -1354,13 +1439,15 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
         if (math.length(wish) > 0 or self.actions.has(.teleport)) {
             if (self.orders.len > 0 or self.game.blueprint.building) self.clearOrders();
         } else {
-            if (self.orders.len == 0 and self.game.blueprint.building) {
+            // with a screen open the player only walks; the rest waits
+            const waits = self.screenFloats();
+            if (self.orders.len == 0 and self.game.blueprint.building and !waits) {
                 self.game.blueprint.knows_chests = !self.joined();
                 if (try self.game.blueprint.next(&self.world, &self.game)) |next| {
                     self.order(next);
                 } else self.sayBuilt();
             }
-            if (self.orders.len > 0) {
+            if (self.orders.len > 0 and (!waits or self.orders.items()[0] == .walk)) {
                 const next = try self.orders.step(&self.world, &self.game, physics_dt);
                 wish = next.heading;
                 look_at = next.look;
@@ -1851,33 +1938,12 @@ pub fn iterate(self: *App) !bool {
             c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => self.needs_recreate = true,
             c.SDL_EVENT_WINDOW_FOCUS_LOST => {
                 // switching to another app pauses the game
-                if (self.playing and self.in_world) menu.screen = .paused;
+                if (self.playing and self.in_world and !in_screen) menu.screen = .paused;
                 self.setPlaying(false);
             },
             c.SDL_EVENT_MOUSE_BUTTON_DOWN => {
                 if (game.seat().screen) |screen| {
-                    const button: ?@import("game.zig").Inventory.Button = switch (event.button.button) {
-                        c.SDL_BUTTON_LEFT => .left,
-                        c.SDL_BUTTON_RIGHT => .right,
-                        else => null,
-                    };
-                    const density = c.SDL_GetWindowPixelDensity(window);
-                    self.mouse = .{ event.button.x * density, event.button.y * density };
-                    if (button) |b| {
-                        const ext = windowExtent(window);
-                        const layout = inventory_screen.Layout.init(
-                            @floatFromInt(ext.width),
-                            @floatFromInt(ext.height),
-                            screen,
-                            game.seat().mode == .creative,
-                        );
-                        const shift = c.SDL_GetModState() & c.SDL_KMOD_SHIFT != 0;
-                        if (layout.hitTest(self.mouse[0], self.mouse[1])) |slot| self.queue(.{ .click_slot = .{
-                            .slot = slot,
-                            .button = b,
-                            .shift = shift,
-                        } });
-                    }
+                    if (!in_menu) self.screenPressed(screen, event.button);
                 } else if (!self.playing) {
                     if (!over_ui and menu.screen == null) self.setPlaying(true);
                 } else if (self.orbiting()) {
@@ -1888,7 +1954,10 @@ pub fn iterate(self: *App) !bool {
             },
             c.SDL_EVENT_MOUSE_BUTTON_UP => if (self.orbiting()) {
                 switch (event.button.button) {
-                    c.SDL_BUTTON_LEFT => self.orbitRelease(),
+                    c.SDL_BUTTON_LEFT => {
+                        self.dropPanel();
+                        self.orbitRelease();
+                    },
                     c.SDL_BUTTON_MIDDLE => {
                         self.orbit.rotating = false;
                         self.updateMouse();
@@ -1917,10 +1986,13 @@ pub fn iterate(self: *App) !bool {
             } else if (in_screen or self.playing) {
                 const density = c.SDL_GetWindowPixelDensity(window);
                 self.mouse = .{ event.motion.x * density, event.motion.y * density };
+                self.dragPanel();
             },
             c.SDL_EVENT_MOUSE_WHEEL => if (self.playing and self.orbiting()) {
                 if (over_ui) {
                     // the debug window scrolls
+                } else if (in_screen) {
+                    self.orbit.zoom(event.wheel.y);
                 } else if (self.orbit.mode == .blueprint and
                     self.plan_column.list.contains(self.mouse))
                 {
@@ -1940,7 +2012,16 @@ pub fn iterate(self: *App) !bool {
                 const sc = event.key.scancode;
                 const action = self.bindings.actionFor(keyInput(sc));
                 // the mouse is captured again once a step has closed it
-                if (sc == c.SDL_SCANCODE_ESCAPE or action == .inventory) self.queue(.close_screen);
+                if (sc == c.SDL_SCANCODE_ESCAPE or action == .inventory) {
+                    self.queue(.close_screen);
+                } else if (self.screenFloats() and !in_menu) {
+                    // around a floating panel the game goes on
+                    if (action == .camera_lock) {
+                        self.actionPressed(.camera_lock);
+                    } else if (sc >= c.SDL_SCANCODE_1 and sc <= c.SDL_SCANCODE_9) {
+                        self.queue(.{ .select_slot = @intCast(sc - c.SDL_SCANCODE_1) });
+                    }
+                }
             } else if (self.playing and !event.key.repeat) {
                 const sc = event.key.scancode;
                 if (sc == c.SDL_SCANCODE_ESCAPE and self.orbiting() and self.escapeOrbit()) {
@@ -2153,9 +2234,18 @@ pub fn iterate(self: *App) !bool {
         }
     }
     if (self.in_world and !self.worldOnly()) self.announce(modes_before);
-    if (events.closed_screen and game.seat().screen == null and menu.screen == null) {
+    // a screen closed, by the player or because they left what it belongs to
+    const has_screen = game.seat().screen != null;
+    if ((events.closed_screen or self.had_screen) and !has_screen and menu.screen == null and
+        !self.playing)
+    {
         self.setPlaying(true);
     }
+    if (!has_screen) {
+        self.dropPanel();
+        self.panel_minimized = false;
+    }
+    self.had_screen = has_screen;
     // the host's corrections fade in over a tenth of a second
     self.net_correction *= @splat(@exp(-@as(f64, @min(dt_ms, 250)) / 100));
     camera.position = game.body().eye(self.physics_time / physics_dt) + self.net_correction;
@@ -2193,10 +2283,15 @@ pub fn iterate(self: *App) !bool {
         if (self.target != null and mob.distance < self.target.?.distance) self.target = null;
     }
     // a screen just opened (E, or right click on a crafting table) frees the mouse
-    if (game.seat().screen != null and self.playing) {
+    if (self.screenFloats()) {
+        // the mouse is free already, and the game goes on around the panel
+        if (!self.playing and menu.screen == null) self.setPlaying(true);
+        self.drag = null;
+        self.breaking = false;
+    } else if (game.seat().screen != null and self.playing) {
         self.setPlaying(false);
         // the mouse was hidden, so it starts in the middle
-        if (!self.orbiting()) self.centerMouse();
+        self.centerMouse();
     }
 
     // the other players: what they did, and what this one did
@@ -2391,12 +2486,7 @@ pub fn iterate(self: *App) !bool {
         const names = menu.screen == null;
         self.controls_rect = no_rect;
         if (game.seat().screen) |screen| {
-            const layout = inventory_screen.Layout.init(
-                width,
-                height,
-                screen,
-                game.seat().mode == .creative,
-            );
+            const layout = self.screenLayout(screen, width, height);
             const hovered = inventory_screen.build(
                 &batch,
                 width,
@@ -2430,11 +2520,10 @@ pub fn iterate(self: *App) !bool {
         } else if (names) if (self.target) |hit| {
             _ = hud.targetBanner(&batch, &ui, width, height, hit.id);
         };
-        if (names and game.seat().screen == null and self.in_world and self.orbiting()) {
-            self.orbitNote(&ui, width, height);
-        }
-        if (names and game.seat().screen == null and self.in_world and self.loading == null) {
-            self.drawControls(&batch, &ui, height);
+        if (names and self.in_world and self.orbiting()) self.orbitNote(&ui, width, height);
+        const covered = game.seat().screen != null and !self.orbiting();
+        if (names and !covered and self.in_world and self.loading == null) {
+            if (game.seat().screen == null) self.drawControls(&batch, &ui, height);
             if (self.banner.text()) |text| _ = hud.banner(&ui, width, height, text);
         }
         if (menu.screen == null and self.in_world) {
