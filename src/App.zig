@@ -1360,7 +1360,7 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
                 move.sprint = false;
                 if (next.command) |command| self.queue(command);
                 if (next.ended) |ended| {
-                    try self.game.blueprint.ended(&self.game.registry, ended.order, ended.done);
+                    try self.game.blueprint.ended(&self.world, &self.game, ended);
                     if (ended.order == .walk and !ended.done) {
                         self.banner.show("You picked quite a spot didn't you?");
                     }
@@ -1412,6 +1412,10 @@ fn sayBuilt(self: *App) void {
             .{ left, if (left == 1) "" else "s" },
         ) catch return;
     self.command_line.say(text, self.backend.nanoTime());
+    if (self.game.blueprint.needs_scaffolds) self.command_line.say(
+        "Some are too high: carry scaffolds, made of bamboo and sticks",
+        self.backend.nanoTime(),
+    );
 }
 
 /// The planned blocks, see-through, and what is being dragged; red where they couldn't
@@ -1556,7 +1560,7 @@ fn drawOrders(self: *const App, batch: *sprites.Batch, now_ns: i128) OrderMarks 
 
     const first = batch.len;
     for (orders, 0..) |next, i| switch (next) {
-        .walk, .take => {},
+        .walk, .take, .rise => {},
         .dig => |cell| {
             const strength = markers.strength(self.orders.digsBefore(i));
             self.markDig(batch, cell, strength);
@@ -3484,7 +3488,7 @@ fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
             .place => |p| p.planned,
             .dig => |cell| self.game.blueprint.building and
                 self.game.blueprint.clears(&self.game.registry, cell),
-            .take => true,
+            .take, .rise => true,
             .walk => false,
         };
         if (!planned_too) told += 1;

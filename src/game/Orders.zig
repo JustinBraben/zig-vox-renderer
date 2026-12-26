@@ -1,6 +1,6 @@
 //! What the player was told to do in the third-person camera: places to walk to, blocks
-//! to break, blocks to place and, for the blueprint, things to take out of chests, done
-//! one at a time, in order.
+//! to break, blocks to place and, for the blueprint, things to take out of chests and
+//! scaffolds to climb, done one at a time, in order.
 //!
 //! The player finds their way with a `Route`, a component of theirs while they go
 //! somewhere.
@@ -41,6 +41,8 @@ const step_out_seconds = 1.5;
 const answer_seconds = 1.0;
 /// how often breaking one block may be interrupted before giving up on it
 const max_interruptions = 5;
+/// this close to the middle of a block is in the middle of it, on a scaffold
+const middle_distance = 0.1;
 /// slower than this (blocks per second, level) is standing still
 const still_speed = 0.3;
 /// sinking faster than this in water, the player swims up a little to keep their depth
@@ -53,6 +55,9 @@ pub const Order = union(enum) {
     place: Place,
     /// for the blueprint
     take: Command.Take,
+    /// for the blueprint: puts a scaffold in this block and gets on top of it, by jumping
+    /// up from it
+    rise: [3]i32,
 
     pub const Place = struct {
         cell: [3]i32,
@@ -64,7 +69,7 @@ pub const Order = union(enum) {
     /// The block it is about.
     pub fn target(self: Order) [3]i32 {
         return switch (self) {
-            .walk, .dig => |cell| cell,
+            .walk, .dig, .rise => |cell| cell,
             .place => |p| p.cell,
             .take => |t| t.cell,
         };
@@ -84,7 +89,12 @@ pub const Step = struct {
     /// an order that ended with this step, and whether it was done
     ended: ?Ended = null,
 
-    pub const Ended = struct { order: Order, done: bool };
+    pub const Ended = struct {
+        order: Order,
+        done: bool,
+        /// it wasn't, for there being no way to get within reach
+        short: bool = false,
+    };
 };
 
 buf: [capacity]Order = undefined,
@@ -212,10 +222,15 @@ pub fn step(self: *Orders, world: anytype, game: *Game, dt: f64) !Step {
         .dig => |cell| try self.dig(world, game, cell, dt, &out),
         .place => |p| try self.place(world, game, p, dt, &out),
         .take => |t| try self.take(world, game, t, dt, &out),
+        .rise => |cell| try self.rise(world, game, cell, dt, &out),
     };
     if (outcome == .going) return out;
 
-    out.ended = .{ .order = order, .done = outcome == .done };
+    out.ended = .{
+        .order = order,
+        .done = outcome == .done,
+        .short = outcome == .failed and self.current.went == false,
+    };
     if (order == .dig and game.seat().break_held) out.command = .break_stop;
     std.mem.copyForwards(Order, self.buf[0 .. self.len - 1], self.buf[1..self.len]);
     self.len -= 1;
@@ -386,6 +401,49 @@ fn take(
     return .going;
 }
 
+/// Stands in the middle of `cell`, jumps, and puts a scaffold under the feet.
+fn rise(
+    self: *Orders,
+    world: anytype,
+    game: *Game,
+    cell: [3]i32,
+    dt: f64,
+    out: *Step,
+) !Outcome {
+    const player = game.bodyConst();
+    const pos = player.motion.position;
+    const feet = pathfind.cellAt(pos + Pos{ 0, 1e-3, 0 });
+    const over = feet[0] == cell[0] and feet[2] == cell[2] and
+        (feet[1] == cell[1] or feet[1] == cell[1] + 1);
+    if (world.getBlock(cell[0], cell[1], cell[2]) == .scaffold) {
+        if (over and player.on_ground) return .done;
+        self.current.idle += dt;
+        return if (self.current.idle > patience) .failed else .going;
+    }
+    if (!over) {
+        if (try self.approach(world, game, .{ .stand = cell }, dt, out)) return .going;
+        return .failed;
+    }
+    self.current.idle += dt;
+    if (self.current.idle > patience) return .failed;
+    out.look = pathfind.center(cell);
+    if (player.on_ground) {
+        // clear of the blocks around it, so that those can be placed from up there
+        const way = pathfind.center(cell) - (pos + player.motion.velocity * @as(Pos, @splat(0.05)));
+        const level: math.Vec3 = .{ @floatCast(way[0]), 0, @floatCast(way[2]) };
+        if (math.length(level) > middle_distance) {
+            out.heading = math.normalize(level);
+        } else out.jump = isStill(player);
+        return .going;
+    }
+    const high = pos[1] >= @as(f64, @floatFromInt(cell[1])) + 1;
+    if (high and self.current.since_press >= press_seconds) {
+        out.command = .{ .build = .{ .cell = cell, .item = .scaffold } };
+        self.current.since_press = 0;
+    }
+    return .going;
+}
+
 fn isStill(player: *const Player) bool {
     const v = player.motion.velocity;
     return v[0] * v[0] + v[2] * v[2] < still_speed * still_speed;
@@ -431,14 +489,24 @@ pub fn playOrders(orders: *Orders, world: *TestWorld, game: *Game, seconds: f64)
     var look: Orbit.Angles = .{ .yaw = 0, .pitch = 0 };
     var t: f64 = 0;
     while (t < seconds and orders.len > 0) : (t += test_dt) {
-        done += @intFromBool(try playStep(orders, world, game, &look));
+        if (try playStep(orders, world, game, &look)) |ended| done += @intFromBool(ended.done);
     }
     return done;
 }
 
+/// `playOrders` until one ends; null when none did.
+pub fn playOne(orders: *Orders, world: *TestWorld, game: *Game, seconds: f64) !?Step.Ended {
+    var look: Orbit.Angles = .{ .yaw = 0, .pitch = 0 };
+    var t: f64 = 0;
+    while (t < seconds and orders.len > 0) : (t += test_dt) {
+        if (try playStep(orders, world, game, &look)) |ended| return ended;
+    }
+    return null;
+}
+
 /// One step of `playOrders`, with the player's `look` kept from one to the next; returns
-/// whether an order was done.
-fn playStep(orders: *Orders, world: *TestWorld, game: *Game, look: *Orbit.Angles) !bool {
+/// the order that ended.
+fn playStep(orders: *Orders, world: *TestWorld, game: *Game, look: *Orbit.Angles) !?Step.Ended {
     const next = try orders.step(world, game, test_dt);
     if (next.look) |point| look.* = Orbit.angles(eyeAfter(game.bodyConst(), test_dt), point);
     var tick: TickInput = .{ .yaw = look.yaw, .pitch = look.pitch };
@@ -447,7 +515,7 @@ fn playStep(orders: *Orders, world: *TestWorld, game: *Game, look: *Orbit.Angles
     Orbit.apply(&tick.move, next.heading, look.*, game.bodyConst().flying);
     if (next.command) |command| _ = tick.add(command);
     _ = try game.tick(world, tick, 1, test_dt);
-    return if (next.ended) |ended| ended.done else false;
+    return next.ended;
 }
 
 fn testGame(world: *TestWorld, mode: Game.Mode) !Game {
@@ -643,7 +711,7 @@ test "a block first seen from a jump is broken from where the player lands" {
         var done = false;
         var steps: usize = 0;
         while (orders.len > 0 and steps < 60 * 15) : (steps += 1) {
-            done = try playStep(&orders, &world, &game, &look);
+            if (try playStep(&orders, &world, &game, &look)) |ended| done = ended.done;
             if (game.seat().mining) |m| {
                 try testing.expectEqual(cell, m.block);
                 try testing.expect(game.bodyConst().on_ground);
@@ -661,7 +729,7 @@ fn playKnocked(orders: *Orders, world: *TestWorld, game: *Game, times: usize, do
     var knocks: usize = 0;
     var steps: usize = 0;
     while (orders.len > 0 and steps < 60 * 40) : (steps += 1) {
-        done.* = try playStep(orders, world, game, &look);
+        if (try playStep(orders, world, game, &look)) |ended| done.* = ended.done;
         const m = game.seat().mining orelse continue;
         if (m.progress < 0.3 or knocks == times or !game.bodyConst().on_ground) continue;
         game.body().motion.velocity = .{ -8, 6, 0 };

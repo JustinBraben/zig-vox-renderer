@@ -8,7 +8,8 @@
 //! - dropped items: `Item` + `Lifetime` (Items.zig)
 //! - chests: `Chest`, and furnaces: `Furnace`, found by block position (Containers.zig)
 //! - planned blocks: `Planned` + `Clear`, `Place` or both, and a `Blocked` when that
-//!   failed, found by position (Blueprint.zig)
+//!   failed or a `Climbed` when the player climbed for it; and the scaffolds they
+//!   climb: `Planned` + `Scaffold`. Found by position (Blueprint.zig)
 //! - in a joined game, the host's shades and dropped items, each with a `Mirrored`
 //!
 //! A view of `Body` alone walks the player and the shades; a shade is told apart by
@@ -34,6 +35,8 @@ pub const Planned = Blueprint.Planned;
 pub const Place = Blueprint.Place;
 pub const Clear = Blueprint.Clear;
 pub const Blocked = Blueprint.Blocked;
+pub const Scaffold = Blueprint.Scaffold;
+pub const Climbed = Blueprint.Climbed;
 /// A player's mode, inventory and open screen (Game.zig).
 pub const Seat = @import("Game.zig").Seat;
 
@@ -145,6 +148,8 @@ pub const Registry = ecs.Registry(.{
     Place,
     Clear,
     Blocked,
+    Scaffold,
+    Climbed,
     Seat,
     Mirrored,
 });
