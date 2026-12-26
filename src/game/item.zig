@@ -44,6 +44,8 @@ pub const ItemId = enum(u16) {
     bluebell,
     palm_log,
     palm_fronds,
+    bamboo,
+    scaffold,
 
     // items; each has a `Tile` of the same name for its icon
     stick = first_item,
