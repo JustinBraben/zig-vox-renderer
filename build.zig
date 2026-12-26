@@ -305,6 +305,10 @@ pub fn build(b: *std.Build) !void {
     tests.incremental = incremental;
     // for the mesher's test that voxel.vert has its corner tables
     tests.root_module.addAnonymousImport("voxel_vert", voxel_vert);
+    // for the test that the shaders cut away what `Cutaway` does
+    tests.root_module.addAnonymousImport("cutaway_glsl", .{
+        .root_source_file = b.path("assets/shaders/cutaway.glsl"),
+    });
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
     const fetch_skin_tests = b.addTest(.{ .root_module = fetch_skin_mod });

@@ -22,6 +22,7 @@ const Texture = @import("Texture.zig");
 const Assets = @import("../Assets.zig");
 const math = @import("../math.zig");
 const mesher = @import("../world.zig").mesher;
+const BlockId = @import("../world.zig").BlockId;
 
 const VoxelPipeline = @This();
 
@@ -48,6 +49,22 @@ pub const Scene = extern struct {
     toon: [4]f32,
     /// texture_pack.Style.spanning: which layers span `toon.y` blocks
     spanning: [8]u32,
+    /// `Cutaway.Uniforms`: what the third-person camera sees through
+    cut_axis: [4]f32 = @splat(0),
+    cut_from: [4]f32 = @splat(0),
+    cut_floor: [4]f32 = @splat(0),
+    /// the blocks that are solid through and through
+    filled: [8]u32 = filled_blocks,
+};
+
+const filled_blocks = blk: {
+    @setEvalBranchQuota(10_000);
+    var bits: [8]u32 = @splat(0);
+    for (0..256) |i| {
+        const id: BlockId = @fromBackingInt(@intCast(i));
+        if (id.isOpaque()) bits[i / 32] |= 1 << (i % 32);
+    }
+    break :blk bits;
 };
 
 /// One per queued chunk draw: `in_origin` of voxel.vert, and `Draw` in cull.comp
@@ -379,7 +396,8 @@ pub fn begin(self: *VoxelPipeline, frame: usize, arena: *const MeshArena) void {
 }
 
 /// Binds everything shared by the chunk draws of `pass`. Expects to be inside a rendering
-/// scope.
+/// scope. With `insides`, faces are drawn from behind too: the inside of rock that is cut
+/// open (`Cutaway`).
 pub fn bind(
     self: *const VoxelPipeline,
     cmd: vk.CommandBuffer,
@@ -387,6 +405,7 @@ pub fn bind(
     extent: vk.Extent2D,
     arena: *const MeshArena,
     pass: Pass,
+    insides: bool,
 ) void {
     const device = self.device;
     device.cmdBindPipeline(cmd, .graphics, self.pipelines.get(pass));
@@ -399,6 +418,8 @@ pub fn bind(
         .max_depth = 1,
     }});
     device.cmdSetScissor(cmd, 0, &.{.{ .offset = .{ .x = 0, .y = 0 }, .extent = extent }});
+    // water surfaces are seen from below too
+    device.cmdSetCullMode(cmd, .{ .back = pass == .solid and !insides });
     device.cmdBindDescriptorSets(
         cmd,
         .graphics,
@@ -559,8 +580,8 @@ fn createPipeline(
             .depth_clamp_enable = .false,
             .rasterizer_discard_enable = .false,
             .polygon_mode = .fill,
-            // water surfaces are seen from below too
-            .cull_mode = .{ .back = !translucent },
+            // set by `bind`
+            .cull_mode = .{},
             .front_face = .counter_clockwise,
             .depth_bias_enable = .false,
             .depth_bias_constant_factor = 0,
@@ -609,8 +630,8 @@ fn createPipeline(
             .blend_constants = .{ 0, 0, 0, 0 },
         },
         .p_dynamic_state = &.{
-            .dynamic_state_count = 2,
-            .p_dynamic_states = &.{ .viewport, .scissor },
+            .dynamic_state_count = 3,
+            .p_dynamic_states = &.{ .viewport, .scissor, .cull_mode },
         },
         .layout = layout,
         .render_pass = .null,

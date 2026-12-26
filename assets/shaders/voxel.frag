@@ -12,12 +12,16 @@ layout(set = 0, binding = 0) uniform Scene {
     vec4 light;  // rgb: block light color, w: sky brightness (daylight)
     vec4 toon;   // x: steps the light is drawn in, for cel-shaded packs (0 = smooth)
     uvec4 spanning[2]; // see voxel.vert
+    vec4 cut_axis;  // see cutaway.glsl and src/camera/Cutaway.zig
+    vec4 cut_from;
+    vec4 cut_floor;
 } scene;
 
 // block textures, one layer per tile (sRGB, so samples are linear)
 layout(set = 0, binding = 1) uniform sampler2DArray blocks;
 
 #include "sky_common.glsl"
+#include "cutaway.glsl"
 
 layout(location = 0) in vec3 v_rel_pos;
 layout(location = 1) in vec3 v_normal;
@@ -26,7 +30,7 @@ layout(location = 3) in float v_ao;
 layout(location = 4) in vec2 v_uv;
 layout(location = 5) flat in uint v_layer;
 layout(location = 6) in vec2 v_light;
-layout(location = 7) flat in uint v_solid;
+layout(location = 7) flat in uint v_kind; // see voxel.vert
 
 layout(location = 0) out vec4 out_color;
 
@@ -58,11 +62,26 @@ vec3 linearToSrgb(vec3 c) {
 }
 
 void main() {
+    // what the third-person camera sees through; a plant's normal says nothing of where
+    // its block is
+    vec3 inward = (v_kind & 8u) != 0u ? vec3(0.0) : v_normal * -0.1;
+    if ((v_kind & 4u) == 0u && cutAway(v_rel_pos, inward)) discard;
+    if (behindRock(v_rel_pos) || ((v_kind & 16u) != 0u && deepInside())) {
+        out_color = vec4(linearToSrgb(rock_inside), 1.0);
+        return;
+    }
+    // faces from behind are only drawn while it does: the inside of the rock around the
+    // hole, which has no faces of its own
+    if (!translucent && !gl_FrontFacing) {
+        if ((v_kind & 2u) == 0u) discard;
+        out_color = vec4(linearToSrgb(rock_inside), 1.0);
+        return;
+    }
     vec3 albedo = srgbToLinear(v_color);
     float alpha = 1.0;
     if (v_layer != 255u) {
         vec4 texel = texture(blocks, vec3(v_uv, float(v_layer)));
-        if (v_solid != 0u) {
+        if ((v_kind & 1u) != 0u) {
             // fast leaves: gaps show a dark shade of the block's color
             albedo = mix(albedo * 0.25, texel.rgb, texel.a);
         } else {

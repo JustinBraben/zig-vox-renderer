@@ -44,12 +44,14 @@ const ViewLimit = @import("world.zig").ViewLimit;
 const Chunk = @import("world.zig").Chunk;
 const Terrain = @import("world.zig").Terrain;
 const Tile = @import("world.zig").block.Tile;
+const lighting = @import("world.zig").light;
 const raycast = @import("world.zig").raycast;
 const Player = @import("Player.zig");
 const cameras = @import("camera.zig");
 const Camera = cameras.Camera;
 const FirstPerson = cameras.FirstPerson;
 const Orbit = cameras.Orbit;
+const Cutaway = cameras.Cutaway;
 const Settings = @import("Settings.zig");
 /// the command line, which `main` (or the hot-reload guest) reads and passes to `init`
 pub const Args = @import("Args.zig");
@@ -1043,6 +1045,27 @@ fn streamCenter(self: *const App) @Vector(3, f64) {
     return if (self.panning()) self.orbit.focus else self.camera.position;
 }
 
+/// What isn't drawn because it hides the player.
+fn cutaway(self: *const App) Cutaway {
+    if (!self.orbiting() or !self.in_world) return .{};
+    var cut = self.orbit.cutaway();
+    const at = @floor(self.orbit.focus);
+    const packed_light = self.world.getLight(
+        @intFromFloat(at[0]),
+        @intFromFloat(at[1]),
+        @intFromFloat(at[2]),
+    );
+    if (packed_light) |both| cut.deep = lighting.level(both, .sky) == 0;
+    return cut;
+}
+
+/// The world as the third-person camera shows it, for what the mouse points at.
+fn seenWorld(self: *const App) Seen {
+    return .{ .inner = &self.world, .cut = self.cutaway() };
+}
+
+const Seen = Cutaway.View(*const World);
+
 /// What the mouse points at in the last frame's picture.
 const Pointed = struct {
     /// the spot on it, just inside a block; far away in that direction with nothing there
@@ -1067,7 +1090,9 @@ fn mouseRay(self: *const App) math.Vec3 {
 fn pointed(self: *const App) Pointed {
     const from = self.view.position;
     const dir = self.mouseRay();
-    const hit = raycast.cast(&self.world, from, dir, Orbit.pick_reach);
+    var hit = raycast.cast(self.seenWorld(), from, dir, Orbit.pick_reach);
+    // from inside a hill, there is only rock
+    if (hit != null and std.meta.eql(hit.?.normal, .{ 0, 0, 0 })) hit = null;
     const block_distance = if (hit) |found| found.distance else Orbit.pick_reach;
     if (self.game.mobAt(from, dir, block_distance)) |mob| return .{
         .point = from + @as(@Vector(3, f64), @floatCast(math.scale(dir, mob.distance))),
@@ -1102,7 +1127,7 @@ fn pointedSpot(self: *const App, world: anytype) ?Spot {
 }
 
 fn queuedSpot(self: *const App) ?Spot {
-    const overlay: Orders.Overlay(*const World) = .{ .world = &self.world, .orders = &self.orders };
+    const overlay: Orders.Overlay(Seen) = .{ .world = self.seenWorld(), .orders = &self.orders };
     return self.pointedSpot(overlay);
 }
 
@@ -1110,10 +1135,10 @@ fn plannedSpot(self: *const App) ?Spot {
     return self.pointedSpot(self.withBlueprint(true));
 }
 
-/// The world with the plan in it; with `cleared`, without the blocks to dig.
-fn withBlueprint(self: *const App, cleared: bool) Blueprint.Overlay(*const World) {
+/// The world as it is shown, with the plan in it; with `cleared`, without the blocks to dig.
+fn withBlueprint(self: *const App, cleared: bool) Blueprint.Overlay(Seen) {
     return .{
-        .world = &self.world,
+        .world = self.seenWorld(),
         .game = &self.game,
         .cleared = cleared,
     };
@@ -2400,11 +2425,13 @@ pub fn iterate(self: *App) !bool {
     const view_proj = Camera.projection(settings.fov_deg, aspect).mul(view.view());
     const eye_block = [3]i32{ @intFromFloat(@floor(view.position[0])), @intFromFloat(@floor(view.position[1])), @intFromFloat(@floor(view.position[2])) };
     const underwater = world.isWater(eye_block[0], eye_block[1], eye_block[2]);
+    const cut = if (menu.screen == .title) Cutaway{} else self.cutaway();
     self.voxel.setScene(frame_index, sceneUniforms(
         &drawn,
         view_proj,
         underwater,
         &self.pack_style,
+        cut.uniforms(),
     ));
 
     // overlays: dropped items and shades, the crack on the block being broken, the HUD
@@ -2673,7 +2700,7 @@ pub fn iterate(self: *App) !bool {
         build_pyramid or ink_on,
     );
 
-    self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .solid);
+    self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .solid, cut.slope > 0);
     self.voxel.drawBatch(cmd, solid_draws);
     self.gpu_timer.mark(cmd, frame_index, .world);
     self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .world, items_range);
@@ -2686,7 +2713,7 @@ pub fn iterate(self: *App) !bool {
         aspect,
     );
     // blended last, over the sky too
-    self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .translucent);
+    self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .translucent, false);
     self.voxel.drawBatch(cmd, translucent_draws);
     if (order_marks) |marks| {
         self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .xray, marks.faint);
@@ -4343,13 +4370,14 @@ fn sceneUniforms(
     view_proj: math.Mat4,
     underwater: bool,
     pack: *const texture_pack.Style,
+    cut: Cutaway.Uniforms,
 ) VoxelPipeline.Scene {
     const sun_dir = math.fromDirection(settings.sunAzimuth(), settings.sunElevation());
     const fog = settings.fogRange() orelse .{ 0, 0 };
     const sky = skyBrightness(settings);
     const ambient = settings.ambient_intensity * ambientBrightness(settings);
     if (underwater) {
-        var scene = sceneUniforms(settings, view_proj, false, pack);
+        var scene = sceneUniforms(settings, view_proj, false, pack, cut);
         scene.fog_color = .{ underwater_fog_color[0] * sky, underwater_fog_color[1] * sky, underwater_fog_color[2] * sky, 1 };
         scene.params[0] = 0;
         scene.params[1] = underwater_fog_end;
@@ -4372,6 +4400,9 @@ fn sceneUniforms(
         },
         .toon = .{ @floatFromInt(pack.light_bands), @floatFromInt(pack.span), 0, 0 },
         .spanning = pack.spanning,
+        .cut_axis = cut.cut_axis,
+        .cut_from = cut.cut_from,
+        .cut_floor = cut.cut_floor,
     };
 }
 
