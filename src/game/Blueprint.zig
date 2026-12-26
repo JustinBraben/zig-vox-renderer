@@ -7,6 +7,8 @@
 //! `Place` or both, for a block to dig and then another to put there; and a `Blocked`
 //! when that couldn't be done. This keeps the entity of each by its position.
 //!
+//! When the player runs out of a block, they take more from the chests nearby.
+//!
 //! A part of the plan or of the world can be copied (`copyFrom`), turned and planned
 //! again elsewhere (`stamp`).
 //!
@@ -21,6 +23,7 @@ const BlockId = @import("../world.zig").BlockId;
 const Game = @import("Game.zig");
 const Orders = @import("Orders.zig");
 const Containers = @import("Containers.zig");
+const pathfind = @import("pathfind.zig");
 const ItemId = @import("item.zig").ItemId;
 const math = @import("../math.zig");
 const entities = @import("entities.zig");
@@ -65,10 +68,23 @@ map: std.AutoHashMapUnmanaged([3]i32, Entity) = .empty,
 building: bool = false,
 /// what was last copied, kept until something else is
 copy: Copy = .{},
+/// chests found not to have something, since the building began
+empty: std.ArrayList(Empty) = .empty,
+/// whether the game knows what is in the chests. In a joined game only the host does, so
+/// the player goes and looks
+knows_chests: bool = true,
+
+/// how far from the player chests are looked for (blocks, any way)
+const chest_distance = 16;
+/// the most taken out of a chest at once: two stacks, so other things fit too
+const max_taken = 128;
+
+const Empty = struct { cell: [3]i32, item: ItemId };
 
 pub fn deinit(self: *Blueprint, allocator: std.mem.Allocator) void {
     self.map.deinit(allocator);
     self.copy.parts.deinit(allocator);
+    self.empty.deinit(allocator);
 }
 
 pub fn clear(self: *Blueprint, registry: *Registry) void {
@@ -156,15 +172,41 @@ fn block(registry: *Registry, e: Entity) !void {
 /// Starts building, trying again what couldn't be placed; or pauses it.
 pub fn toggleBuilding(self: *Blueprint, registry: *Registry) void {
     self.building = !self.building and self.count() > 0;
-    if (self.building) registry.storage(Blocked).clear();
+    if (!self.building) return;
+    registry.storage(Blocked).clear();
+    self.empty.clearRetainingCapacity();
 }
 
 /// The next block for the player to dig or place. All the digging comes first, from the
 /// top down; then the lowest, then the nearest, of the blocks to place with something to
-/// attach to. Null when there is none, which ends the building; what's left is
-/// `Blocked`. What is done already is taken off the plan. The plan is that of `game`.
+/// attach to, or a chest to take it from when it isn't carried. Null when there is none,
+/// which ends the building; what's left is `Blocked`. What is done already is taken off
+/// the plan. The plan is that of `game`.
 pub fn next(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order {
+    const registry = &game.registry;
     if (try self.nextClear(world, game)) |cell| return .{ .dig = cell };
+    while (try self.nextPlace(world, game)) |place| {
+        const inventory = &game.seatConst().inventory;
+        if (inventory.countOf(place.item) > 0) return .{ .place = place };
+        if (self.chestWith(world, game, place.item)) |cell| return .{ .take = .{
+            .cell = cell,
+            .item = place.item,
+            .count = if (game.seatConst().mode == .creative)
+                1
+            else
+                @min(needed(registry, place.item), max_taken),
+        } };
+        var it = registry.view(.{Place});
+        while (it.next()) |e| if (it.get(Place, e).item == place.item) try block(registry, e);
+    }
+    self.building = false;
+    var left = registry.view(.{Planned});
+    while (left.next()) |e| try block(registry, e);
+    return null;
+}
+
+/// The next block to place, whether or not it's carried.
+fn nextPlace(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order.Place {
     const registry = &game.registry;
     const pos = game.bodyConst().motion.position;
     var best: ?Orders.Order.Place = null;
@@ -180,8 +222,8 @@ pub fn next(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order {
         }
         if (registry.has(Blocked, e)) continue;
         switch (game.checkBuild(world, cell, item)) {
-            .ok, .too_far, .in_player => {},
-            .occupied, .no_item => {
+            .ok, .too_far, .in_player, .no_item => {},
+            .occupied => {
                 try block(registry, e);
                 continue;
             },
@@ -193,11 +235,71 @@ pub fn next(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order {
         best = .{ .cell = cell, .item = item, .planned = true };
         best_distance = distance;
     }
-    if (best) |place| return .{ .place = place };
-    self.building = false;
-    var left = registry.view(.{Planned});
-    while (left.next()) |e| try block(registry, e);
-    return null;
+    return best;
+}
+
+/// How many of `item` the plan still takes.
+fn needed(registry: *const Registry, item: ItemId) u16 {
+    var n: u16 = 0;
+    for (registry.storageConst(Place).values.items) |place| {
+        if (place.item == item) n += 1;
+    }
+    return n;
+}
+
+/// The nearest chest near the player that has `item`, or, in a joined game, may.
+fn chestWith(self: *const Blueprint, world: anytype, game: *const Game, item: ItemId) ?[3]i32 {
+    const feet = pathfind.cellAt(game.bodyConst().motion.position);
+    var best: ?[3]i32 = null;
+    var best_distance: f64 = std.math.inf(f64);
+    if (self.knows_chests) {
+        var it = game.containers.map.iterator();
+        while (it.next()) |entry| {
+            const cell = entry.key_ptr.*;
+            for (cell, feet) |a, b| {
+                if (@abs(@as(i64, a) - b) > chest_distance) break;
+            } else self.nearerChest(world, game, item, cell, &best, &best_distance);
+        }
+        return best;
+    }
+    const side = 2 * chest_distance + 1;
+    for (0..side) |x| for (0..side) |y| for (0..side) |z| {
+        const from: @Vector(3, i32) = @intCast(@Vector(3, usize){ x, y, z });
+        const cell = from + @as(@Vector(3, i32), feet) - @as(@Vector(3, i32), @splat(chest_distance));
+        self.nearerChest(world, game, item, cell, &best, &best_distance);
+    };
+    return best;
+}
+
+/// Makes the chest at `cell` the `best` one for `item`, if it's one, nearer, and not
+/// known to have none.
+fn nearerChest(
+    self: *const Blueprint,
+    world: anytype,
+    game: *const Game,
+    item: ItemId,
+    cell: [3]i32,
+    best: *?[3]i32,
+    best_distance: *f64,
+) void {
+    if (world.getBlock(cell[0], cell[1], cell[2]) != .chest) return;
+    const distance = Game.cellDistance(game.bodyConst().motion.position, cell);
+    if (distance > best_distance.*) return;
+    if (distance == best_distance.*) {
+        if (best.*) |b| if (!std.mem.lessThan(i32, &cell, &b)) return;
+    }
+    for (self.empty.items) |e| {
+        if (e.item == item and std.meta.eql(e.cell, cell)) return;
+    }
+    if (self.knows_chests) {
+        const e = game.containers.get(cell) orelse return;
+        const chest = game.registry.storageConst(Containers.Chest).getConst(e) orelse return;
+        for (chest.slots) |slot| {
+            if (slot.count > 0 and slot.item == item) break;
+        } else return;
+    }
+    best.* = cell;
+    best_distance.* = distance;
 }
 
 /// The next block to dig: the highest, then the nearest.
@@ -245,21 +347,29 @@ fn before(a: [3]i32, a_distance: f64, b: [3]i32, b_distance: f64) bool {
     return std.mem.lessThan(i32, &a, &b);
 }
 
-/// An order to dig `cell` ended. It may not be from `next`; then this changes nothing,
-/// unless the plan was to dig there too.
-pub fn dug(self: *Blueprint, registry: *Registry, cell: [3]i32, done: bool) !void {
-    const e = self.get(cell) orelse return;
-    if (!registry.has(Clear, e)) return;
-    if (!done) return block(registry, e);
-    _ = registry.remove(Clear, e);
-    self.drop(registry, e);
-}
-
-/// An order from `next` to place a block ended: it's there, or couldn't be.
-pub fn ended(self: *Blueprint, registry: *Registry, cell: [3]i32, done: bool) !void {
-    if (done) {
-        _ = self.remove(registry, cell);
-    } else if (self.get(cell)) |e| try block(registry, e);
+/// The order `was` ended, done or not: takes what's done off the plan, and marks what
+/// couldn't be. It may not be from `next`; then this changes nothing, unless the plan was
+/// to dig there too.
+pub fn ended(self: *Blueprint, registry: *Registry, was: Orders.Order, done: bool) !void {
+    const e = self.get(was.target());
+    switch (was) {
+        .walk => {},
+        .dig => {
+            const marked = e orelse return;
+            if (!registry.has(Clear, marked)) return;
+            if (!done) return block(registry, marked);
+            _ = registry.remove(Clear, marked);
+            self.drop(registry, marked);
+        },
+        .place => |p| {
+            if (!p.planned) return;
+            if (!done) return block(registry, e orelse return);
+            _ = self.remove(registry, p.cell);
+        },
+        .take => |t| if (!done) {
+            try self.empty.append(registry.allocator, .{ .cell = t.cell, .item = t.item });
+        },
+    }
 }
 
 /// How many of one block the plan takes.
@@ -826,7 +936,7 @@ test "the lowest and nearest block with support comes first" {
         const order = (try plan.next(&world, &game)).?;
         try testing.expectEqual(want, order.place.cell);
         try world.setBlock(want[0], want[1], want[2], .planks);
-        try plan.ended(reg, want, true);
+        try plan.ended(reg, order, true);
     }
     try testing.expectEqual(null, try plan.next(&world, &game));
     try testing.expect(!plan.building);
@@ -868,7 +978,7 @@ test "the player builds a small hut from their inventory" {
         try testing.expect(orders.add(order));
         const done = try Orders.playOrders(&orders, &world, &game, 30);
         built += done;
-        try plan.ended(reg, order.place.cell, done == 1);
+        try plan.ended(reg, order, done == 1);
     }
     try testing.expectEqual(total, built);
     try testing.expectEqual(0, plan.count());
@@ -1032,14 +1142,11 @@ test "the ground is cleared from the top down before anything is placed" {
                 try testing.expect(places == 0 and cell[1] <= last_y);
                 last_y = cell[1];
                 digs += 1;
-                try plan.dug(reg, cell, done);
             },
-            .place => |p| {
-                places += 1;
-                try plan.ended(reg, p.cell, done);
-            },
-            .walk => unreachable,
+            .place => places += 1,
+            .walk, .take => unreachable,
         }
+        try plan.ended(reg, order, done);
     }
     try testing.expectEqual(17, digs);
     try testing.expectEqual(3, places);
@@ -1047,4 +1154,48 @@ test "the ground is cleared from the top down before anything is placed" {
     try testing.expectEqual(.chest, world.getBlock(4, 0, 0).?);
     try testing.expectEqual(.planks, world.getBlock(5, 0, 1).?);
     try testing.expectEqual(.air, world.getBlock(6, 0, 2).?);
+}
+
+/// Builds the plan the way App does, for `seconds` at most.
+fn buildAll(world: *TestWorld, game: *Game, seconds: f64) !void {
+    const plan = &game.blueprint;
+    if (!plan.building) plan.toggleBuilding(&game.registry);
+    var orders: Orders = .{};
+    var left = seconds;
+    while (left > 0) : (left -= 1) {
+        const order = try plan.next(world, game) orelse return;
+        try testing.expect(orders.add(order));
+        const done = try Orders.playOrders(&orders, world, game, 30);
+        try testing.expectEqual(0, orders.len);
+        try plan.ended(&game.registry, order, done == 1);
+    }
+    return error.TookTooLong;
+}
+
+test "what the player runs out of comes from the chests nearby" {
+    for ([_]bool{ true, false }) |knows_chests| {
+        var world: TestWorld = .{};
+        defer world.deinit();
+        var game = try testGame();
+        defer game.deinit();
+        const reg = &game.registry;
+        const plan = &game.blueprint;
+        plan.knows_chests = knows_chests;
+        game.seat().inventory.slots[0] = .of(.planks, 2);
+        // the nearest is empty, the next has some, and the last is too far away
+        const chests = [_][3]i32{ .{ -3, 0, 0 }, .{ -7, 0, 2 }, .{ -30, 0, 0 } };
+        for (chests, [_]u8{ 0, 2, 60 }) |cell, n| {
+            try world.setBlock(cell[0], cell[1], cell[2], .chest);
+            try game.containers.create(reg, cell, .chest);
+            const slots = Containers.slots(reg, game.containers.get(cell).?);
+            if (n > 0) slots[5] = .of(.planks, n);
+        }
+        for (0..6) |z| _ = try plan.put(reg, .{ 3, 0, @intCast(z) }, .planks);
+        _ = try plan.put(reg, .{ 4, 0, 0 }, .glass);
+        try buildAll(&world, &game, 60);
+        // two carried and two from the chest; the rest and the glass are left
+        try testing.expectEqual(3, plan.count());
+        try testing.expectEqual(3, reg.len(Blocked));
+        try testing.expectEqual(0, game.seat().inventory.countOf(.planks));
+    }
 }

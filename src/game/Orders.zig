@@ -1,5 +1,6 @@
 //! What the player was told to do in the third-person camera: places to walk to, blocks
-//! to break and blocks to place, done one at a time, in order.
+//! to break, blocks to place and, for the blueprint, things to take out of chests, done
+//! one at a time, in order.
 //!
 //! The player finds their way with a `Route`, a component of theirs while they go
 //! somewhere.
@@ -36,6 +37,8 @@ const press_seconds = 0.2;
 const pause_seconds = 0.18;
 /// how long the player tries to get out of the way of a block
 const step_out_seconds = 1.5;
+/// how long the host of a joined game has to answer that something was taken
+const answer_seconds = 1.0;
 /// how often breaking one block may be interrupted before giving up on it
 const max_interruptions = 5;
 /// slower than this (blocks per second, level) is standing still
@@ -48,6 +51,8 @@ pub const Order = union(enum) {
     walk: [3]i32,
     dig: [3]i32,
     place: Place,
+    /// for the blueprint
+    take: Command.Take,
 
     pub const Place = struct {
         cell: [3]i32,
@@ -61,6 +66,7 @@ pub const Order = union(enum) {
         return switch (self) {
             .walk, .dig => |cell| cell,
             .place => |p| p.cell,
+            .take => |t| t.cell,
         };
     }
 };
@@ -99,6 +105,8 @@ const Current = struct {
     stepping_out: f64 = 0,
     /// how often the player lost the block they were breaking
     interruptions: u8 = 0,
+    /// how many the player carried before taking more
+    carried: ?u32 = null,
 };
 
 pub fn items(self: *const Orders) []const Order {
@@ -203,6 +211,7 @@ pub fn step(self: *Orders, world: anytype, game: *Game, dt: f64) !Step {
         )) Outcome.going else if (self.current.went.?) Outcome.done else Outcome.failed,
         .dig => |cell| try self.dig(world, game, cell, dt, &out),
         .place => |p| try self.place(world, game, p, dt, &out),
+        .take => |t| try self.take(world, game, t, dt, &out),
     };
     if (outcome == .going) return out;
 
@@ -348,6 +357,32 @@ fn place(
         out.command = .{ .build = .{ .cell = p.cell, .item = p.item } };
         self.current.since_press = 0;
     }
+    return .going;
+}
+
+/// Goes to a chest and takes something out, done once there is more of it carried.
+fn take(
+    self: *Orders,
+    world: anytype,
+    game: *Game,
+    t: Command.Take,
+    dt: f64,
+    out: *Step,
+) !Outcome {
+    const carried = game.seat().inventory.countOf(t.item);
+    if (self.current.carried) |before| {
+        if (carried > before) return .done;
+        self.current.idle += dt;
+        return if (self.current.idle > answer_seconds) .failed else .going;
+    }
+    if (world.getBlock(t.cell[0], t.cell[1], t.cell[2])) |id| if (id != .chest) return .failed;
+    const eye = game.bodyConst().eye(1);
+    if (pathfind.visibleSpot(world, eye, t.cell, Game.block_reach - reach_slack) == null) {
+        return if (try self.approach(world, game, reachGoal(t.cell, true), dt, out)) .going else .failed;
+    }
+    out.look = pathfind.center(t.cell);
+    out.command = .{ .take = t };
+    self.current.carried = carried;
     return .going;
 }
 

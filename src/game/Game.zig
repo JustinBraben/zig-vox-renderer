@@ -553,6 +553,9 @@ pub const Presses = struct {
     /// blocks to place at a spot (`build`)
     builds: [input.TickInput.max_commands]input.Command.Build = undefined,
     build_count: usize = 0,
+    /// what to take out of chests (`take`)
+    takes: [input.TickInput.max_commands]input.Command.Take = undefined,
+    take_count: usize = 0,
     /// the open screen was closed
     closed_screen: bool = false,
 };
@@ -575,6 +578,10 @@ pub fn applyCommands(self: *Game, in: input.TickInput) !Presses {
         .build => |build_at| {
             presses.builds[presses.build_count] = build_at;
             presses.build_count += 1;
+        },
+        .take => |what| {
+            presses.takes[presses.take_count] = what;
+            presses.take_count += 1;
         },
         .select_slot => |slot| if (slot < Inventory.hotbar) {
             self.seat().inventory.selected = slot;
@@ -742,6 +749,9 @@ fn act(
     }
     for (presses.builds[0..presses.build_count]) |b| {
         if (try self.build(world, b.cell, b.item)) events.placed = true;
+    }
+    for (presses.takes[0..presses.take_count]) |t| {
+        if (self.take(world, t.cell, t.item, t.count) > 0) events.picked = true;
     }
     if (pick_target) if (target) |hit| self.pick(hit);
     if (throw_held) try self.throwHeld(forward);
@@ -1101,6 +1111,28 @@ pub fn build(self: *Game, world: anytype, cell: [3]i32, what: ItemId) !bool {
     try self.putBlock(world, cell, what.block().?);
     if (self.seat().mode == .survival) _ = self.seat().inventory.takeOneOf(what);
     return true;
+}
+
+/// Moves up to `count` of `what` from the chest at `cell` into the player's inventory, as
+/// many as fit, if they reach it. Returns how many.
+pub fn take(self: *Game, world: anytype, cell: [3]i32, what: ItemId, count: u32) u32 {
+    if (world.getBlock(cell[0], cell[1], cell[2]) != .chest) return 0;
+    if (cellDistance(self.bodyConst().eye(1), cell) > block_reach) return 0;
+    const entity = self.containers.get(cell) orelse return 0;
+    const chest = self.registry.tryGet(Containers.Chest, entity) orelse return 0;
+    var left = count;
+    for (&chest.slots) |*slot| {
+        if (slot.count == 0 or slot.item != what) continue;
+        var stack = slot.*;
+        stack.count = @intCast(@min(slot.count, left));
+        const moved = stack.count - self.seat().inventory.addStack(stack);
+        slot.count -= moved;
+        if (slot.count == 0) slot.* = .{};
+        left -= moved;
+        // full, or enough
+        if (moved < stack.count or left == 0) break;
+    }
+    return count - left;
 }
 
 /// The block to outline for `use` at `hit`: where the held block would go, or `hit`'s
@@ -2075,6 +2107,44 @@ test "building checks the place, the reach and what's carried" {
     try testing.expectEqual(.planks, world.getBlock(2, 0, 0).?);
     try testing.expectEqual(.air, world.getBlock(9, 0, 0).?);
     try testing.expectEqual(1, game.seat().inventory.slots[30].count);
+}
+
+test "taking from a chest: only what's asked for, what fits and what's in reach" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.setPeaceful(true);
+    game.setMode(.survival);
+    game.seat().inventory = .{};
+    for ([_][3]i32{ .{ 3, 0, 0 }, .{ 9, 0, 0 } }) |cell| {
+        try world.setBlock(cell[0], cell[1], cell[2], .chest);
+        try game.containers.create(&game.registry, cell, .chest);
+        const slots = Containers.slots(&game.registry, game.containers.get(cell).?);
+        slots[4] = .of(.planks, 40);
+        slots[9] = .of(.planks, 40);
+        slots[10] = .of(.glass, 5);
+    }
+    const events = try tickWith(&game, &world, .{}, 0, 60, &.{
+        .{ .take = .{ .cell = .{ 3, 0, 0 }, .item = .planks, .count = 50 } },
+        // too far, and nothing there
+        .{ .take = .{ .cell = .{ 9, 0, 0 }, .item = .planks, .count = 1 } },
+        .{ .take = .{ .cell = .{ 2, 0, 0 }, .item = .planks, .count = 1 } },
+    }, 1);
+    try testing.expect(events.picked);
+    try testing.expectEqual(50, game.seat().inventory.countOf(.planks));
+    try testing.expectEqual(0, game.seat().inventory.countOf(.glass));
+    const slots = Containers.slots(&game.registry, game.containers.get(.{ 3, 0, 0 }).?);
+    try testing.expectEqual(Stack{}, slots[4]);
+    try testing.expectEqual(30, slots[9].count);
+    // no room but on the planks' own stack
+    for (&game.seat().inventory.slots) |*slot| if (slot.count == 0) {
+        slot.* = .of(.dirt, 1);
+    };
+    try testing.expectEqual(0, game.take(&world, .{ 3, 0, 0 }, .glass, 5));
+    try testing.expectEqual(5, slots[10].count);
+    try testing.expectEqual(14, game.take(&world, .{ 3, 0, 0 }, .planks, 30));
+    try testing.expectEqual(16, slots[9].count);
 }
 
 test "tick: survival digs the block looked at while the button is held, by steps" {
