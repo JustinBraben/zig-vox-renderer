@@ -234,8 +234,10 @@ orbit: Orbit,
 /// what the player was told to do in it
 orders: Orders,
 /// the structure planned in it, saved with the world
-/// the rectangle being dragged in blueprint mode
+/// what is being dragged in blueprint mode
 drag: ?Blueprint.Drag,
+/// the shape drags fill
+plan_shape: Blueprint.Shape,
 /// the block picked to plan with; the one in hand when null, or no longer carried
 plan_item: ?ItemId,
 /// where blueprint mode's controls and list were last drawn, and how far the list is
@@ -614,6 +616,7 @@ pub fn init(
     self.orders = .{};
     self.drag = null;
     self.plan_item = null;
+    self.plan_shape = .rectangle;
     self.plan_column = .{};
     self.plan_scroll = 0;
     self.breaking = false;
@@ -2013,7 +2016,11 @@ pub fn iterate(self: *App) !bool {
     }
     // seen from the eye, or in third person from around the player
     self.view = if (self.in_world and menu.screen != .title) self.viewCamera() else camera.*;
-    if (self.drag) |*drag| drag.moveTo(self.view.position, self.mouseRay());
+    if (self.drag) |*drag| {
+        drag.shape = self.plan_shape;
+        drag.equal = modHeld(c.SDL_KMOD_SHIFT);
+        drag.moveTo(self.view.position, self.mouseRay());
+    }
     // the block outline: what the player looks at (in the third-person camera, would look
     // at to break or place where the mouse points), which a shade in front hides
     const look_dir = if (self.orbiting()) blk: {
@@ -3263,6 +3270,9 @@ fn actionPressed(self: *App, action: controls.Action) void {
                 self.game.blueprint.toggleBuilding(&self.game.registry);
             }
         },
+        .blueprint_shape => if (orbit and self.orbit.mode == .blueprint) {
+            self.plan_shape = self.plan_shape.next();
+        },
         .blueprint_help => {
             const settings = &self.settings;
             const shown = if (orbit and self.orbit.mode == .blueprint)
@@ -3439,13 +3449,23 @@ fn drawPlanHud(
         self.mouse,
     );
 
-    var keys: [3][16]u8 = undefined;
+    var keys: [4][16]u8 = undefined;
     const help_key = self.bindings.get(.blueprint_help).name(&keys[2]);
     const removing = if (self.drag) |drag| drag.item == null else modHeld(c.SDL_KMOD_CTRL);
+    const equal = modHeld(c.SDL_KMOD_SHIFT);
+    var shape_buf: [32]u8 = undefined;
     const all_lines = [_]hud.HelpLine{
-        .{ .keys = "Left click", .does = "Place a block" },
-        .{ .keys = "Drag", .does = "Place a line or rectangle" },
+        .{ .keys = "Left click / drag", .does = "Place blocks" },
         .{ .keys = "Ctrl + click / drag", .does = "Remove blocks", .lit = removing },
+        .{
+            .keys = self.bindings.get(.blueprint_shape).name(&keys[3]),
+            .does = std.fmt.bufPrint(
+                &shape_buf,
+                "Shape: {s}",
+                .{self.plan_shape.name(equal)},
+            ) catch "Shape",
+        },
+        .{ .keys = "Shift + drag", .does = "Equal sides", .lit = equal },
         .{ .keys = "1-9 or the row below", .does = "Pick a block" },
         .{
             .keys = self.bindings.get(.build_blueprint).name(&keys[0]),

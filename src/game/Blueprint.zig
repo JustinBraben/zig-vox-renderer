@@ -25,7 +25,7 @@ const Blueprint = @This();
 pub const capacity = 1024;
 /// more kinds of block than there are, for `needs`
 pub const max_kinds = @typeInfo(ItemId).@"enum".field_names.len;
-/// the longest side of a dragged rectangle
+/// the longest side of what is dragged
 pub const max_side = 32;
 
 const magic = "VOXB";
@@ -187,8 +187,50 @@ pub fn needs(registry: *const Registry, buf: []Need) []Need {
     return buf[0..len];
 }
 
-/// The mouse dragged over a plane of blocks: a line or a rectangle to plan, or to take
-/// off the plan.
+/// What a drag fills.
+pub const Shape = enum {
+    rectangle,
+    /// as round as the sides of the drag let it be
+    ellipse,
+    /// from a side at the drag's start to a point at its end: up a wall, a gable
+    triangle,
+
+    pub fn next(self: Shape) Shape {
+        return switch (self) {
+            .rectangle => .ellipse,
+            .ellipse => .triangle,
+            .triangle => .rectangle,
+        };
+    }
+
+    /// What it's called, with sides of the same length or not.
+    pub fn name(self: Shape, equal: bool) []const u8 {
+        return switch (self) {
+            .rectangle => if (equal) "Square" else "Rectangle",
+            .ellipse => if (equal) "Circle" else "Ellipse",
+            .triangle => "Triangle",
+        };
+    }
+
+    /// Whether the block `along` a side `width` blocks long and `up` from the start of
+    /// one `height` long is in it.
+    fn covers(self: Shape, along: i64, width: i64, up: i64, height: i64) bool {
+        // from the middle, in half blocks
+        const x = 2 * along + 1 - width;
+        const y = 2 * up + 1 - height;
+        return switch (self) {
+            .rectangle => true,
+            // its middle goes all the way, however thin it is
+            .ellipse => @abs(x) <= 1 or @abs(y) <= 1 or
+                x * x * height * height + y * y * width * width <= width * width * height * height,
+            // never less than the middle, so that it does come to a point
+            .triangle => @as(i64, @intCast(@abs(x))) * height <= @max(width * (height - up), height),
+        };
+    }
+};
+
+/// The mouse dragged over a plane of blocks: a line or a `Shape` to plan, or to take off
+/// the plan.
 pub const Drag = struct {
     /// what to plan; null takes blocks off
     item: ?ItemId,
@@ -198,6 +240,9 @@ pub const Drag = struct {
     axis: usize,
     /// where the face is on it, so the mouse staying still stays on the same block
     plane: f64,
+    shape: Shape = .rectangle,
+    /// both sides as long as the longer one
+    equal: bool = false,
 
     /// From the block `start`, clicked on the face with `normal`: its own face, or
     /// (`against`) that of the block next to it.
@@ -232,14 +277,36 @@ pub const Drag = struct {
                 self.start[i] + (max_side - 1),
             );
         }
+        if (!self.equal) return;
+        const u, const v = self.sides();
+        const longest = @max(@abs(self.end[u] - self.start[u]), @abs(self.end[v] - self.start[v]));
+        for ([_]usize{ u, v }) |i| {
+            const side: i32 = @intCast(longest);
+            self.end[i] = self.start[i] + if (self.end[i] < self.start[i]) -side else side;
+        }
     }
 
-    /// Whether `cell` is in the rectangle.
+    /// The axes of its two sides. The second is up, but on the ground, where it's z.
+    fn sides(self: Drag) [2]usize {
+        return switch (self.axis) {
+            0 => .{ 2, 1 },
+            1 => .{ 0, 2 },
+            else => .{ 0, 1 },
+        };
+    }
+
+    /// Whether `cell` is in the shape.
     pub fn covers(self: Drag, cell: [3]i32) bool {
         for (cell, self.start, self.end) |v, a, b| {
             if (v < @min(a, b) or v > @max(a, b)) return false;
         }
-        return true;
+        const u, const v = self.sides();
+        return self.shape.covers(
+            @abs(cell[u] - self.start[u]),
+            @abs(self.end[u] - self.start[u]) + 1,
+            @abs(cell[v] - self.start[v]),
+            @abs(self.end[v] - self.start[v]) + 1,
+        );
     }
 
     pub fn cells(self: Drag) Cells {
@@ -250,6 +317,7 @@ pub const Drag = struct {
         }
         it.at = it.min;
         it.over = false;
+        it.drag = self;
         return it;
     }
 
@@ -258,8 +326,14 @@ pub const Drag = struct {
         max: [3]i32,
         at: [3]i32,
         over: bool,
+        drag: Drag,
 
         pub fn next(self: *Cells) ?[3]i32 {
+            while (self.nextInBox()) |cell| if (self.drag.covers(cell)) return cell;
+            return null;
+        }
+
+        fn nextInBox(self: *Cells) ?[3]i32 {
             if (self.over) return null;
             const cell = self.at;
             for (0..3) |i| {
@@ -386,6 +460,71 @@ test "dragging over the ground plans a rectangle, and taking it off again" {
     try testing.expectEqual(8, drag.plane);
     drag.moveTo(.{ 0, 3.5, 2.5 }, .{ 1, 0, 0 });
     try testing.expectEqual([3]i32{ 7, 3, 2 }, drag.end);
+}
+
+/// The rows of a drag of `shape` over `width` by `height` blocks of ground, '#' where it
+/// is, the start's first.
+fn drawn(buf: []u8, shape: Shape, width: i32, height: i32) []const u8 {
+    var drag: Drag = .init(.planks, .{ 0, 0, 0 }, .{ 0, 1, 0 }, true);
+    drag.shape = shape;
+    drag.end = .{ width - 1, 0, height - 1 };
+    var len: usize = 0;
+    for (0..@intCast(height)) |z| {
+        for (0..@intCast(width)) |x| {
+            buf[len] = if (drag.covers(.{ @intCast(x), 0, @intCast(z) })) '#' else '.';
+            len += 1;
+        }
+        buf[len] = '\n';
+        len += 1;
+    }
+    return buf[0 .. len - 1];
+}
+
+test "the shapes of a drag" {
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings(
+        \\.###.
+        \\#####
+        \\#####
+        \\#####
+        \\.###.
+    , drawn(&buf, .ellipse, 5, 5));
+    try testing.expectEqualStrings(
+        \\.######.
+        \\########
+        \\########
+        \\.######.
+    , drawn(&buf, .ellipse, 8, 4));
+    try testing.expectEqualStrings(
+        \\#####
+        \\.###.
+        \\..#..
+    , drawn(&buf, .triangle, 5, 3));
+    // no row is empty, however steep
+    for ([_]Shape{ .rectangle, .ellipse, .triangle }) |shape| {
+        for (1..9) |width| for (1..13) |height| {
+            var rows = std.mem.splitScalar(
+                u8,
+                drawn(&buf, shape, @intCast(width), @intCast(height)),
+                '\n',
+            );
+            while (rows.next()) |row| try testing.expect(std.mem.indexOfScalar(u8, row, '#') != null);
+        };
+    }
+}
+
+test "a gable goes up a wall, whichever way it's dragged, and equal sides are" {
+    var drag: Drag = .init(.planks, .{ 7, 0, 4 }, .{ -1, 0, 0 }, true);
+    drag.shape = .triangle;
+    drag.moveTo(.{ 0, 2.5, 0.5 }, .{ 1, 0, 0 });
+    try testing.expectEqual([3]i32{ 7, 2, 0 }, drag.end);
+    try testing.expect(drag.covers(.{ 7, 0, 0 }) and drag.covers(.{ 7, 0, 4 }));
+    try testing.expect(drag.covers(.{ 7, 2, 2 }));
+    try testing.expect(!drag.covers(.{ 7, 2, 0 }) and !drag.covers(.{ 7, 2, 4 }));
+    // the longer side counts, each the way it was dragged
+    drag.equal = true;
+    drag.moveTo(.{ 0, 2.5, 0.5 }, .{ 1, 0, 0 });
+    try testing.expectEqual([3]i32{ 7, 4, 0 }, drag.end);
 }
 
 test "the plan holds only so many blocks" {
