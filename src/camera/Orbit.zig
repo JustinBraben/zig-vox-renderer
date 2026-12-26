@@ -23,9 +23,11 @@ const Orbit = @This();
 
 pub const min_distance = 4.0;
 pub const max_distance = 48.0;
-/// how far (blocks, level, and up) an unlocked camera may go from the player, as the
-/// terrain loads around them
-pub const max_pan = 64.0;
+/// how far (blocks, level) an unlocked camera may go from the player; the terrain loads
+/// around it
+pub const max_pan = 1024.0;
+/// how far up it may go over the player
+const max_rise = 64.0;
 /// how far up and down the ground and a ceiling are looked for, in blocks
 const search = 64;
 /// what an unlocked focus in a cave goes up over, in blocks; higher walls stop it
@@ -131,6 +133,11 @@ pub fn update(self: *Orbit, world: anytype, eye: Pos, pan: Vec3, dt: f32) void {
             self.focus[0] = eye[0] + off[0] * max_pan / away;
             self.focus[2] = eye[2] + off[2] * max_pan / away;
         }
+        // it waits for the terrain to load, or it could end up inside a hill
+        if (columnLoaded(world, from) and !columnLoaded(world, self.focus)) {
+            self.focus[0] = from[0];
+            self.focus[2] = from[2];
+        }
         const y = self.focus[1];
         // from the open it goes over a hill; in a cave, a wall stops it
         if (was_free and !self.climbing and solidAt(world, self.focus)) {
@@ -150,7 +157,7 @@ pub fn update(self: *Orbit, world: anytype, eye: Pos, pan: Vec3, dt: f32) void {
                 std.math.inf(f64)
             else
                 ceilingAbove(world, self.focus);
-            const highest = @min(eye[1] + max_pan, ceiling - clearance);
+            const highest = @min(eye[1] + max_rise, ceiling - clearance);
             self.height = @max(y, @min(y + pan[1] * speed * dt, highest));
             self.focus[1] = self.height;
         } else if (pan[1] < 0 and y > lowest) {
@@ -207,6 +214,15 @@ fn groundBelow(world: anytype, p: Pos) f64 {
         y -= 1;
     }
     return @floatFromInt(y);
+}
+
+/// Whether the terrain at `p` is loaded, whatever its height.
+fn columnLoaded(world: anytype, p: Pos) bool {
+    return world.getBlock(
+        @intFromFloat(@floor(p[0])),
+        0,
+        @intFromFloat(@floor(p[2])),
+    ) != null;
 }
 
 fn solidAt(world: anytype, p: Pos) bool {
@@ -358,6 +374,31 @@ test "keys move the camera only while it is unlocked" {
     try testing.expectEqual(eye, orbit.focus);
 }
 
+/// Flat ground, loaded up to x = 40 only.
+const EdgeWorld = struct {
+    pub fn getBlock(_: EdgeWorld, x: i32, y: i32, _: i32) ?BlockId {
+        if (x >= 40) return null;
+        return if (y < 0) .stone else .air;
+    }
+
+    pub fn isSolid(self: EdgeWorld, x: i32, y: i32, z: i32) bool {
+        return (self.getBlock(x, y, z) orelse return false).isSolid();
+    }
+};
+
+test "an unlocked camera waits where the terrain isn't loaded" {
+    const eye: Pos = .{ 0.5, Player.eye_height, 0.5 };
+    var orbit: Orbit = .{ .focus = eye, .height = eye[1], .locked = false };
+    for (0..300) |_| orbit.update(EdgeWorld{}, eye, .{ 1, 0, 0 }, 0.02);
+    try testing.expect(orbit.focus[0] > 38 and orbit.focus[0] < 40);
+    // back again, or on when it isn't loaded where it is either
+    orbit.update(EdgeWorld{}, eye, .{ -1, 0, 0 }, 0.1);
+    try testing.expect(orbit.focus[0] < 38.5);
+    orbit.focus[0] = 50;
+    orbit.update(EdgeWorld{}, eye, .{ 1, 0, 0 }, 0.1);
+    try testing.expect(orbit.focus[0] > 51);
+}
+
 /// Ground below y = 0, with a cave 30 deep that is open to the sky for x in 10..20, a
 /// hill 12 high for x in 30..40 with a cave from y = 2 to 6 for x in 32..38, a tree 8 high at
 /// x = 50, and a ceiling at y = 10 from x = 60 on.
@@ -434,7 +475,7 @@ test "an unlocked camera moves up and down, to the ground, a ceiling and its lim
     runFor(&orbit, .{ 0, 0, 0 }, 2);
     try testing.expectApproxEqAbs(there, orbit.focus[1], 1e-6);
     runFor(&orbit, .{ 0, 1, 0 }, 20);
-    try testing.expectApproxEqAbs(hill_eye[1] + max_pan, orbit.focus[1], 1e-3);
+    try testing.expectApproxEqAbs(hill_eye[1] + max_rise, orbit.focus[1], 1e-3);
     runFor(&orbit, .{ 0, -1, 0 }, 20);
     try testing.expectApproxEqAbs(Player.eye_height, orbit.focus[1], 1e-3);
     // into the cave through its opening

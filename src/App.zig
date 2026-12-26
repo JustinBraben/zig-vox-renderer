@@ -1026,6 +1026,16 @@ fn orbiting(self: *const App) bool {
     return self.settings.camera_view == .orbit and !self.worldOnly() and self.record == null;
 }
 
+/// Whether an unlocked camera may be away from the player.
+fn panning(self: *const App) bool {
+    return self.orbiting() and !self.orbit.locked and self.in_world;
+}
+
+/// Where the terrain loads around: the player, or what an unlocked camera looks at.
+fn streamCenter(self: *const App) @Vector(3, f64) {
+    return if (self.panning()) self.orbit.focus else self.camera.position;
+}
+
 /// What the mouse points at in the last frame's picture.
 const Pointed = struct {
     /// the spot on it, just inside a block; far away in that direction with nothing there
@@ -2220,14 +2230,26 @@ pub fn iterate(self: *App) !bool {
             session.placeMirrors(game, @min(dt_ms, 250) / 1000);
         }
     }
-    // a host keeps the ground under the joined players loaded, wherever they are
+    // the terrain loads around here; the ground under the player stays loaded too when
+    // an unlocked camera is elsewhere, and on a host that under the joined players
+    const stream_center = self.streamCenter();
     {
-        var kept_buf: [net.protocol.max_clients]Area = undefined;
-        const kept = if (self.session) |session|
-            session.playerAreas(game, self.stepArea(), &kept_buf)
-        else
-            kept_buf[0..0];
-        _ = try world.keepAreas(kept, kept_chunks_per_frame);
+        var kept_buf: [net.protocol.max_clients + 1]Area = undefined;
+        var kept: usize = 0;
+        if (self.panning()) {
+            const size = self.stepArea();
+            kept_buf[0] = .around(
+                game.bodyConst().motion.position,
+                size.radius,
+                size.min_y,
+                size.max_y,
+            );
+            kept = 1;
+        }
+        if (self.session) |session| {
+            kept += session.playerAreas(game, self.stepArea(), kept_buf[kept..]).len;
+        }
+        _ = try world.keepAreas(kept_buf[0..kept], kept_chunks_per_frame);
     }
 
     const budgets: LoadSpeed.Budgets = if (settings.load_auto) self.load_speed.budgets() else .{
@@ -2251,9 +2273,9 @@ pub fn iterate(self: *App) !bool {
     world.setFastLeaves(settings.fast_leaves);
     // a world being joined waits for all of its edited chunks
     const loading = if (self.session) |session| session.isJoining() else false;
-    if (!loading) try world.update(&self.arena, camera.position, world_config, self.frame_counter);
+    if (!loading) try world.update(&self.arena, stream_center, world_config, self.frame_counter);
     if (loading) {} else if (settings.lod_enabled) {
-        try self.lod.update(&self.arena, world, camera.position, world_config, .{
+        try self.lod.update(&self.arena, world, stream_center, world_config, .{
             .max_level = @intCast(settings.lod_levels),
             .root_radius = settings.lod_root_radius,
             .split_dist = settings.lod_split_dist,
@@ -2263,7 +2285,7 @@ pub fn iterate(self: *App) !bool {
         try self.lod.clear(&self.arena, self.frame_counter);
     }
     if (!loading) {
-        try self.fitView(camera.position);
+        try self.fitView(stream_center);
         self.updateLoading(world_config, now_ns);
         if (settings.load_auto) self.load_speed.update(.{
             .cost_ms = world.stats.update_ms + if (settings.lod_enabled) self.lod.stats.update_ms else 0,
@@ -2499,6 +2521,7 @@ pub fn iterate(self: *App) !bool {
     // near to far, so the chunks fill the depth buffer before the distant terrain
     world.draw(
         &self.voxel,
+        if (self.panning()) stream_center else view.position,
         view.position,
         if (gpu_cull) null else frustum,
         world_config,
@@ -3794,6 +3817,8 @@ fn updateLoading(self: *App, world_config: World.Config, now_ns: i128) void {
     else
         true;
     self.last_column = column;
+    // back to the player, so that the terrain there loads
+    if (jumped) self.orbit.locked = true;
     const near = self.world.nearProgress(camera_pos, loading_radius, world_config);
     if (jumped and !near.done()) self.loading = .{
         .start_ns = now_ns,
