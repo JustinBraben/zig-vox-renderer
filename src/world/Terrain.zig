@@ -608,7 +608,8 @@ fn treeInCell(self: Terrain, cx: i32, cz: i32, spheres: ?[]const Sphere) ?Tree {
         .base = surface + 1,
         .height = switch (kind) {
             .oak => 4 + @min(extra, 2),
-            .spruce, .palm, .bamboo => 6 + extra,
+            .spruce, .palm => 6 + extra,
+            .bamboo => 8 + extra,
         },
         .kind = kind,
     };
@@ -674,13 +675,13 @@ fn treeBlock(self: Terrain, t: Tree, x: i32, y: i32, z: i32) ?BlockId {
 }
 
 /// The block bamboo `t` puts at (`dx`, y, `dz`) from its middle, if any: a clump of
-/// stalks, one in the middle and some around it, each up to two blocks shorter. They go
+/// stalks, one in the middle and some around it, each up to four blocks shorter. They go
 /// down to the ground, which may be lower there.
 fn bambooBlock(self: Terrain, t: Tree, dx: i32, y: i32, dz: i32) ?BlockId {
     if (@abs(dx) > 1 or @abs(dz) > 1 or y < t.bottom()) return null;
     const h = self.hash(t.x + dx, t.z + dz, 6);
     if ((dx != 0 or dz != 0) and h % 5 >= 2) return null;
-    return if (y <= t.top() - @as(i32, @intCast((h >> 8) % 3))) .bamboo else null;
+    return if (y <= t.top() - @as(i32, @intCast((h >> 8) % 5))) .bamboo else null;
 }
 
 /// The block palm `t` puts at (`dx`, y, `dz`) from its trunk column, if any: a trunk

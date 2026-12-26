@@ -145,7 +145,7 @@ The right tool breaks blocks faster: a pickaxe for stone and ores, an axe for wo
 Large regions of the world have their own climate, and with it their own land:
 
 - **Plains:** rolling grassland with oak forests, spruces on higher ground, tall grass and patches of flowers. Everywhere no other biome claims.
-- **Tropical coast:** in hot, humid places by the sea. Broad white beaches backed by groves of leaning palms, shallow lagoons and tidal pools over sand with sandbars and islets, and lush grass inland with stands of bamboo, which makes scaffolds. Palm logs make planks like other logs.
+- **Tropical coast:** in hot, humid places by the sea. Broad white beaches backed by groves of leaning palms, shallow lagoons and tidal pools over sand with sandbars and islets, and lush grass inland with stands of bamboo, which makes scaffolds. Bamboo is a thin stalk in the middle of its block: you can slip between two of them, and click past them. Palm logs make planks like other logs.
 - **Mountains:** ranges that rise out of any of the others, with cliffs, a treeline, scree and snow.
 
 Biomes fade into each other, so their borders never form cliffs. The Stats section of the debug window shows the biome you're in. To find one, use `/locate biome` (see Commands), or pick it under Travel to in the debug window's Stats and press Go to be taken there.
@@ -301,7 +301,8 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | Texture packs: pick a cel-shaded default, and tune the ink lines in game | |
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | ukiyo_e: a test scene with stone, grass, water, an ore and a machine, to check near, mid and far (see [the art direction](docs/art/ukiyo_e.md)) | |
-| [ ] | Leaves decay when no log is near (uses the ecs `Scheduler`) | |
+| [ ] | Things that grow and die over time, with the ecs `Scheduler`: leaves decay when no log is near, bamboo and trees grow | |
+| [ ] | Bamboo: cutting a stalk drops everything above it | |
 | [ ] | Shades: dumb down their pathfinding, perhaps smarter the higher the difficulty | |
 | [ ] | Third-person camera: cut away roofs, trees and caves that hide the player | |
 | [ ] | Third-person camera: in caves, hide the parts the player hasn't reached yet, so the view from further away doesn't spoil them | |
