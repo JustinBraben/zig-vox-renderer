@@ -10,7 +10,7 @@ layout(set = 0, binding = 0) uniform Scene {
 
 layout(push_constant) uniform Push {
     vec4 origin; // xyz: block minimum corner relative to the camera, w: mode
-    vec4 params; // xy: crosshair half-size in NDC
+    vec4 params; // xy: crosshair half-size in NDC, or x: the block's width
 } pc;
 
 layout(location = 0) out vec3 v_color;
@@ -30,7 +30,7 @@ void main() {
         int corner = (gl_VertexIndex & 1) == 0 ? edge.x : edge.y;
         vec3 p = vec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1);
         // grow a little around the center so the lines don't z-fight with the faces
-        p = (p - 0.5) * 1.004 + 0.5;
+        p = (p - 0.5) * vec3(pc.params.x, 1.0, pc.params.x) * 1.004 + 0.5;
         gl_Position = scene.view_proj * vec4(pc.origin.xyz + p, 1.0);
         v_color = vec3(0.02);
     } else {

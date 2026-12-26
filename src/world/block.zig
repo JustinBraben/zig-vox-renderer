@@ -50,10 +50,13 @@ pub const BlockId = enum(u8) {
         none,
         /// a full cube that hides whatever is behind it
         opaque_cube,
-        /// fully opaque or fully clear texels (leaves, bamboo), drawn with the opaque blocks
+        /// fully opaque or fully clear texels (leaves), drawn with the opaque blocks
         cutout,
         /// blended, drawn after everything opaque
         translucent,
+        /// a thin upright pole in the middle of the block (`width`), drawn with the opaque
+        /// blocks
+        stalk,
         /// two crossed upright quads (grass, flowers), drawn with the opaque blocks
         plant,
     };
@@ -61,7 +64,8 @@ pub const BlockId = enum(u8) {
     pub fn layer(self: BlockId) Layer {
         return switch (self) {
             .air => .none,
-            .leaves, .palm_fronds, .bamboo, .scaffold => .cutout,
+            .leaves, .palm_fronds, .scaffold => .cutout,
+            .bamboo => .stalk,
             .water, .glass => .translucent,
             .tall_grass, .buttercup, .poppy, .bluebell => .plant,
             else => .opaque_cube,
@@ -91,6 +95,17 @@ pub const BlockId = enum(u8) {
         return self != .air and self != .water and !self.isPlant();
     }
 
+    /// How wide it is, in blocks, around the middle of its cell; as tall as the cell. For
+    /// what is drawn as a block or a stalk, and for what bumps into it.
+    pub fn width(self: BlockId) f32 {
+        return if (self.layer() == .stalk) stalk_width else 1;
+    }
+
+    /// `width` of what blocks movement, 0 for the rest.
+    pub fn solidWidth(self: BlockId) f32 {
+        return if (self.isSolid()) self.width() else 0;
+    }
+
     /// Can be targeted (broken, built against); rays pass through the rest.
     pub fn isTargetable(self: BlockId) bool {
         return self != .air and self != .water;
@@ -100,7 +115,7 @@ pub const BlockId = enum(u8) {
     /// 15 stops it.
     pub fn lightOpacity(self: BlockId) u4 {
         return switch (self.layer()) {
-            .none, .plant => 0,
+            .none, .plant, .stalk => 0,
             .opaque_cube => 15,
             .cutout => 1,
             .translucent => if (self == .water) 1 else 0,
@@ -251,6 +266,10 @@ pub const BlockId = enum(u8) {
         };
     }
 };
+
+/// Of `BlockId.Layer.stalk`, in blocks: whole texels of 16 and of 32, and narrow enough
+/// for the player to get between two of them side by side. voxel.vert has it too.
+pub const stalk_width = 6.0 / 16.0;
 
 /// Tiles of `assets/textures/blocks.png` in atlas order (left to right, 16 per row);
 /// the atlas is generated from this list by tools/gen_textures.zig.

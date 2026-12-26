@@ -389,6 +389,7 @@ pub fn paintTile(style: *const Style, tile: Tile, out: *[tile_size * tile_size]R
             paint(style, tile, @intCast(x), @intCast(y));
     };
     inkTile(style, &px, !icon, out);
+    if (tile == .bamboo_side or tile == .bamboo_top) extendStalk(out, tile == .bamboo_top);
 }
 
 fn isCrack(tile: Tile) bool {
@@ -533,8 +534,8 @@ fn paint(s: *const Style, tile: Tile, x: i32, y: i32) Px {
         .palm_log_top => rings(s, x, y, p.palm_dark, p.wood, p.palm),
         .leaves => leaves(s, x, y, seed),
         .palm_fronds => fronds(s, x, y, seed),
-        .bamboo_side => bambooStalks(s, x, y),
-        .bamboo_top => bambooEnds(s, x, y),
+        .bamboo_side => bambooStalk(s, x, y),
+        .bamboo_top => bambooEnd(s, x, y),
         .scaffold_side => scaffoldFrame(s, x, y),
         .scaffold_top => scaffoldSlats(s, x, y),
         .clay => clay(s, x, y),
@@ -728,32 +729,44 @@ fn bambooColor(p: *const Palette) u24 {
     return mix(p.leaves_light, p.planks, 0.45);
 }
 
-/// Two thick stalks with a gap between them, jointed at heights of their own.
-fn bambooStalks(s: *const Style, x: i32, y: i32) Px {
-    const stalk = @divFloor(x, 16);
-    const across = @mod(x, 16);
-    if (across < 2 or across >= 14) return clear;
-    const v = @mod(y + 9 * stalk, T);
-    const joint = @divFloor(v, 16);
+/// The stalk's part of its tiles: the middle, as wide as the block is.
+const stalk_lo: i32 = (T - stalk_px) / 2;
+const stalk_px: i32 = @intFromFloat(block.stalk_width * Tf);
+
+/// One stalk with a joint in each block.
+fn bambooStalk(s: *const Style, x: i32, y: i32) Px {
+    if (x < stalk_lo or x >= stalk_lo + stalk_px) return clear;
+    const v = @mod(y + 10, T);
     const color = bambooColor(&s.palette);
-    // a pale ring just over each joint
-    const ring = @mod(v, 16) >= 13;
-    return .{
-        .id = @intCast(1 + stalk * 4 + joint * 2 + @intFromBool(ring)),
-        .color = if (ring) mix(color, s.palette.wood, 0.6) else color,
-    };
+    // a pale ring just over the joint
+    if (v >= T - 4) return .{ .id = 2, .color = mix(color, s.palette.wood, 0.6) };
+    return .{ .id = 1, .color = color };
 }
 
-/// The ends of four stalks, hollow.
-fn bambooEnds(s: *const Style, x: i32, y: i32) Px {
-    const dx = @as(f32, @floatFromInt(@mod(x, 16))) - 7.5;
-    const dy = @as(f32, @floatFromInt(@mod(y, 16))) - 7.5;
-    const d = @sqrt(dx * dx + dy * dy);
-    if (d > 6.5) return clear;
-    const id: u32 = @intCast(1 + 2 * (@divFloor(x, 16) + 2 * @divFloor(y, 16)));
+/// The hollow end of the stalk.
+fn bambooEnd(s: *const Style, x: i32, y: i32) Px {
+    const inside = x >= stalk_lo and x < stalk_lo + stalk_px and
+        y >= stalk_lo and y < stalk_lo + stalk_px;
+    if (!inside) return clear;
     const color = bambooColor(&s.palette);
-    if (d < 3) return .{ .id = id + 1, .color = mix(color, s.palette.bark, 0.7), .bevel = false };
-    return .{ .id = id, .color = mix(color, s.palette.wood, 0.4) };
+    const dx = @as(f32, @floatFromInt(x)) - 15.5;
+    const dy = @as(f32, @floatFromInt(y)) - 15.5;
+    if (dx * dx + dy * dy < 9) {
+        return .{ .id = 2, .color = mix(color, s.palette.bark, 0.7), .bevel = false };
+    }
+    return .{ .id = 1, .color = mix(color, s.palette.wood, 0.4) };
+}
+
+/// Goes on with the edge of the stalk beside it (and past its end, with `ends`): nothing
+/// shows it, but then smaller mip levels don't mix gaps into the stalk.
+fn extendStalk(out: *[tile_size * tile_size]Rgba, ends: bool) void {
+    const from = out.*;
+    for (0..tile_size) |y| for (0..tile_size) |x| {
+        const lo: usize = @intCast(stalk_lo);
+        const hi: usize = @intCast(stalk_lo + stalk_px - 1);
+        const at_y = if (ends) std.math.clamp(y, lo, hi) else y;
+        out[y * tile_size + x] = from[at_y * tile_size + std.math.clamp(x, lo, hi)];
+    };
 }
 
 /// Poles at the edges, tied to two rails, and a brace across.
@@ -1022,7 +1035,7 @@ test "every style paints every tile, and block tiles have no holes but the cutou
             if (isIcon(tile) or isCrack(tile)) continue;
             switch (tile) {
                 .leaves, .palm_fronds, .water, .glass => continue,
-                .bamboo_side, .bamboo_top, .scaffold_side, .scaffold_top => continue,
+                .scaffold_side, .scaffold_top => continue,
                 else => {},
             }
             for (out) |px| try std.testing.expectEqual(0xff, px[3]);

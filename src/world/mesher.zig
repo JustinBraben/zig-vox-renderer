@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const Chunk = @import("Chunk.zig");
 const Tile = @import("block.zig").Tile;
 const BlockId = @import("block.zig").BlockId;
+const stalk_width = @import("block.zig").stalk_width;
 
 pub const padded_size = Chunk.size + 2;
 pub const Padded = [padded_size * padded_size * padded_size]BlockId;
@@ -41,7 +42,8 @@ pub fn paddedIndex(x: usize, y: usize, z: usize) usize {
 ///     block light:4, as light.zig packs them
 ///   words[2]: per corner ao:2 (0 = enclosed, 3 = open); then size u:6 v:6, the face's size
 ///     along its `u` and `v` (1 for a block's face; more for distant terrain's runs and
-///     cliffs); flat:1, the block's color with no texture (distant terrain)
+///     cliffs); flat:1, the block's color with no texture (distant terrain); thin:1, pulled
+///     in to `stalk_width` around the block's middle, but for its height
 pub const Quad = extern struct {
     words: [3]u32,
 
@@ -57,6 +59,7 @@ pub const Quad = extern struct {
         ao: [4]u2 = .{ 3, 3, 3, 3 },
         size: [2]u32 = .{ 1, 1 },
         flat: bool = false,
+        thin: bool = false,
     };
 
     pub fn init(f: Fields) Quad {
@@ -74,7 +77,8 @@ pub const Quad = extern struct {
                 @as(u32, @backingInt(f.block)) << block_shift,
             light,
             ao_bits | (f.size[0] & 63) << size_shift | (f.size[1] & 63) << size_shift + 6 |
-                @as(u32, @intFromBool(f.flat)) << flat_shift,
+                @as(u32, @intFromBool(f.flat)) << flat_shift |
+                @as(u32, @intFromBool(f.thin)) << thin_shift,
         } };
     }
 
@@ -107,6 +111,10 @@ pub const Quad = extern struct {
         return self.words[2] >> flat_shift & 1 != 0;
     }
 
+    pub fn thin(self: Quad) bool {
+        return self.words[2] >> thin_shift & 1 != 0;
+    }
+
     pub fn size(self: Quad) [2]u32 {
         return .{ (self.words[2] >> size_shift) & 63, (self.words[2] >> size_shift + 6) & 63 };
     }
@@ -129,7 +137,8 @@ pub const Quad = extern struct {
         return if (self.back()) 3 - i else i +% @intFromBool(self.rotated());
     }
 
-    /// Where vertex `i` is, in mesh units, as voxel.vert puts it.
+    /// Where vertex `i` is, in mesh units, as voxel.vert puts it before pulling in a
+    /// `thin` one.
     pub fn corner(self: Quad, i: u2) [3]u32 {
         const f = self.face();
         const ci = self.cornerIndex(i);
@@ -160,6 +169,7 @@ const solid_shift = 23;
 const block_shift = 24;
 const size_shift = 8;
 const flat_shift = 20;
+const thin_shift = 21;
 /// `words[2]` size bits of a block's face: 1 by 1
 const unit_size: u32 = 1 << size_shift | 1 << size_shift + 6;
 /// `words[1]` of full sky light in every corner, for geometry without light data (distant
@@ -362,6 +372,10 @@ pub fn meshChunk(
                         );
                         continue;
                     },
+                    .stalk => {
+                        try meshStalk(allocator, padded, light, .{ x, y, z }, &out.solid);
+                        continue;
+                    },
                 };
                 const translucent = block.layer() == .translucent;
                 const solid_flag: u32 = @intFromBool(options.fast_leaves and block.layer() == .cutout);
@@ -447,6 +461,34 @@ fn meshPlant(
                 .light = @splat(light),
             }));
         }
+    }
+}
+
+/// Appends the stalk at `at` (padded coordinates) to `list`: its four sides, and its ends
+/// unless it goes on there or something opaque covers them. As for a plant, every corner
+/// gets the light of its own block and no ambient occlusion.
+fn meshStalk(
+    allocator: Allocator,
+    padded: *const Padded,
+    light: *const PaddedLight,
+    at: [3]usize,
+    list: *std.ArrayList(Quad),
+) !void {
+    const block = padded[paddedIndex(at[0], at[1], at[2])];
+    try list.ensureUnusedCapacity(allocator, 6);
+    for (faces, 0..) |face, face_index| {
+        if (face.normal[1] != 0) {
+            const next_y = if (face.normal[1] > 0) at[1] + 1 else at[1] - 1;
+            const next = padded[paddedIndex(at[0], next_y, at[2])];
+            if (next == block or next.isOpaque()) continue;
+        }
+        list.appendAssumeCapacity(.init(.{
+            .pos = .{ @intCast(at[0] - 1), @intCast(at[1] - 1), @intCast(at[2] - 1) },
+            .face = @intCast(face_index),
+            .block = block,
+            .light = @splat(light[paddedIndex(at[0], at[1], at[2])]),
+            .thin = true,
+        }));
     }
 }
 
@@ -726,6 +768,40 @@ test "plants are two double-sided crossed quads that hide nothing" {
     try testing.expectEqual(@as(usize, 2), backs);
 }
 
+test "stalks are thin, join up and hide nothing" {
+    const padded = try emptyVolume();
+    defer testing.allocator.destroy(padded);
+    const light = try testing.allocator.create(PaddedLight);
+    defer testing.allocator.destroy(light);
+    @memset(light, 0);
+    set(padded, 5, 4, 5, .stone);
+    set(padded, 5, 5, 5, .bamboo);
+    set(padded, 5, 6, 5, .bamboo);
+    // side by side they stay apart
+    set(padded, 6, 6, 5, .bamboo);
+    light[paddedIndex(6, 6, 6)] = 0xc3;
+
+    var out: Output = .{};
+    defer out.deinit(testing.allocator);
+    try meshChunk(testing.allocator, padded, light, .{ .fast_leaves = true }, &out);
+    var counts: [2][6]usize = @splat(@splat(0));
+    for (out.solid.items) |q| {
+        const is_stalk = q.block() == .bamboo;
+        try testing.expectEqual(is_stalk, q.thin());
+        try testing.expect(!q.solid());
+        counts[@intFromBool(is_stalk)][q.face()] += 1;
+        if (!is_stalk or !std.mem.eql(u32, &q.pos(), &.{ 5, 5, 5 })) continue;
+        for (0..4) |ci| {
+            try testing.expectEqual(3, q.ao(@intCast(ci)));
+            try testing.expectEqual(12, q.skyLight(@intCast(ci)));
+            try testing.expectEqual(3, q.blockLight(@intCast(ci)));
+        }
+    }
+    try testing.expectEqual([6]usize{ 1, 1, 1, 1, 1, 1 }, counts[0]);
+    // two tops, and one bottom in the air
+    try testing.expectEqual([6]usize{ 3, 3, 2, 1, 3, 3 }, counts[1]);
+}
+
 test "leaves keep the faces between them" {
     const padded = try emptyVolume();
     defer testing.allocator.destroy(padded);
@@ -882,4 +958,6 @@ test "voxel.vert has the mesher's corner tables" {
         std.debug.print("voxel.vert should have, word for word:\n{s}", .{w.buffered()});
         return error.TestUnexpectedResult;
     }
+    const width = std.fmt.comptimePrint("const float stalk_width = {d};\n", .{stalk_width});
+    try testing.expect(std.mem.indexOf(u8, shader, width) != null);
 }

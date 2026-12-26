@@ -184,7 +184,7 @@ pub fn draw(
             if (id.isPlant()) {
                 batch.flat(center, 1.6 * half, age * 1.2, faces.layers[0], faces.colors[2]);
             } else {
-                batch.cube(center, half, age * 1.2, faces.layers, faces.colors);
+                batch.blockCube(id, center, half, age * 1.2, faces.layers, faces.colors);
             }
         } else if (item.stack.item.icon()) |tile| {
             batch.flat(

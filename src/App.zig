@@ -1532,7 +1532,7 @@ fn drawGhost(
             faces.layers[0],
             faces.colors[2],
         );
-    } else batch.cube(at, 0.49, 0, faces.layers, faces.colors);
+    } else batch.blockCube(id, at, 0.49, 0, faces.layers, faces.colors);
 }
 
 /// The marks of `drawOrders`, by how they are drawn.
@@ -1566,7 +1566,8 @@ fn drawOrders(self: *const App, batch: *sprites.Batch, now_ns: i128) OrderMarks 
             self.markDig(batch, cell, strength);
         },
         .place => |p| if (!p.planned) {
-            markers.blockEdges(batch, self.fromView(cellCenter(p.cell)), tint, 0.9);
+            const width = if (p.item.block()) |id| id.width() else 1;
+            markers.blockEdges(batch, self.fromView(cellCenter(p.cell)), width, tint, 0.9);
         },
     };
     if (adding) |cell| self.markDig(batch, cell, adding_strength);
@@ -1602,9 +1603,16 @@ fn markDig(self: *const App, batch: *sprites.Batch, cell: [3]i32, strength: f32)
     const tint = self.settings.order_tint;
     const at = self.fromView(cellCenter(cell));
     const share = strength * self.settings.order_tint_strength;
-    markers.blockTint(batch, at, markers.colorOf(tint, share));
+    const width = self.widthAt(cell);
+    markers.blockTint(batch, at, width, markers.colorOf(tint, share));
     // the edges stay clear on snow and sand, where the tint hardly shows
-    markers.blockEdges(batch, at, tint, @max(0.65, strength));
+    markers.blockEdges(batch, at, width, tint, @max(0.65, strength));
+}
+
+/// `BlockId.width` of the block of the world at `cell`.
+fn widthAt(self: *const App, cell: [3]i32) f32 {
+    const id = self.world.getBlock(cell[0], cell[1], cell[2]) orelse return 1;
+    return id.width();
 }
 
 fn cellCenter(cell: [3]i32) @Vector(3, f64) {
@@ -2302,7 +2310,8 @@ pub fn iterate(self: *App) !bool {
         const center: @Vector(3, f64) = .{ @as(f64, @floatFromInt(crack.block[0])) + 0.5, @as(f64, @floatFromInt(crack.block[1])) + 0.5, @as(f64, @floatFromInt(crack.block[2])) + 0.5 };
         const rel: math.Vec3 = @floatCast(center - view.position);
         // a little larger than the block, so it doesn't z-fight with its faces
-        batch.cube(
+        batch.blockCube(
+            self.world.getBlock(crack.block[0], crack.block[1], crack.block[2]) orelse .stone,
             rel,
             0.502,
             0,
@@ -3709,7 +3718,8 @@ fn outlineBlock(self: *const App, cmd: vk.CommandBuffer, block: [3]i32) void {
         @floatFromInt(block[1]),
         @floatFromInt(block[2]),
     };
-    self.outline.drawBlock(cmd, @as(math.Vec3, @floatCast(corner - self.view.position)));
+    const origin: math.Vec3 = @floatCast(corner - self.view.position);
+    self.outline.drawBlock(cmd, origin, self.widthAt(block));
 }
 
 /// Keys and typing while the command line is open; true if `event` was for it.

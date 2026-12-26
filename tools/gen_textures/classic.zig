@@ -70,23 +70,26 @@ pub fn texel(tile: Tile, x: i32, y: i32) Rgba {
             break :blk shade(BlockId.palm_fronds.color(), f);
         },
         .bamboo_side => blk: {
-            // four stalks side by side with gaps between them, each with its own nodes
-            const stalk = @divFloor(x, 4);
-            const across = @mod(x, 4);
-            if (across == 3) break :blk .{ 0, 0, 0, 0 };
-            const node = @mod(y + 5 * stalk, 8);
-            const f = 0.92 + 0.12 * fbm(seed, x, y, 4) +
-                @as(f32, if (across == 0) 0.12 else if (across == 2) -0.18 else 0) +
-                @as(f32, if (node == 0) -0.35 else if (node == 1) 0.2 else 0);
+            // one stalk, 6 texels wide, lit from the left, with a joint in each block; the
+            // block shows only its middle (`stalk_width`), so beside it the edge goes on
+            const across = std.math.clamp(x, 5, 10) - 5;
+            const node = @mod(y + 5, tile_size);
+            const f = 0.92 + 0.12 * fbm(seed, across, y, 4) +
+                @as(f32, switch (across) {
+                    0 => 0.06,
+                    1, 2 => 0.14,
+                    3 => 0,
+                    4 => -0.1,
+                    else => -0.22,
+                }) + @as(f32, if (node == 0) -0.35 else if (node == 1) 0.22 else 0);
             break :blk shade(BlockId.bamboo.color(), f);
         },
         .bamboo_top => blk: {
-            // the hollow ends of the stalks
-            const ax = @mod(x, 4);
-            const ay = @mod(y, 4);
-            if (ax == 3 or ay == 3) break :blk .{ 0, 0, 0, 0 };
-            const hollow = ax == 1 and ay == 1;
-            break :blk shade(BlockId.bamboo.color(), if (hollow) 0.45 else 1.15);
+            // the hollow end of the stalk
+            const dx = @abs(2 * std.math.clamp(x, 5, 10) - 15);
+            const dy = @abs(2 * std.math.clamp(y, 5, 10) - 15);
+            const d = @max(dx, dy);
+            break :blk shade(BlockId.bamboo.color(), if (d <= 1) 0.4 else if (d <= 3) 1.25 else 0.95);
         },
         .scaffold_side => blk: {
             // poles at the edges, tied to two rails, with a brace across
