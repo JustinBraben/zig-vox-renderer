@@ -960,4 +960,6 @@ test "voxel.vert has the mesher's corner tables" {
     }
     const width = std.fmt.comptimePrint("const float stalk_width = {d};\n", .{stalk_width});
     try testing.expect(std.mem.indexOf(u8, shader, width) != null);
+    const water = std.fmt.comptimePrint("const uint water = {d}u;\n", .{@backingInt(BlockId.water)});
+    try testing.expect(std.mem.indexOf(u8, shader, water) != null);
 }

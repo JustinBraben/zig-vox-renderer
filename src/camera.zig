@@ -7,6 +7,7 @@
 pub const Camera = @import("camera/Camera.zig");
 pub const FirstPerson = @import("camera/FirstPerson.zig");
 pub const Orbit = @import("camera/Orbit.zig");
+pub const Cutaway = @import("camera/Cutaway.zig");
 
 /// How the world is seen; F5 goes through them in this order.
 pub const View = enum {

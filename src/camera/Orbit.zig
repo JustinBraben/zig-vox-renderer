@@ -6,6 +6,9 @@
 //! Unlocked, the focus stays where it is and W A S D move it instead, at the height it
 //! has, which the keys for flying up and down change.
 //!
+//! What is in the way of the focus is cut away (`Cutaway`), so the camera needn't come
+//! closer for a wall or a roof, only for the ground under it.
+//!
 //! The game knows nothing of it: App turns what is clicked into where the player looks
 //! (`angles`), and the way to walk into their `Player.Input` (`apply`).
 
@@ -18,14 +21,17 @@ const BlockId = @import("../world/block.zig").BlockId;
 const Player = @import("../Player.zig");
 const Command = @import("../game/input.zig").Command;
 const Camera = @import("Camera.zig");
+const Cutaway = @import("Cutaway.zig");
 
 const Orbit = @This();
 
 pub const min_distance = 4.0;
 pub const max_distance = 48.0;
-/// how far (blocks, level, and up) an unlocked camera may go from the player, as the
-/// terrain loads around them
-pub const max_pan = 64.0;
+/// how far (blocks, level) an unlocked camera may go from the player; the terrain loads
+/// around it
+pub const max_pan = 1024.0;
+/// how far up it may go over the player
+const max_rise = 64.0;
 /// how far up and down the ground and a ceiling are looked for, in blocks
 const search = 64;
 /// what an unlocked focus in a cave goes up over, in blocks; higher walls stop it
@@ -39,6 +45,9 @@ const zoom_step = 0.88;
 /// how quickly the camera moves out to its distance, and an unlocked focus over what is
 /// higher than it and back (1/s)
 const ease_rate = 10.0;
+/// how long the cutaway stays open after the last block in the way, in seconds, so it
+/// doesn't flicker behind the trees of a forest
+const hold_seconds = 0.4;
 /// kept between the camera and the block behind it, and an unlocked focus and a ceiling
 const clearance = 0.25;
 
@@ -69,6 +78,12 @@ shown: f32 = 16,
 locked: bool = true,
 /// what the left button does
 mode: Mode = .normal,
+/// how far open the cutaway is, 0 to 1
+open: f32 = 0,
+/// how long it stays open with nothing in the way, in seconds
+hold: f32 = 0,
+/// the camera is inside rock, or a wall
+buried: bool = false,
 /// the middle button is held: the mouse turns the camera
 rotating: bool = false,
 
@@ -131,6 +146,11 @@ pub fn update(self: *Orbit, world: anytype, eye: Pos, pan: Vec3, dt: f32) void {
             self.focus[0] = eye[0] + off[0] * max_pan / away;
             self.focus[2] = eye[2] + off[2] * max_pan / away;
         }
+        // it waits for the terrain to load, or it could end up inside a hill
+        if (columnLoaded(world, from) and !columnLoaded(world, self.focus)) {
+            self.focus[0] = from[0];
+            self.focus[2] = from[2];
+        }
         const y = self.focus[1];
         // from the open it goes over a hill; in a cave, a wall stops it
         if (was_free and !self.climbing and solidAt(world, self.focus)) {
@@ -150,7 +170,7 @@ pub fn update(self: *Orbit, world: anytype, eye: Pos, pan: Vec3, dt: f32) void {
                 std.math.inf(f64)
             else
                 ceilingAbove(world, self.focus);
-            const highest = @min(eye[1] + max_pan, ceiling - clearance);
+            const highest = @min(eye[1] + max_rise, ceiling - clearance);
             self.height = @max(y, @min(y + pan[1] * speed * dt, highest));
             self.focus[1] = self.height;
         } else if (pan[1] < 0 and y > lowest) {
@@ -161,6 +181,58 @@ pub fn update(self: *Orbit, world: anytype, eye: Pos, pan: Vec3, dt: f32) void {
     const room = self.roomBehind(world);
     // in at once, so no block is ever in between, but out smoothly
     self.shown = if (room < self.shown) room else self.shown + (room - self.shown) * ease;
+
+    self.buried = inRock(world, self.camera().position);
+    // an unlocked focus passing through a hill has nothing to be seen
+    const hidden = !solidAt(world, self.focus) and self.blocked(world);
+    self.hold = if (hidden) hold_seconds else @max(self.hold - dt, 0);
+    if (hidden and self.buried) {
+        // there's nothing else to see
+        self.open = 1;
+    } else self.open += (@as(f32, if (self.hold > 0) 1 else 0) - self.open) * ease;
+    if (self.open < 0.01 and self.hold == 0) self.open = 0;
+}
+
+/// The layer of blocks at the feet of a player with their eye at the focus.
+fn floorLayer(self: *const Orbit) i32 {
+    // a little up, so standing on a block isn't standing in it
+    return @intFromFloat(@floor(self.focus[1] - Player.eye_height + 0.01));
+}
+
+/// What isn't drawn, so that the focus is seen.
+pub fn cutaway(self: *const Orbit) Cutaway {
+    const view = self.camera();
+    return .{
+        .from = view.position,
+        .axis = view.forward(),
+        .distance = self.shown,
+        .slope = self.open * Cutaway.full_slope,
+        .floor = self.floorLayer(),
+        .buried = self.buried,
+    };
+}
+
+/// Whether something that can be cut away is between the camera and a player with their
+/// eye at the focus: their head, their body, or either side of them.
+fn blocked(self: *const Orbit, world: anytype) bool {
+    const solid: SolidOnly(@TypeOf(world)) = .{ .inner = world, .lowest = self.floorLayer() };
+    const from = self.camera().position;
+    const side = math.fromDirection(self.yaw + 90, 0);
+    const spots = [_]Vec3{
+        .{ 0, 0, 0 },
+        .{ 0, -1, 0 },
+        math.scale(side, 0.3),
+        math.scale(side, -0.3),
+    };
+    for (spots) |spot| {
+        const target = self.focus + @as(Pos, @floatCast(spot));
+        if (solidAt(world, target)) continue;
+        const d: Vec3 = @floatCast(from - target);
+        const far = math.length(d);
+        if (far < 1) continue;
+        if (raycast.cast(solid, target, math.scale(d, 1 / far), far) != null) return true;
+    }
+    return false;
 }
 
 /// The camera to draw from.
@@ -170,24 +242,28 @@ pub fn camera(self: *const Orbit) Camera {
     return view;
 }
 
-/// How far back from the focus the camera can go, up to `distance`.
+/// How far back from the focus the camera can go, up to `distance`: only the ground under
+/// the player stops it, as the rest is cut away.
 fn roomBehind(self: *const Orbit, world: anytype) f32 {
     const back = -math.fromDirection(self.yaw, self.pitch);
-    const solid: SolidOnly(@TypeOf(world)) = .{ .inner = world };
+    const solid: SolidOnly(@TypeOf(world)) = .{ .inner = world, .below = self.floorLayer() };
     const hit = raycast.cast(solid, self.focus, back, self.distance) orelse return self.distance;
     // an unlocked focus passing through a hill: nothing to stay in front of
     if (hit.distance == 0) return self.distance;
     return @max(hit.distance - clearance, 0);
 }
 
-/// The blocks that stop the camera: grass and flowers don't.
+/// The blocks that hide the player or stop the camera: grass and flowers don't.
 fn SolidOnly(comptime World: type) type {
     return struct {
         inner: World,
+        /// only the layers from this one up, and under this one
+        lowest: i32 = std.math.minInt(i32),
+        below: i32 = std.math.maxInt(i32),
 
         pub fn getBlock(self: @This(), x: i32, y: i32, z: i32) ?BlockId {
             const id = self.inner.getBlock(x, y, z) orelse return null;
-            return if (id.isSolid()) id else .air;
+            return if (id.isSolid() and y >= self.lowest and y < self.below) id else .air;
         }
     };
 }
@@ -209,12 +285,31 @@ fn groundBelow(world: anytype, p: Pos) f64 {
     return @floatFromInt(y);
 }
 
+/// Whether the terrain at `p` is loaded, whatever its height.
+fn columnLoaded(world: anytype, p: Pos) bool {
+    return world.getBlock(
+        @intFromFloat(@floor(p[0])),
+        0,
+        @intFromFloat(@floor(p[2])),
+    ) != null;
+}
+
 fn solidAt(world: anytype, p: Pos) bool {
     return world.isSolid(
         @intFromFloat(@floor(p[0])),
         @intFromFloat(@floor(p[1])),
         @intFromFloat(@floor(p[2])),
     );
+}
+
+/// In a block that nothing can be seen from: not in a tree.
+fn inRock(world: anytype, p: Pos) bool {
+    const id = world.getBlock(
+        @intFromFloat(@floor(p[0])),
+        @intFromFloat(@floor(p[1])),
+        @intFromFloat(@floor(p[2])),
+    ) orelse return false;
+    return id.isOpaque() and !id.isTree();
 }
 
 /// The top of the highest ground at `p`, whatever is under it.
@@ -358,6 +453,31 @@ test "keys move the camera only while it is unlocked" {
     try testing.expectEqual(eye, orbit.focus);
 }
 
+/// Flat ground, loaded up to x = 40 only.
+const EdgeWorld = struct {
+    pub fn getBlock(_: EdgeWorld, x: i32, y: i32, _: i32) ?BlockId {
+        if (x >= 40) return null;
+        return if (y < 0) .stone else .air;
+    }
+
+    pub fn isSolid(self: EdgeWorld, x: i32, y: i32, z: i32) bool {
+        return (self.getBlock(x, y, z) orelse return false).isSolid();
+    }
+};
+
+test "an unlocked camera waits where the terrain isn't loaded" {
+    const eye: Pos = .{ 0.5, Player.eye_height, 0.5 };
+    var orbit: Orbit = .{ .focus = eye, .height = eye[1], .locked = false };
+    for (0..300) |_| orbit.update(EdgeWorld{}, eye, .{ 1, 0, 0 }, 0.02);
+    try testing.expect(orbit.focus[0] > 38 and orbit.focus[0] < 40);
+    // back again, or on when it isn't loaded where it is either
+    orbit.update(EdgeWorld{}, eye, .{ -1, 0, 0 }, 0.1);
+    try testing.expect(orbit.focus[0] < 38.5);
+    orbit.focus[0] = 50;
+    orbit.update(EdgeWorld{}, eye, .{ 1, 0, 0 }, 0.1);
+    try testing.expect(orbit.focus[0] > 51);
+}
+
 /// Ground below y = 0, with a cave 30 deep that is open to the sky for x in 10..20, a
 /// hill 12 high for x in 30..40 with a cave from y = 2 to 6 for x in 32..38, a tree 8 high at
 /// x = 50, and a ceiling at y = 10 from x = 60 on.
@@ -434,7 +554,7 @@ test "an unlocked camera moves up and down, to the ground, a ceiling and its lim
     runFor(&orbit, .{ 0, 0, 0 }, 2);
     try testing.expectApproxEqAbs(there, orbit.focus[1], 1e-6);
     runFor(&orbit, .{ 0, 1, 0 }, 20);
-    try testing.expectApproxEqAbs(hill_eye[1] + max_pan, orbit.focus[1], 1e-3);
+    try testing.expectApproxEqAbs(hill_eye[1] + max_rise, orbit.focus[1], 1e-3);
     runFor(&orbit, .{ 0, -1, 0 }, 20);
     try testing.expectApproxEqAbs(Player.eye_height, orbit.focus[1], 1e-3);
     // into the cave through its opening
@@ -456,17 +576,36 @@ test "an unlocked camera moves up and down, to the ground, a ceiling and its lim
     try testing.expect(orbit.focus[1] > 10);
 }
 
-test "a wall brings the camera in, grass doesn't, and it eases back out" {
+test "a wall in the way is cut away, and grass isn't" {
     // level, looking down -Z, so the camera is towards the wall at z = 5
     var orbit: Orbit = .{ .pitch = 0 };
-    const eye: Pos = .{ 0.5, 0.5, 0.5 };
+    const eye: Pos = .{ 0.5, Player.eye_height, 0.5 };
     orbit.update(TestWorld{}, eye, .{ 0, 0, 0 }, 0.01);
-    try testing.expectApproxEqAbs(4.5 - clearance, orbit.shown, 1e-4);
-    try testing.expectApproxEqAbs(5 - clearance, orbit.camera().position[2], 1e-4);
-    // turned around, nothing is in the way
+    try testing.expectEqual(16, orbit.shown);
+    // in the wall, so all at once
+    try testing.expect(orbit.buried);
+    try testing.expect(orbit.cutaway().hides(.{ 0, 1, 8 }));
+    try testing.expect(orbit.cutaway().hides(.{ 0, 0, 5 }));
+    try testing.expect(!orbit.cutaway().hides(.{ 0, -1, 5 }));
+    // turned around, only grass is in the way: it closes, but not at once
     orbit.yaw = 180;
     orbit.update(TestWorld{}, eye, .{ 0, 0, 0 }, 0.01);
-    try testing.expect(orbit.shown > 4.5 and orbit.shown < 16);
+    try testing.expect(orbit.open > 0.9);
+    for (0..200) |_| orbit.update(TestWorld{}, eye, .{ 0, 0, 0 }, 0.01);
+    try testing.expectEqual(0, orbit.open);
+    try testing.expectEqual(0, orbit.cutaway().slope);
+}
+
+test "the ground brings the camera in, and it eases back out" {
+    // from below, so the camera would go under the ground
+    var orbit: Orbit = .{ .pitch = 10, .yaw = 180 };
+    const eye: Pos = .{ 0.5, Player.eye_height, 0.5 };
+    orbit.update(TestWorld{}, eye, .{ 0, 0, 0 }, 0.01);
+    try testing.expect(orbit.camera().position[1] > 0);
+    try testing.expect(orbit.shown < 12);
+    orbit.pitch = 0;
+    orbit.update(TestWorld{}, eye, .{ 0, 0, 0 }, 0.01);
+    try testing.expect(orbit.shown < 16);
     for (0..500) |_| orbit.update(TestWorld{}, eye, .{ 0, 0, 0 }, 0.01);
     try testing.expectApproxEqAbs(16, orbit.shown, 1e-2);
 }

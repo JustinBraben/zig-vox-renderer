@@ -44,12 +44,14 @@ const ViewLimit = @import("world.zig").ViewLimit;
 const Chunk = @import("world.zig").Chunk;
 const Terrain = @import("world.zig").Terrain;
 const Tile = @import("world.zig").block.Tile;
+const lighting = @import("world.zig").light;
 const raycast = @import("world.zig").raycast;
 const Player = @import("Player.zig");
 const cameras = @import("camera.zig");
 const Camera = cameras.Camera;
 const FirstPerson = cameras.FirstPerson;
 const Orbit = cameras.Orbit;
+const Cutaway = cameras.Cutaway;
 const Settings = @import("Settings.zig");
 /// the command line, which `main` (or the hot-reload guest) reads and passes to `init`
 pub const Args = @import("Args.zig");
@@ -70,6 +72,7 @@ const controls_help = @import("ui.zig").controls_help;
 const commands = @import("game.zig").commands;
 const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
+const Inventory = @import("game.zig").Inventory;
 const Orders = @import("game.zig").Orders;
 const pathfind = @import("game.zig").pathfind;
 const Blueprint = @import("game.zig").Blueprint;
@@ -281,6 +284,12 @@ playing: bool,
 actions: game_input.ActionQueue,
 /// mouse position in window pixels, for the inventory screen and the third-person camera
 mouse: [2]f32,
+/// the floating inventory is minimized to its title bar
+panel_minimized: bool = false,
+/// from the floating inventory's corner to the mouse dragging it
+panel_grab: ?[2]f32 = null,
+/// whether a screen was open last frame
+had_screen: bool = false,
 last_frame_ns: i128,
 frame_ms: f32,
 /// the Performance window's graphs
@@ -1026,6 +1035,37 @@ fn orbiting(self: *const App) bool {
     return self.settings.camera_view == .orbit and !self.worldOnly() and self.record == null;
 }
 
+/// Whether an unlocked camera may be away from the player.
+fn panning(self: *const App) bool {
+    return self.orbiting() and !self.orbit.locked and self.in_world;
+}
+
+/// Where the terrain loads around: the player, or what an unlocked camera looks at.
+fn streamCenter(self: *const App) @Vector(3, f64) {
+    return if (self.panning()) self.orbit.focus else self.camera.position;
+}
+
+/// What isn't drawn because it hides the player.
+fn cutaway(self: *const App) Cutaway {
+    if (!self.orbiting() or !self.in_world) return .{};
+    var cut = self.orbit.cutaway();
+    const at = @floor(self.orbit.focus);
+    const packed_light = self.world.getLight(
+        @intFromFloat(at[0]),
+        @intFromFloat(at[1]),
+        @intFromFloat(at[2]),
+    );
+    if (packed_light) |both| cut.deep = lighting.level(both, .sky) == 0;
+    return cut;
+}
+
+/// The world as the third-person camera shows it, for what the mouse points at.
+fn seenWorld(self: *const App) Seen {
+    return .{ .inner = &self.world, .cut = self.cutaway() };
+}
+
+const Seen = Cutaway.View(*const World);
+
 /// What the mouse points at in the last frame's picture.
 const Pointed = struct {
     /// the spot on it, just inside a block; far away in that direction with nothing there
@@ -1050,7 +1090,9 @@ fn mouseRay(self: *const App) math.Vec3 {
 fn pointed(self: *const App) Pointed {
     const from = self.view.position;
     const dir = self.mouseRay();
-    const hit = raycast.cast(&self.world, from, dir, Orbit.pick_reach);
+    var hit = raycast.cast(self.seenWorld(), from, dir, Orbit.pick_reach);
+    // from inside a hill, there is only rock
+    if (hit != null and std.meta.eql(hit.?.normal, .{ 0, 0, 0 })) hit = null;
     const block_distance = if (hit) |found| found.distance else Orbit.pick_reach;
     if (self.game.mobAt(from, dir, block_distance)) |mob| return .{
         .point = from + @as(@Vector(3, f64), @floatCast(math.scale(dir, mob.distance))),
@@ -1085,7 +1127,7 @@ fn pointedSpot(self: *const App, world: anytype) ?Spot {
 }
 
 fn queuedSpot(self: *const App) ?Spot {
-    const overlay: Orders.Overlay(*const World) = .{ .world = &self.world, .orders = &self.orders };
+    const overlay: Orders.Overlay(Seen) = .{ .world = self.seenWorld(), .orders = &self.orders };
     return self.pointedSpot(overlay);
 }
 
@@ -1093,10 +1135,10 @@ fn plannedSpot(self: *const App) ?Spot {
     return self.pointedSpot(self.withBlueprint(true));
 }
 
-/// The world with the plan in it; with `cleared`, without the blocks to dig.
-fn withBlueprint(self: *const App, cleared: bool) Blueprint.Overlay(*const World) {
+/// The world as it is shown, with the plan in it; with `cleared`, without the blocks to dig.
+fn withBlueprint(self: *const App, cleared: bool) Blueprint.Overlay(Seen) {
     return .{
-        .world = &self.world,
+        .world = self.seenWorld(),
         .game = &self.game,
         .cleared = cleared,
     };
@@ -1129,6 +1171,7 @@ fn pointedPlan(self: *const App) ?raycast.Hit {
 /// however far.
 fn outlinedCell(self: *const App) ?[3]i32 {
     if (self.orbiting() and self.controls_rect.contains(self.mouse)) return null;
+    if (self.screenFloats()) return null;
     if (self.orbiting()) switch (self.orbit.mode) {
         .blueprint => {
             if (self.drag != null or self.plan_column.contains(self.mouse)) return null;
@@ -1324,6 +1367,83 @@ fn escapeOrbit(self: *App) bool {
     return true;
 }
 
+/// Whether a screen is open that floats over the game, which goes on around it.
+fn screenFloats(self: *const App) bool {
+    return self.orbiting() and self.game.seatConst().screen != null;
+}
+
+/// Where the open screen's panel is in a window of this size.
+fn screenLayout(self: *const App, screen: Game.Screen, width: f32, height: f32) inventory_screen.Layout {
+    return .init(
+        width,
+        height,
+        screen,
+        self.game.seatConst().mode == .creative,
+        if (self.orbiting()) .{
+            .at = self.settings.inventory_at,
+            .minimized = self.panel_minimized,
+        } else null,
+    );
+}
+
+/// A mouse button with a screen open: it uses the slots, or a floating panel's title bar.
+/// Around a floating panel, the player walks and the camera turns, but nothing is broken
+/// or placed.
+fn screenPressed(self: *App, screen: Game.Screen, button: c.SDL_MouseButtonEvent) void {
+    const density = c.SDL_GetWindowPixelDensity(self.window);
+    if (!self.orbit.rotating) self.mouse = .{ button.x * density, button.y * density };
+    const ext = windowExtent(self.window);
+    const layout = self.screenLayout(screen, @floatFromInt(ext.width), @floatFromInt(ext.height));
+    const x, const y = self.mouse;
+    if (layout.floating != null) {
+        if (button.button == c.SDL_BUTTON_MIDDLE or
+            (button.button == c.SDL_BUTTON_RIGHT and !layout.contains(x, y)))
+        {
+            return self.orbitPressed(button);
+        }
+        if (button.button == c.SDL_BUTTON_LEFT and layout.titleBar().?.contains(x, y)) {
+            if (layout.minimized()) {
+                self.panel_minimized = false;
+            } else if (layout.minimizeButton().?.contains(x, y)) {
+                self.panel_minimized = true;
+            } else self.panel_grab = .{ x - layout.x, y - layout.y };
+            return;
+        }
+    }
+    const clicked: Inventory.Button = switch (button.button) {
+        c.SDL_BUTTON_LEFT => .left,
+        c.SDL_BUTTON_RIGHT => .right,
+        else => return,
+    };
+    if (layout.hitTest(x, y)) |slot| self.queue(.{ .click_slot = .{
+        .slot = slot,
+        .button = clicked,
+        .shift = modHeld(c.SDL_KMOD_SHIFT),
+    } });
+}
+
+/// The mouse moved while it drags the floating inventory.
+fn dragPanel(self: *App) void {
+    const grab = self.panel_grab orelse return;
+    const screen = self.game.seatConst().screen orelse return;
+    const ext = windowExtent(self.window);
+    const width: f32 = @floatFromInt(ext.width);
+    const height: f32 = @floatFromInt(ext.height);
+    self.settings.inventory_at = self.screenLayout(screen, width, height).placeAt(
+        width,
+        height,
+        self.mouse[0] - grab[0],
+        self.mouse[1] - grab[1],
+    );
+}
+
+/// Lets go of the floating inventory, which stays there from now on.
+fn dropPanel(self: *App) void {
+    if (self.panel_grab == null) return;
+    self.panel_grab = null;
+    saveGraphics(self.io, self.gpa, self.saves_dir, &self.settings);
+}
+
 /// The next physics step's movement in the third-person camera, from the keys held
 /// (`input`): walking relative to the view, or doing what the player was told. Turns
 /// them to where they walk, or to what they break or place.
@@ -1344,13 +1464,15 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
         if (math.length(wish) > 0 or self.actions.has(.teleport)) {
             if (self.orders.len > 0 or self.game.blueprint.building) self.clearOrders();
         } else {
-            if (self.orders.len == 0 and self.game.blueprint.building) {
+            // with a screen open the player only walks; the rest waits
+            const waits = self.screenFloats();
+            if (self.orders.len == 0 and self.game.blueprint.building and !waits) {
                 self.game.blueprint.knows_chests = !self.joined();
                 if (try self.game.blueprint.next(&self.world, &self.game)) |next| {
                     self.order(next);
                 } else self.sayBuilt();
             }
-            if (self.orders.len > 0) {
+            if (self.orders.len > 0 and (!waits or self.orders.items()[0] == .walk)) {
                 const next = try self.orders.step(&self.world, &self.game, physics_dt);
                 wish = next.heading;
                 look_at = next.look;
@@ -1841,33 +1963,12 @@ pub fn iterate(self: *App) !bool {
             c.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => self.needs_recreate = true,
             c.SDL_EVENT_WINDOW_FOCUS_LOST => {
                 // switching to another app pauses the game
-                if (self.playing and self.in_world) menu.screen = .paused;
+                if (self.playing and self.in_world and !in_screen) menu.screen = .paused;
                 self.setPlaying(false);
             },
             c.SDL_EVENT_MOUSE_BUTTON_DOWN => {
                 if (game.seat().screen) |screen| {
-                    const button: ?@import("game.zig").Inventory.Button = switch (event.button.button) {
-                        c.SDL_BUTTON_LEFT => .left,
-                        c.SDL_BUTTON_RIGHT => .right,
-                        else => null,
-                    };
-                    const density = c.SDL_GetWindowPixelDensity(window);
-                    self.mouse = .{ event.button.x * density, event.button.y * density };
-                    if (button) |b| {
-                        const ext = windowExtent(window);
-                        const layout = inventory_screen.Layout.init(
-                            @floatFromInt(ext.width),
-                            @floatFromInt(ext.height),
-                            screen,
-                            game.seat().mode == .creative,
-                        );
-                        const shift = c.SDL_GetModState() & c.SDL_KMOD_SHIFT != 0;
-                        if (layout.hitTest(self.mouse[0], self.mouse[1])) |slot| self.queue(.{ .click_slot = .{
-                            .slot = slot,
-                            .button = b,
-                            .shift = shift,
-                        } });
-                    }
+                    if (!in_menu) self.screenPressed(screen, event.button);
                 } else if (!self.playing) {
                     if (!over_ui and menu.screen == null) self.setPlaying(true);
                 } else if (self.orbiting()) {
@@ -1878,7 +1979,10 @@ pub fn iterate(self: *App) !bool {
             },
             c.SDL_EVENT_MOUSE_BUTTON_UP => if (self.orbiting()) {
                 switch (event.button.button) {
-                    c.SDL_BUTTON_LEFT => self.orbitRelease(),
+                    c.SDL_BUTTON_LEFT => {
+                        self.dropPanel();
+                        self.orbitRelease();
+                    },
                     c.SDL_BUTTON_MIDDLE => {
                         self.orbit.rotating = false;
                         self.updateMouse();
@@ -1907,10 +2011,13 @@ pub fn iterate(self: *App) !bool {
             } else if (in_screen or self.playing) {
                 const density = c.SDL_GetWindowPixelDensity(window);
                 self.mouse = .{ event.motion.x * density, event.motion.y * density };
+                self.dragPanel();
             },
             c.SDL_EVENT_MOUSE_WHEEL => if (self.playing and self.orbiting()) {
                 if (over_ui) {
                     // the debug window scrolls
+                } else if (in_screen) {
+                    self.orbit.zoom(event.wheel.y);
                 } else if (self.orbit.mode == .blueprint and
                     self.plan_column.list.contains(self.mouse))
                 {
@@ -1930,7 +2037,16 @@ pub fn iterate(self: *App) !bool {
                 const sc = event.key.scancode;
                 const action = self.bindings.actionFor(keyInput(sc));
                 // the mouse is captured again once a step has closed it
-                if (sc == c.SDL_SCANCODE_ESCAPE or action == .inventory) self.queue(.close_screen);
+                if (sc == c.SDL_SCANCODE_ESCAPE or action == .inventory) {
+                    self.queue(.close_screen);
+                } else if (self.screenFloats() and !in_menu) {
+                    // around a floating panel the game goes on
+                    if (action == .camera_lock) {
+                        self.actionPressed(.camera_lock);
+                    } else if (sc >= c.SDL_SCANCODE_1 and sc <= c.SDL_SCANCODE_9) {
+                        self.queue(.{ .select_slot = @intCast(sc - c.SDL_SCANCODE_1) });
+                    }
+                }
             } else if (self.playing and !event.key.repeat) {
                 const sc = event.key.scancode;
                 if (sc == c.SDL_SCANCODE_ESCAPE and self.orbiting() and self.escapeOrbit()) {
@@ -2143,9 +2259,18 @@ pub fn iterate(self: *App) !bool {
         }
     }
     if (self.in_world and !self.worldOnly()) self.announce(modes_before);
-    if (events.closed_screen and game.seat().screen == null and menu.screen == null) {
+    // a screen closed, by the player or because they left what it belongs to
+    const has_screen = game.seat().screen != null;
+    if ((events.closed_screen or self.had_screen) and !has_screen and menu.screen == null and
+        !self.playing)
+    {
         self.setPlaying(true);
     }
+    if (!has_screen) {
+        self.dropPanel();
+        self.panel_minimized = false;
+    }
+    self.had_screen = has_screen;
     // the host's corrections fade in over a tenth of a second
     self.net_correction *= @splat(@exp(-@as(f64, @min(dt_ms, 250)) / 100));
     camera.position = game.body().eye(self.physics_time / physics_dt) + self.net_correction;
@@ -2183,10 +2308,15 @@ pub fn iterate(self: *App) !bool {
         if (self.target != null and mob.distance < self.target.?.distance) self.target = null;
     }
     // a screen just opened (E, or right click on a crafting table) frees the mouse
-    if (game.seat().screen != null and self.playing) {
+    if (self.screenFloats()) {
+        // the mouse is free already, and the game goes on around the panel
+        if (!self.playing and menu.screen == null) self.setPlaying(true);
+        self.drag = null;
+        self.breaking = false;
+    } else if (game.seat().screen != null and self.playing) {
         self.setPlaying(false);
         // the mouse was hidden, so it starts in the middle
-        if (!self.orbiting()) self.centerMouse();
+        self.centerMouse();
     }
 
     // the other players: what they did, and what this one did
@@ -2220,14 +2350,26 @@ pub fn iterate(self: *App) !bool {
             session.placeMirrors(game, @min(dt_ms, 250) / 1000);
         }
     }
-    // a host keeps the ground under the joined players loaded, wherever they are
+    // the terrain loads around here; the ground under the player stays loaded too when
+    // an unlocked camera is elsewhere, and on a host that under the joined players
+    const stream_center = self.streamCenter();
     {
-        var kept_buf: [net.protocol.max_clients]Area = undefined;
-        const kept = if (self.session) |session|
-            session.playerAreas(game, self.stepArea(), &kept_buf)
-        else
-            kept_buf[0..0];
-        _ = try world.keepAreas(kept, kept_chunks_per_frame);
+        var kept_buf: [net.protocol.max_clients + 1]Area = undefined;
+        var kept: usize = 0;
+        if (self.panning()) {
+            const size = self.stepArea();
+            kept_buf[0] = .around(
+                game.bodyConst().motion.position,
+                size.radius,
+                size.min_y,
+                size.max_y,
+            );
+            kept = 1;
+        }
+        if (self.session) |session| {
+            kept += session.playerAreas(game, self.stepArea(), kept_buf[kept..]).len;
+        }
+        _ = try world.keepAreas(kept_buf[0..kept], kept_chunks_per_frame);
     }
 
     const budgets: LoadSpeed.Budgets = if (settings.load_auto) self.load_speed.budgets() else .{
@@ -2251,9 +2393,9 @@ pub fn iterate(self: *App) !bool {
     world.setFastLeaves(settings.fast_leaves);
     // a world being joined waits for all of its edited chunks
     const loading = if (self.session) |session| session.isJoining() else false;
-    if (!loading) try world.update(&self.arena, camera.position, world_config, self.frame_counter);
+    if (!loading) try world.update(&self.arena, stream_center, world_config, self.frame_counter);
     if (loading) {} else if (settings.lod_enabled) {
-        try self.lod.update(&self.arena, world, camera.position, world_config, .{
+        try self.lod.update(&self.arena, world, stream_center, world_config, .{
             .max_level = @intCast(settings.lod_levels),
             .root_radius = settings.lod_root_radius,
             .split_dist = settings.lod_split_dist,
@@ -2263,7 +2405,7 @@ pub fn iterate(self: *App) !bool {
         try self.lod.clear(&self.arena, self.frame_counter);
     }
     if (!loading) {
-        try self.fitView(camera.position);
+        try self.fitView(stream_center);
         self.updateLoading(world_config, now_ns);
         if (settings.load_auto) self.load_speed.update(.{
             .cost_ms = world.stats.update_ms + if (settings.lod_enabled) self.lod.stats.update_ms else 0,
@@ -2283,11 +2425,13 @@ pub fn iterate(self: *App) !bool {
     const view_proj = Camera.projection(settings.fov_deg, aspect).mul(view.view());
     const eye_block = [3]i32{ @intFromFloat(@floor(view.position[0])), @intFromFloat(@floor(view.position[1])), @intFromFloat(@floor(view.position[2])) };
     const underwater = world.isWater(eye_block[0], eye_block[1], eye_block[2]);
+    const cut = if (menu.screen == .title) Cutaway{} else self.cutaway();
     self.voxel.setScene(frame_index, sceneUniforms(
         &drawn,
         view_proj,
         underwater,
         &self.pack_style,
+        cut.uniforms(),
     ));
 
     // overlays: dropped items and shades, the crack on the block being broken, the HUD
@@ -2369,12 +2513,7 @@ pub fn iterate(self: *App) !bool {
         const names = menu.screen == null;
         self.controls_rect = no_rect;
         if (game.seat().screen) |screen| {
-            const layout = inventory_screen.Layout.init(
-                width,
-                height,
-                screen,
-                game.seat().mode == .creative,
-            );
+            const layout = self.screenLayout(screen, width, height);
             const hovered = inventory_screen.build(
                 &batch,
                 width,
@@ -2408,11 +2547,10 @@ pub fn iterate(self: *App) !bool {
         } else if (names) if (self.target) |hit| {
             _ = hud.targetBanner(&batch, &ui, width, height, hit.id);
         };
-        if (names and game.seat().screen == null and self.in_world and self.orbiting()) {
-            self.orbitNote(&ui, width, height);
-        }
-        if (names and game.seat().screen == null and self.in_world and self.loading == null) {
-            self.drawControls(&batch, &ui, height);
+        if (names and self.in_world and self.orbiting()) self.orbitNote(&ui, width, height);
+        const covered = game.seat().screen != null and !self.orbiting();
+        if (names and !covered and self.in_world and self.loading == null) {
+            if (game.seat().screen == null) self.drawControls(&batch, &ui, height);
             if (self.banner.text()) |text| _ = hud.banner(&ui, width, height, text);
         }
         if (menu.screen == null and self.in_world) {
@@ -2499,6 +2637,7 @@ pub fn iterate(self: *App) !bool {
     // near to far, so the chunks fill the depth buffer before the distant terrain
     world.draw(
         &self.voxel,
+        if (self.panning()) stream_center else view.position,
         view.position,
         if (gpu_cull) null else frustum,
         world_config,
@@ -2561,7 +2700,7 @@ pub fn iterate(self: *App) !bool {
         build_pyramid or ink_on,
     );
 
-    self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .solid);
+    self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .solid, cut.slope > 0);
     self.voxel.drawBatch(cmd, solid_draws);
     self.gpu_timer.mark(cmd, frame_index, .world);
     self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .world, items_range);
@@ -2574,7 +2713,7 @@ pub fn iterate(self: *App) !bool {
         aspect,
     );
     // blended last, over the sky too
-    self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .translucent);
+    self.voxel.bind(cmd, frame_index, scene_extent, &self.arena, .translucent, false);
     self.voxel.drawBatch(cmd, translucent_draws);
     if (order_marks) |marks| {
         self.overlay.draw(cmd, &self.voxel, frame_index, scene_extent, .xray, marks.faint);
@@ -3794,6 +3933,8 @@ fn updateLoading(self: *App, world_config: World.Config, now_ns: i128) void {
     else
         true;
     self.last_column = column;
+    // back to the player, so that the terrain there loads
+    if (jumped) self.orbit.locked = true;
     const near = self.world.nearProgress(camera_pos, loading_radius, world_config);
     if (jumped and !near.done()) self.loading = .{
         .start_ns = now_ns,
@@ -4229,13 +4370,14 @@ fn sceneUniforms(
     view_proj: math.Mat4,
     underwater: bool,
     pack: *const texture_pack.Style,
+    cut: Cutaway.Uniforms,
 ) VoxelPipeline.Scene {
     const sun_dir = math.fromDirection(settings.sunAzimuth(), settings.sunElevation());
     const fog = settings.fogRange() orelse .{ 0, 0 };
     const sky = skyBrightness(settings);
     const ambient = settings.ambient_intensity * ambientBrightness(settings);
     if (underwater) {
-        var scene = sceneUniforms(settings, view_proj, false, pack);
+        var scene = sceneUniforms(settings, view_proj, false, pack, cut);
         scene.fog_color = .{ underwater_fog_color[0] * sky, underwater_fog_color[1] * sky, underwater_fog_color[2] * sky, 1 };
         scene.params[0] = 0;
         scene.params[1] = underwater_fog_end;
@@ -4258,6 +4400,9 @@ fn sceneUniforms(
         },
         .toon = .{ @floatFromInt(pack.light_bands), @floatFromInt(pack.span), 0, 0 },
         .spanning = pack.spanning,
+        .cut_axis = cut.cut_axis,
+        .cut_from = cut.cut_from,
+        .cut_floor = cut.cut_floor,
     };
 }
 

@@ -28,6 +28,10 @@ layout(set = 0, binding = 0) uniform Scene {
     vec4 light;  // rgb: block light color, w: sky brightness (daylight)
     vec4 toon;   // y: blocks a spanning tile covers
     uvec4 spanning[2]; // bit per texture layer: whether that tile spans toon.y blocks
+    vec4 cut_axis;  // see cutaway.glsl and src/camera/Cutaway.zig
+    vec4 cut_from;
+    vec4 cut_floor;
+    uvec4 filled[2]; // bit per block: whether it is solid through and through
 } scene;
 
 bool spans(uint layer) {
@@ -43,7 +47,8 @@ layout(location = 3) out float v_ao;
 layout(location = 4) out vec2 v_uv;
 layout(location = 5) flat out uint v_layer;
 layout(location = 6) out vec2 v_light; // sky and block light, 0..1
-layout(location = 7) flat out uint v_solid;
+// bit 0: fast leaves, 1: `filled`, 2: water, 3: a plant, 4: distant terrain
+layout(location = 7) flat out uint v_kind;
 
 // faces 6 and 7 are a plant's two diagonal quads, lit like a top face
 const vec3 normals[8] = vec3[](
@@ -91,6 +96,9 @@ const uvec3 quad_axes[16] = uvec3[](
     uvec3(0, 0, 0), uvec3(0, 0, 0),
     uvec3(0, 0, 0), uvec3(0, 0, 0)
 );
+
+// block.BlockId.water
+const uint water = 12u;
 
 // how wide a thin quad's block is (block.stalk_width)
 const float stalk_width = 0.375;
@@ -143,5 +151,8 @@ void main() {
     if (spans(v_layer)) v_uv /= scene.toon.y;
     uint light = (w1 >> (ci * 8u)) & 255u;
     v_light = vec2(light >> 4, light & 15u) / 15.0;
-    v_solid = (w0 >> 23) & 1u;
+    uint filled = (scene.filled[block >> 7u][(block >> 5u) & 3u] >> (block & 31u)) & 1u;
+    v_kind = ((w0 >> 23) & 1u) | (filled << 1u) |
+        (block == water ? 4u : 0u) | (face >= 6u ? 8u : 0u) |
+        (in_origin.w > 1.0 ? 16u : 0u);
 }

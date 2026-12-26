@@ -89,6 +89,9 @@ controls_help: bool = true,
 blueprint_help: bool = true,
 /// how the world is seen (F5)
 camera_view: cameras.View = .orbit,
+/// where the inventory floats in the third-person camera: 0 at the left and the top of
+/// the window, 1 at the right and the bottom
+inventory_at: [2]f32 = .{ 0, 0 },
 
 /// Sun azimuth at `time_of_day`, in degrees: 15 per hour.
 pub fn sunAzimuth(self: *const Settings) f32 {
@@ -132,6 +135,8 @@ pub const Graphics = struct {
     blueprint_help: bool = defaults.blueprint_help,
     /// likewise (`controls.Action.camera_view`)
     camera_view: cameras.View = defaults.camera_view,
+    /// likewise (dragged there)
+    inventory_at: [2]f32 = defaults.inventory_at,
 
     const defaults: Settings = .{};
 
@@ -187,6 +192,7 @@ pub fn applyGraphics(self: *Settings, g: Graphics) void {
         render_distance_range[0],
         render_distance_range[1],
     );
+    for (&self.inventory_at) |*at| at.* = std.math.clamp(at.*, 0, 1);
     self.lod_levels = std.math.clamp(self.lod_levels, lod_levels_range[0], lod_levels_range[1]);
 }
 
@@ -233,6 +239,7 @@ test "graphics.zon round trips, and partial or odd files still load" {
     settings.blueprint_help = false;
     settings.controls_help = false;
     settings.camera_view = .behind;
+    settings.inventory_at = .{ 0.25, 0.5 };
     var buf: [1024]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buf);
     try settings.graphics().write(&out);

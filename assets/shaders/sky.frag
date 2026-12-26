@@ -10,9 +10,15 @@ layout(set = 0, binding = 0) uniform Scene {
     vec4 fog_color;
     vec4 params;
     vec4 light; // w: sky brightness (daylight)
+    vec4 toon;
+    uvec4 spanning[2];
+    vec4 cut_axis;  // see cutaway.glsl and src/camera/Cutaway.zig
+    vec4 cut_from;
+    vec4 cut_floor;
 } scene;
 
 #include "sky_common.glsl"
+#include "cutaway.glsl"
 
 layout(location = 0) in vec3 v_dir;
 
@@ -24,6 +30,7 @@ vec3 linearToSrgb(vec3 c) {
 }
 
 void main() {
-    vec3 color = skyColor(normalize(v_dir), true);
+    vec3 dir = normalize(v_dir);
+    vec3 color = intoRock(dir) ? rock_inside : skyColor(dir, true);
     out_color = vec4(linearToSrgb(color), 1.0);
 }

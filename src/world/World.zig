@@ -970,19 +970,21 @@ pub fn nearProgress(
     return progress;
 }
 
-/// Queues draws for the solid mesh of every chunk in view, limited to `columns` when
+/// Queues draws for the solid mesh of every chunk in view around `center_pos` (as for
+/// `update`), seen from `camera_pos`, limited to `columns` when
 /// given (the rest is covered by distant terrain), and collects the translucent meshes
 /// for `drawTranslucent`. The draws go into the pipeline's current batch.
 pub fn draw(
     self: *World,
     pipeline: *VoxelPipeline,
+    center_pos: @Vector(3, f64),
     camera_pos: @Vector(3, f64),
     frustum: ?math.Frustum,
     config: Config,
     columns: ?*const ColumnSet,
 ) void {
     const watch: time.Stopwatch = .start(self.io);
-    const center = Chunk.Pos.fromWorld(camera_pos);
+    const center = Chunk.Pos.fromWorld(center_pos);
     const r = @max(config.render_distance, 0);
     var drawn: u32 = 0;
     var meshed: u32 = 0;
