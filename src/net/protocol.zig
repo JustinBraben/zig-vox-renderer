@@ -10,7 +10,8 @@
 //! too. A joined player's commands (`/locate`, `/tp`; game/commands.zig) are run by the
 //! host, which answers that player alone.
 //! The shades and dropped items near each player go to them (`Entities`), to be drawn
-//! where they were a moment ago; the chest or furnace a player has open comes in `You`.
+//! where they were a moment ago. The blueprint (game/Blueprint.zig) is one for everyone,
+//! the host's: `Plan` tells what changed in it, both ways. The chest or furnace a player has open comes in `You`.
 
 const std = @import("std");
 const cs = @import("client_server");
@@ -20,6 +21,7 @@ const Game = @import("../game/Game.zig");
 const entities = @import("../game/entities.zig");
 const Stack = @import("../game/item.zig").Stack;
 const Containers = @import("../game/Containers.zig");
+const Blueprint = @import("../game/Blueprint.zig");
 
 pub const ClientId = cs.ClientId;
 pub const DisconnectReason = cs.DisconnectReason;
@@ -82,6 +84,10 @@ pub const Inputs = struct {
 /// as many bytes of steps as fit one packet, beside the rest of `Inputs`
 pub const max_inputs_len = 1000;
 
+/// What is planned at some blocks now, at most `max_plan` of them.
+pub const Plan = []const Blueprint.Shared;
+pub const max_plan = 512;
+
 pub const ClientMsg = union(enum(u8)) {
     /// the player's newest steps; sequenced, and every one holds all the host lacks
     inputs: Inputs = 0,
@@ -90,6 +96,9 @@ pub const ClientMsg = union(enum(u8)) {
     skin: []const u8 = 2,
     /// the player typed a command; the host answers with `command_result`
     command: Command = 3,
+    /// the player changed the blueprint; the host answers everyone with its own `plan`
+    /// for the same blocks
+    plan: Plan = 4,
 };
 
 pub const Welcome = struct {
@@ -207,6 +216,8 @@ pub const ServerMsg = union(enum(u8)) {
     you: You = 9,
     /// shades and dropped items near the player; unreliable, a few parts each time
     entities: Entities = 10,
+    /// what is planned in the blueprint at some blocks; all of it before `ready`
+    plan: Plan = 11,
 };
 
 pub const Net = cs.Protocol(.{
@@ -298,6 +309,12 @@ test "messages survive encoding" {
     } });
     _ = try roundTrip(ServerMsg, .{ .chunk = .{ .pos = .{ 1, -2, 3 }, .data = "\x00\x80\x03" } });
     _ = try roundTrip(ServerMsg, .ready);
+    const plan = [_]Blueprint.Shared{
+        .{ .at = .{ 1, -2, 3 }, .place = .planks, .clear = true },
+        .{ .at = .{ 4, 5, -6 } },
+    };
+    _ = try roundTrip(ClientMsg, .{ .plan = &plan });
+    _ = try roundTrip(ServerMsg, .{ .plan = &plan });
     _ = try roundTrip(ServerMsg, .{ .joined = .{ .id = host_id, .name = "host" } });
     _ = try roundTrip(ServerMsg, .{ .left = .{ .index = 1, .generation = 2 } });
     _ = try roundTrip(ClientMsg, .{ .skin = "\x89PNG" });

@@ -504,6 +504,9 @@ pub fn playOne(orders: *Orders, world: *TestWorld, game: *Game, seconds: f64) !?
     return null;
 }
 
+/// Tests that play the steps again have `playStep` put them here.
+pub var recorded: ?*std.ArrayList(TickInput) = null;
+
 /// One step of `playOrders`, with the player's `look` kept from one to the next; returns
 /// the order that ended.
 fn playStep(orders: *Orders, world: *TestWorld, game: *Game, look: *Orbit.Angles) !?Step.Ended {
@@ -514,6 +517,7 @@ fn playStep(orders: *Orders, world: *TestWorld, game: *Game, look: *Orbit.Angles
     tick.move.fly_speed = @min(tick.move.fly_speed, next.max_speed);
     Orbit.apply(&tick.move, next.heading, look.*, game.bodyConst().flying);
     if (next.command) |command| _ = tick.add(command);
+    if (recorded) |steps| try steps.append(testing.allocator, tick);
     _ = try game.tick(world, tick, 1, test_dt);
     return next.ended;
 }

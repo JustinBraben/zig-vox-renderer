@@ -2182,6 +2182,7 @@ pub fn iterate(self: *App) !bool {
     }
 
     // the other players: what they did, and what this one did
+    if (self.session == null) game.blueprint.changed.clearRetainingCapacity();
     if (self.session) |session| {
         const body = game.bodyConst();
         const outcome = try session.update(NetContext{

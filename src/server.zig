@@ -109,6 +109,12 @@ pub fn main(init: std.process.Init) !void {
         defer gpa.free(data);
         game.decodeEntities(data) catch |err| log.err("entities.dat is damaged ({t})", .{err});
     }
+    if (world.savedBlueprint(gpa)) |data| {
+        defer gpa.free(data);
+        game.blueprint.decode(&game.registry, data) catch |err| {
+            log.err("blueprint.dat is damaged ({t}); the blueprint is lost", .{err});
+        };
+    }
 
     const session = try net.Session.hostAlone(gpa, io, options.port);
     defer session.destroy();
@@ -167,7 +173,8 @@ pub fn main(init: std.process.Init) !void {
     save(&world, &game, session, &saved, settings.time_of_day);
 }
 
-/// The edited chunks, the joined players, the chests, furnaces and dropped items, and
+/// The edited chunks, the joined players, the blueprint, the chests, furnaces and
+/// dropped items, and
 /// the world's settings (in `player.dat`, the game's own player kept where it was).
 fn save(world: *World, game: *Game, session: *net.Session, saved: *Save.Player, time_of_day: f32) void {
     world.saveAll() catch |err| log.err("saving the world failed: {t}", .{err});
@@ -177,6 +184,7 @@ fn save(world: *World, game: *Game, session: *net.Session, saved: *Save.Player, 
     saved.difficulty = game.difficulty;
     saved.random = game.randomState();
     world.savePlayer(saved.*) catch |err| log.err("saving the world's settings failed: {t}", .{err});
+    saveBlueprint(world, game) catch |err| log.err("saving the blueprint failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
     defer entities.deinit(game.allocator);
     game.encodeEntities(&entities) catch |err| {
@@ -184,6 +192,13 @@ fn save(world: *World, game: *Game, session: *net.Session, saved: *Save.Player, 
         return;
     };
     world.saveEntities(entities.items) catch |err| log.err("saving the chests and dropped items failed: {t}", .{err});
+}
+
+fn saveBlueprint(world: *World, game: *const Game) !void {
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(game.allocator);
+    try game.blueprint.encode(&game.registry, &data);
+    try world.saveBlueprint(data.items);
 }
 
 /// What `net.Session.update` asks of a host without a player.

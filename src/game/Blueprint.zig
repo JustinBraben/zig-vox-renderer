@@ -99,6 +99,10 @@ empty: std.ArrayList(Empty) = .empty,
 /// the player goes and looks
 knows_chests: bool = true,
 climb: ?Climb = null,
+/// the blocks whose plan changed since a session took them (net/Session.zig), which shares
+/// what's planned to place and dig with everyone who plays. `Blocked` and `Scaffold` are
+/// each player's own
+changed: std.AutoArrayHashMapUnmanaged([3]i32, void) = .empty,
 /// a block was out of reach, with too few scaffolds to climb
 needs_scaffolds: bool = false,
 
@@ -107,6 +111,8 @@ const chest_distance = 16;
 /// the most taken out of a chest at once: two stacks, so other things fit too
 const max_taken = 128;
 
+/// blocks further out than this are outside any world
+const max_coordinate = 1 << 30;
 /// how far to the side of a block the player climbs for it
 const climb_distance = 4;
 /// how many places are tried to climb for one block
@@ -120,12 +126,14 @@ pub fn deinit(self: *Blueprint, allocator: std.mem.Allocator) void {
     self.map.deinit(allocator);
     self.copy.parts.deinit(allocator);
     self.empty.deinit(allocator);
+    self.changed.deinit(allocator);
 }
 
 pub fn clear(self: *Blueprint, registry: *Registry) void {
     var it = self.map.valueIterator();
     while (it.next()) |e| registry.destroy(e.*);
     self.map.clearRetainingCapacity();
+    self.changed.clearRetainingCapacity();
     self.building = false;
     self.climb = null;
     self.copy.parts.clearRetainingCapacity();
@@ -177,10 +185,88 @@ fn putScaffold(self: *Blueprint, registry: *Registry, cell: [3]i32) !bool {
     return true;
 }
 
+/// What everyone who plays shares about one block: what to do there now.
+pub const Shared = struct {
+    at: [3]i32,
+    place: ?ItemId = null,
+    clear: bool = false,
+
+    /// Whether what's to go there may come from another player.
+    fn valid(self: Shared) bool {
+        const item = self.place orelse return true;
+        // a number that isn't an item has no name
+        return std.enums.tagName(ItemId, item) != null and item.block() != null;
+    }
+};
+
+pub fn sharedAt(self: *const Blueprint, registry: *const Registry, cell: [3]i32) Shared {
+    const e = self.get(cell) orelse return .{ .at = cell };
+    return .{
+        .at = cell,
+        .place = self.itemAt(registry, cell),
+        .clear = registry.has(Clear, e),
+    };
+}
+
+/// Plans what another player says, unless it's no block or the plan is full. A host then
+/// passes `changed` on, what it refused too, so that everyone ends up with its plan.
+pub fn setShared(self: *Blueprint, registry: *Registry, to: Shared, by_host: bool) !void {
+    // coordinates next to it must not overflow
+    for (to.at) |v| if (@abs(v) > max_coordinate) return;
+    if (!by_host) self.touch(registry, to.at);
+    if (!to.valid() or std.meta.eql(to, self.sharedAt(registry, to.at))) return;
+    const known = self.changed.contains(to.at);
+    self.unplan(registry, to.at);
+    // the host's plan always fits; a player's own scaffolds come on top of it
+    const most: usize = if (by_host) 2 * capacity else capacity;
+    if (to.place != null or to.clear) {
+        if (try self.entityAt(registry, to.at, most)) |e| {
+            errdefer self.drop(registry, e);
+            if (to.place) |item| _ = try registry.emplace(Place, e, .{ .item = item });
+            if (to.clear) _ = try registry.emplace(Clear, e, .{});
+        }
+    }
+    if (by_host and !known) _ = self.changed.swapRemove(to.at);
+}
+
+/// Every block with something to share, for a player who joins.
+pub fn sharedAll(
+    self: *const Blueprint,
+    registry: *const Registry,
+    gpa: std.mem.Allocator,
+) ![]Shared {
+    var all: std.ArrayList(Shared) = .empty;
+    errdefer all.deinit(gpa);
+    var it = self.map.keyIterator();
+    while (it.next()) |cell| {
+        const shared = self.sharedAt(registry, cell.*);
+        if (shared.place != null or shared.clear) try all.append(gpa, shared);
+    }
+    return all.toOwnedSlice(gpa);
+}
+
+/// What the blocks in `changed` are like now; it's empty after.
+pub fn takeChanged(
+    self: *Blueprint,
+    registry: *const Registry,
+    gpa: std.mem.Allocator,
+) ![]Shared {
+    const all = try gpa.alloc(Shared, self.changed.count());
+    for (all, self.changed.keys()) |*to, cell| to.* = self.sharedAt(registry, cell);
+    self.changed.clearRetainingCapacity();
+    return all;
+}
+
+fn touch(self: *Blueprint, registry: *const Registry, cell: [3]i32) void {
+    self.changed.put(registry.allocator, cell, {}) catch
+        std.log.err("out of memory: a change to the blueprint isn't shared", .{});
+}
+
 /// The entity for `cell`, to plan something new there: a new one if need be, or null when
 /// the plan has `most`.
 fn entityAt(self: *Blueprint, registry: *Registry, cell: [3]i32, most: usize) !?Entity {
     if (self.get(cell)) |e| {
+        self.touch(registry, cell);
         _ = registry.remove(Blocked, e);
         return e;
     }
@@ -190,6 +276,7 @@ fn entityAt(self: *Blueprint, registry: *Registry, cell: [3]i32, most: usize) !?
     errdefer registry.destroy(e);
     _ = try registry.emplace(Planned, e, .{ .cell = cell });
     self.map.putAssumeCapacityNoClobber(cell, e);
+    self.touch(registry, cell);
     return e;
 }
 
@@ -208,6 +295,7 @@ pub fn clears(self: *const Blueprint, registry: *const Registry, cell: [3]i32) b
 /// Takes what is planned at `cell` off the plan. A scaffold there still goes in the end.
 pub fn unplan(self: *Blueprint, registry: *Registry, cell: [3]i32) void {
     const e = self.get(cell) orelse return;
+    self.touch(registry, cell);
     _ = registry.remove(Place, e);
     _ = registry.remove(Clear, e);
     self.drop(registry, e);
@@ -216,6 +304,7 @@ pub fn unplan(self: *Blueprint, registry: *Registry, cell: [3]i32) void {
 pub fn remove(self: *Blueprint, registry: *Registry, cell: [3]i32) bool {
     const kv = self.map.fetchRemove(cell) orelse return false;
     registry.destroy(kv.value);
+    self.touch(registry, cell);
     return true;
 }
 
@@ -646,6 +735,7 @@ pub fn ended(self: *Blueprint, world: anytype, game: *Game, was: Orders.Step.End
             const e = planned orelse return;
             if (!self.clears(registry, cell)) return;
             if (!was.done) return self.failed(world, game, e, was.short);
+            self.touch(registry, cell);
             _ = registry.remove(Clear, e);
             _ = registry.remove(Scaffold, e);
             self.drop(registry, e);
@@ -1058,7 +1148,7 @@ pub fn decode(self: *Blueprint, registry: *Registry, data: []const u8) !void {
         var cell: [3]i32 = undefined;
         for (&cell) |*v| v.* = try in.takeInt(i32, .little);
         // far outside any world; coordinates next to it must not overflow
-        for (cell) |v| if (@abs(v) > 1 << 30) return error.BadCell;
+        for (cell) |v| if (@abs(v) > max_coordinate) return error.BadCell;
         const flags: Flags = if (from == 1) .{ .place = true } else @bitCast(try in.takeByte());
         if (flags._ != 0 or flags == Flags{}) return error.BadFlags;
         if (flags.place) _ = try self.put(registry, cell, try takeItem(&in));
@@ -1627,4 +1717,83 @@ test "what is planned doesn't change the game's digest" {
     _ = try game.blueprint.putClear(&game.registry, .{ 4, 0, 0 });
     _ = try game.blueprint.putScaffold(&game.registry, .{ 5, 0, 0 });
     try testing.expectEqual(before_plan, game.digest());
+}
+
+test "a shared change is taken as it is, and one that is no good isn't" {
+    var game = try testGame();
+    defer game.deinit();
+    const reg = &game.registry;
+    const plan = &game.blueprint;
+    const far = std.math.minInt(i32);
+    const bad = [_]Shared{
+        .{ .at = .{ far, 0, 0 }, .clear = true },
+        .{ .at = .{ 1, 0, 0 }, .place = .stick },
+        .{ .at = .{ 1, 0, 0 }, .place = @fromBackingInt(9999) },
+    };
+    for (bad) |one| try plan.setShared(reg, one, false);
+    try testing.expectEqual(0, plan.count());
+    // the sender hears that it isn't planned
+    const refused = try plan.takeChanged(reg, testing.allocator);
+    defer testing.allocator.free(refused);
+    try testing.expectEqualSlices(Shared, &.{.{ .at = .{ 1, 0, 0 } }}, refused);
+
+    const one: Shared = .{
+        .at = .{ 1, 0, 0 },
+        .place = .planks,
+        .clear = true,
+    };
+    // from the host it isn't sent back; from anyone else it's passed on
+    try plan.setShared(reg, one, true);
+    try testing.expectEqual(0, plan.changed.count());
+    try testing.expectEqual(one, plan.sharedAt(reg, one.at));
+    try plan.setShared(reg, .{ .at = one.at }, false);
+    try testing.expectEqual(0, plan.count());
+    const passed = try plan.takeChanged(reg, testing.allocator);
+    defer testing.allocator.free(passed);
+    try testing.expectEqualSlices(Shared, &.{.{ .at = one.at }}, passed);
+
+    // scaffolds are each player's own, and stay when the plan there goes
+    try testing.expect(try plan.putScaffold(reg, one.at));
+    try plan.setShared(reg, one, true);
+    try plan.setShared(reg, .{ .at = one.at }, true);
+    try testing.expect(reg.has(Scaffold, plan.get(one.at).?));
+    const all = try plan.sharedAll(reg, testing.allocator);
+    defer testing.allocator.free(all);
+    try testing.expectEqual(0, all.len);
+}
+
+test "building comes out the same when its input is replayed" {
+    var steps: std.ArrayList(@import("input.zig").TickInput) = .empty;
+    defer steps.deinit(testing.allocator);
+    var digests: [2]u64 = undefined;
+    for (&digests, 0..) |*digest, round| {
+        var world: TestWorld = .{};
+        defer world.deinit();
+        var game = try testGame();
+        defer game.deinit();
+        const reg = &game.registry;
+        // something to dig, scaffolds in a chest, and a pillar to climb for
+        try world.setBlock(6, 0, 3, .dirt);
+        const chest = [3]i32{ -4, 0, 0 };
+        try world.setBlock(chest[0], chest[1], chest[2], .chest);
+        try game.containers.create(reg, chest, .chest);
+        const slots = Containers.slots(reg, game.containers.get(chest).?);
+        slots[0] = .of(.scaffold, 20);
+        slots[1] = .of(.planks, 20);
+        if (round == 0) {
+            const plan = &game.blueprint;
+            _ = try plan.putClear(reg, .{ 6, 0, 3 });
+            for (0..9) |y| _ = try plan.put(reg, .{ 6, @intCast(y), 3 }, .planks);
+            Orders.recorded = &steps;
+            defer Orders.recorded = null;
+            try buildAll(&world, &game, 200);
+            try testing.expectEqual(0, plan.count());
+        } else for (steps.items) |tick| {
+            _ = try game.tick(&world, tick, 1, 1.0 / 60.0);
+        }
+        for (0..9) |y| try testing.expectEqual(.planks, world.getBlock(6, @intCast(y), 3).?);
+        try testing.expectEqual(0, scaffoldsIn(&world));
+        digest.* = game.digest();
+    }
+    try testing.expectEqual(digests[0], digests[1]);
 }
