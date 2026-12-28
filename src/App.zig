@@ -277,6 +277,8 @@ target: ?raycast.Hit,
 // the frame loop
 frame_counter: u64,
 needs_recreate: bool,
+/// the one the window is in; `settings.display_mode` is the one asked for
+display_mode: Settings.DisplayMode,
 /// keys and buttons go to the game, rather than a screen, a menu or the debug windows.
 /// The mouse is captured then, but stays free in the third-person camera (`setPlaying`)
 playing: bool,
@@ -323,19 +325,40 @@ pub fn init(
     self.record = Record.fromArgs(args);
     self.input_log = if (args.record_input) |path| .{ .path = path, .out = .init(gpa) } else null;
     errdefer if (self.input_log) |*input_log| input_log.out.deinit();
+    self.settings = .{};
+    self.bench = if (args.bench) |spec| Bench.init(spec, &self.settings) else null;
+    // the benchmark and recordings always start from fresh terrain, and don't save; so
+    // does recording the input, so a replay can start from the same world
+    self.saves_dir = if (self.bench == null and self.record == null and self.input_log == null)
+        openSavesDir(io, gpa)
+    else
+        null;
+    errdefer if (self.saves_dir) |dir| dir.close(io);
+    // read before there's a window, which opens in the display mode chosen; the
+    // benchmark and recordings are always windowed, at a size of their own
+    var saved_graphics = loadGraphics(io, gpa, self.saves_dir);
+    self.settings.display_mode = if (self.bench == null and self.record == null)
+        saved_graphics.display_mode
+    else
+        .windowed;
+
     const window_size: [2]c_int = if (self.record != null) Record.window_size else .{ 1600, 900 };
     self.window = c.SDL_CreateWindow(
         "zig-vox-renderer",
         window_size[0],
         window_size[1],
-        c.SDL_WINDOW_VULKAN | c.SDL_WINDOW_RESIZABLE | c.SDL_WINDOW_HIGH_PIXEL_DENSITY,
+        c.SDL_WINDOW_VULKAN | c.SDL_WINDOW_RESIZABLE | c.SDL_WINDOW_HIGH_PIXEL_DENSITY |
+            c.SDL_WINDOW_HIDDEN,
     ) orelse {
         log.err("SDL_CreateWindow failed: {s}", .{c.SDL_GetError()});
         return error.SdlWindowFailed;
     };
     errdefer c.SDL_DestroyWindow(self.window);
-
-    self.settings = .{};
+    self.applyDisplayMode();
+    if (!c.SDL_ShowWindow(self.window)) {
+        log.err("SDL_ShowWindow failed: {s}", .{c.SDL_GetError()});
+        return error.SdlWindowFailed;
+    }
 
     self.sounds = Sounds.init(gpa, self.settings.master_volume);
     errdefer self.sounds.deinit();
@@ -344,20 +367,12 @@ pub fn init(
         @max(@as(u64, size) << 20, min_arena_bytes)
     else
         null;
-    self.bench = if (args.bench) |spec| Bench.init(spec, &self.settings) else null;
     // for measuring: the benchmark reads no saved settings
     if (args.render_scale) |scale| self.settings.render_scale = scale;
     // after `--bench`, which turns VSync off
     if (args.vsync) self.settings.vsync = true;
     // recordings don't run in real time, so they needn't wait for the display
     if (self.record != null) self.settings.vsync = false;
-    // the benchmark and recordings always start from fresh terrain, and don't save; so
-    // does recording the input, so a replay can start from the same world
-    self.saves_dir = if (self.bench == null and self.record == null and self.input_log == null)
-        openSavesDir(io, gpa)
-    else
-        null;
-    errdefer if (self.saves_dir) |dir| dir.close(io);
 
     // Vulkan setup
     self.ctx = try VulkanContext.init(gpa, self.window);
@@ -554,7 +569,9 @@ pub fn init(
     // the first frame remakes the swapchain if VSync or the render scale differ; the
     // benchmark and recordings keep the settings their arguments gave
     if (self.bench == null and self.record == null) {
-        self.settings.applyGraphics(loadGraphics(io, gpa, self.saves_dir));
+        // the one the window could open in
+        saved_graphics.display_mode = self.settings.display_mode;
+        self.settings.applyGraphics(saved_graphics);
     } else {
         // and are seen from the player's eye
         self.settings.camera_view = .first;
@@ -1949,6 +1966,11 @@ pub fn iterate(self: *App) !bool {
         // in a menu, to the menu
         const in_screen = game.seat().screen != null;
         const in_menu = menu.screen != null;
+        // in the game and in every menu
+        if (event.type == c.SDL_EVENT_KEY_DOWN and self.togglesBorderless(event.key)) {
+            if (!event.key.repeat) self.toggleBorderless();
+            continue;
+        }
         if (self.command_line.open and !in_menu and self.commandLineEvent(event)) continue;
         // with the mouse free while playing, it can also use the debug windows
         const over_windows = self.playing and self.orbiting() and !self.orbit.rotating and
@@ -2075,6 +2097,11 @@ pub fn iterate(self: *App) !bool {
             },
             else => {},
         }
+    }
+
+    if (settings.display_mode != self.display_mode) {
+        self.applyDisplayMode();
+        self.needs_recreate = true;
     }
 
     // nothing to render to while minimized
@@ -3581,6 +3608,7 @@ fn actionPressed(self: *App, action: controls.Action) void {
                 &settings.controls_help;
             shown.* = !shown.*;
         },
+        .toggle_borderless => self.toggleBorderless(),
         .debug_window => self.settings.show_debug = !self.settings.show_debug,
         .command => {
             self.command_line.start();
@@ -4317,6 +4345,50 @@ fn setPlaying(self: *App, playing: bool) void {
         self.breaking = false;
     }
     self.updateMouse();
+}
+
+/// Puts the window in `settings.display_mode`; when SDL can't, that becomes windowed.
+fn applyDisplayMode(self: *App) void {
+    if (!setDisplayMode(self.window, self.settings.display_mode)) {
+        log.err("changing to {t} failed: {s}; staying windowed", .{
+            self.settings.display_mode,
+            c.SDL_GetError(),
+        });
+        self.settings.display_mode = .windowed;
+        _ = c.SDL_SetWindowFullscreen(self.window, false);
+    }
+    self.display_mode = self.settings.display_mode;
+}
+
+/// False when SDL refuses (see `SDL_GetError`).
+fn setDisplayMode(window: *c.SDL_Window, mode: Settings.DisplayMode) bool {
+    switch (mode) {
+        .windowed => return c.SDL_SetWindowFullscreen(window, false),
+        // without a mode of its own, SDL's fullscreen is a borderless window
+        .borderless => if (!c.SDL_SetWindowFullscreenMode(window, null)) return false,
+        .fullscreen => {
+            const desktop = c.SDL_GetDesktopDisplayMode(c.SDL_GetDisplayForWindow(window));
+            if (desktop == null or !c.SDL_SetWindowFullscreenMode(window, desktop)) return false;
+        },
+    }
+    return c.SDL_SetWindowFullscreen(window, true);
+}
+
+/// Whether a key switches between windowed and borderless: not in the benchmark, while
+/// the Controls screen waits for a key, or when it types into a text field.
+fn togglesBorderless(self: *const App, key: c.SDL_KeyboardEvent) bool {
+    const input = keyInput(key.scancode);
+    if (self.bindings.actionFor(input) != .toggle_borderless) return false;
+    if (self.bench != null) return false;
+    if (self.menu.screen == .controls and self.menu.controls.capturing != null) return false;
+    return !self.text_input_on or input.key.isFunction();
+}
+
+/// Switches between windowed and borderless, now (the next frame applies it) and the
+/// next time the game starts.
+fn toggleBorderless(self: *App) void {
+    self.settings.display_mode = self.settings.display_mode.toggled();
+    saveGraphics(self.io, self.gpa, self.saves_dir, &self.settings);
 }
 
 /// Captures the mouse while it turns a camera, and frees it otherwise.

@@ -47,6 +47,7 @@ The sun, the sky and the light change with the time of day, with stars at night:
 | P | Toggle peaceful (no shades) |
 | F5 | Change the camera: third person from further away with the mouse free (the default, see below), first person, from behind, from in front. The one used last is remembered |
 | H | Show or hide the controls listed on the left of the screen (remembered) |
+| F11 | Switch between a window and borderless fullscreen (remembered) |
 | / | Open the command line (see Commands) |
 | Esc | Open the pause menu |
 
@@ -99,7 +100,13 @@ The pause menu has: back to the game, Peaceful, the difficulty (each click moves
 
 ### Graphics
 
-**Graphics**, on the title screen and in the pause menu, holds the settings a player would change: render scale, VSync, field of view, render distance, distant terrain and its reach, fast leaves, fog, ambient occlusion, the sky gradient and ink outlines. Changes show at once and are saved in `saves/graphics.zon` when the screen is left (and on exit). The rest of the rendering settings (lighting colours, the sun, budgets, culling) are developer tools, in the debug window.
+**Graphics**, on the title screen and in the pause menu, holds the settings a player would change: display mode, render scale, VSync, field of view, render distance, distant terrain and its reach, fast leaves, fog, ambient occlusion, the sky gradient and ink outlines. Changes show at once and are saved in `saves/graphics.zon` when the screen is left (and on exit). The rest of the rendering settings (lighting colours, the sun, budgets, culling) are developer tools, in the debug window.
+
+**Display mode** is one of three. The game starts in Borderless until another is chosen; F11 switches between Borderless and Windowed anywhere, and goes from Fullscreen to Windowed.
+
+- **Fullscreen** has the display to itself, at the desktop's resolution and refresh rate. It minimizes when you switch to another app.
+- **Borderless** is a window without a frame that fills the screen, so switching to other apps is quick.
+- **Windowed** is a window you can resize and move. It comes back at the size and place it had before going fullscreen, but starts at 1600 x 900.
 
 **Render distance** is limited by memory: every chunk column in range keeps its meshes on the GPU (about 200 KB each: 12 bytes for each face, which the vertex shader turns into its four corners) and its blocks in system memory, so the cost grows with the square of the distance. The line under the slider says about how far this machine fits, from the GPU memory it may use, the system memory and what the terrain around you really takes. You can ask for more: the note turns orange, the game draws as far as fits, nearest first, and distant terrain (when it's on) covers the rest. The setting itself isn't changed. The debug window's Stats show the distance drawn and the memory behind it, and `--bench=limit` (see [Benchmark](BUILD.md#benchmark)) also checks the frame rate.
 
@@ -291,6 +298,7 @@ Done items are at the top. They stay for twenty commits after the one that finis
 
 | Done | Item | Finished in |
 | --- | --- | --- |
+| [x] | Add options for graphics to have `Fullscreen`, `Borderless`, `Windowed` | |
 | [x] | Third-person camera: cut away roofs, trees and caves that hide the player | 0fb640d |
 | [x] | Third-person camera: keep moving around with the inventory open; it snaps to the top left or is dragged anywhere, and minimizes to look around until clicked | 3ba696c |
 | [x] | Third-person camera: load terrain around an unlocked camera, not only around the player | 0c12edb |
@@ -315,5 +323,4 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | Use our ECS wherever it fits; look at moving orders onto it | |
 | [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |
 | [ ] | Review the pickup, hurt, eating and block-breaking sounds | |
-| [ ] | Add options for graphics to have `Fullscreen`, `Borderless`, `Windowed`  | |
 | [ ] | Menus: move the Controls screen and the pause menu onto the `Table` layout | |

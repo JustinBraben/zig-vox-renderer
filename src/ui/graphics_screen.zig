@@ -1,4 +1,4 @@
-//! The Graphics screen of the menus: the settings a player would change (render scale,
+//! The Graphics screen of the menus: the settings a player would change (display mode, render scale,
 //! VSync, field of view, render distance, distant terrain, loading speed, leaves, fog,
 //! ambient occlusion, sky, ink outlines). It changes `Settings` as it goes, so the world shows each change at
 //! once; the caller saves them (graphics.zon) when the screen is left. The other
@@ -98,6 +98,48 @@ const Check = enum {
     }
 };
 
+const display_mode_name = "Display mode";
+
+fn displayModeLabel(mode: Settings.DisplayMode) []const u8 {
+    return switch (mode) {
+        .fullscreen => "Fullscreen",
+        .borderless => "Borderless",
+        .windowed => "Windowed",
+    };
+}
+
+/// How wide the display mode's row is, in pixels.
+fn displayModeWidth(ui: *const Ui) f32 {
+    var w = ui.textWidth(display_mode_name);
+    for (std.enums.values(Settings.DisplayMode)) |mode| {
+        w += ui.px(column_gap) + ui.toggleWidth(displayModeLabel(mode));
+    }
+    return w;
+}
+
+/// The display mode's name and a radio button for each.
+fn displayModeRow(ui: *Ui, col: *Column, settings: *Settings) void {
+    const row = col.take(ui.px(row_height));
+    ui.label(row, theme.text, display_mode_name);
+    var x = row.x + ui.textWidth(display_mode_name);
+    for (std.enums.values(Settings.DisplayMode), 0..) |mode, i| {
+        const label = displayModeLabel(mode);
+        x += ui.px(column_gap);
+        const w = ui.toggleWidth(label);
+        const area: widgets.Rect = .{
+            .x = x,
+            .y = row.y,
+            .w = w,
+            .h = row.h,
+        };
+        const selected = settings.display_mode == mode;
+        if (ui.radio(widgets.idIndex("display_mode", i), area, selected, label)) {
+            settings.display_mode = mode;
+        }
+        x += w;
+    }
+}
+
 /// The sliders' table: names, values and tracks. The values' column fits the largest of
 /// each, so nothing moves while a slider is dragged.
 fn sliderTable(ui: *const Ui, settings: *const Settings, window: [2]u32) Table(3) {
@@ -130,6 +172,7 @@ fn sliderTable(ui: *const Ui, settings: *const Settings, window: [2]u32) Table(3
 /// How wide the screen's content is, in pixels: enough for its longest line.
 pub fn contentWidth(ui: *const Ui, settings: *const Settings, window: [2]u32) f32 {
     var w = @max(ui.px(min_content_width), sliderTable(ui, settings, window).minWidth());
+    w = @max(w, displayModeWidth(ui));
     for (std.enums.values(Check)) |check| w = @max(w, ui.toggleWidth(check.label()));
     // the longest notes: past what fits, with and without distant terrain
     var over = settings.*;
@@ -156,6 +199,8 @@ pub fn draw(
     ui.textCentered(col.take(ui.px(44)), 32, theme.text, "Graphics");
     col.skip(ui.px(12));
 
+    displayModeRow(ui, col, settings);
+    col.skip(gap);
     const table = sliderTable(ui, settings, window);
     {
         const row = sliderRow(ui, &table, col, .render_scale, settings, window);
@@ -306,6 +351,7 @@ test "names and values stay clear of their sliders, which don't move as values c
         };
         const width = contentWidth(&ui, &high, window);
         try testing.expectEqual(width, contentWidth(&ui, &low, window));
+        try testing.expect(displayModeWidth(&ui) <= width);
         var track_x: ?f32 = null;
         for ([_]Settings{ low, high }) |settings| {
             const table = sliderTable(&ui, &settings, window);

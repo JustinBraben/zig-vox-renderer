@@ -5,6 +5,8 @@ const cameras = @import("camera.zig");
 
 const Settings = @This();
 
+/// how the window sits on the screen; F11 switches between windowed and borderless
+display_mode: DisplayMode = .borderless,
 vsync: bool = true,
 /// the world is drawn at this fraction of the window's resolution and upscaled; the HUD
 /// and menus stay sharp. See `renderScale`.
@@ -93,6 +95,20 @@ camera_view: cameras.View = .orbit,
 /// the window, 1 at the right and the bottom
 inventory_at: [2]f32 = .{ 0, 0 },
 
+pub const DisplayMode = enum {
+    /// the display to itself, at the desktop's resolution and refresh rate
+    fullscreen,
+    /// a window without a frame that fills the screen
+    borderless,
+    /// a window with a frame, of any size
+    windowed,
+
+    /// What F11 changes to: windowed, or borderless from there.
+    pub fn toggled(self: DisplayMode) DisplayMode {
+        return if (self == .windowed) .borderless else .windowed;
+    }
+};
+
 /// Sun azimuth at `time_of_day`, in degrees: 15 per hour.
 pub fn sunAzimuth(self: *const Settings) f32 {
     return self.sun_azimuth + (self.time_of_day - 12) * 15;
@@ -118,6 +134,7 @@ pub fn sunlight(self: *const Settings) f32 {
 /// remembered, saved in saves/graphics.zon: the fields of the same names, with their
 /// defaults.
 pub const Graphics = struct {
+    display_mode: DisplayMode = defaults.display_mode,
     render_scale: f32 = defaults.render_scale,
     vsync: bool = defaults.vsync,
     fov_deg: f32 = defaults.fov_deg,
@@ -229,10 +246,18 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) f32 {
     return t * t * (3 - 2 * t);
 }
 
+test "F11 goes to a window, and from there to borderless" {
+    const testing = std.testing;
+    try testing.expectEqual(DisplayMode.windowed, DisplayMode.borderless.toggled());
+    try testing.expectEqual(DisplayMode.borderless, DisplayMode.windowed.toggled());
+    try testing.expectEqual(DisplayMode.windowed, DisplayMode.fullscreen.toggled());
+}
+
 test "graphics.zon round trips, and partial or odd files still load" {
     const testing = std.testing;
     var settings: Settings = .{};
     settings.render_scale = 0.7;
+    settings.display_mode = .fullscreen;
     settings.vsync = false;
     settings.render_distance = 12;
     settings.fog_enabled = false;
@@ -260,6 +285,8 @@ test "graphics.zon round trips, and partial or odd files still load" {
     try testing.expectEqual(true, partial.controls_help);
     // one from before the camera was remembered starts with the third-person one
     try testing.expectEqual(cameras.View.orbit, partial.camera_view);
+    // and one from before there were display modes, with the borderless window
+    try testing.expectEqual(DisplayMode.borderless, partial.display_mode);
     var applied: Settings = .{};
     applied.applyGraphics(partial);
     try testing.expectEqual(render_distance_range[1], applied.render_distance);

@@ -37,6 +37,7 @@ pub const Action = enum {
     blueprint_turn,
     blueprint_clear,
     blueprint_help,
+    toggle_borderless,
     pause,
     debug_window,
     command,
@@ -109,6 +110,7 @@ const infos = blk: {
         .blueprint_turn => .{ .name = "Turn the copy (blueprint mode)", .category = .game, .default = .{ .key = .t } },
         .blueprint_clear => .{ .name = "Clear the ground (blueprint mode)", .category = .game, .default = .{ .key = .z } },
         .blueprint_help => .{ .name = "Show / hide controls on screen", .category = .game, .default = .{ .key = .h } },
+        .toggle_borderless => .{ .name = "Windowed / borderless", .category = .game, .default = .{ .key = .f11 } },
         .pause => .{ .name = "Pause / close", .category = .game, .fixed = "Esc" },
         .debug_window => .{ .name = "Debug window", .category = .game, .default = .{ .key = .f3 } },
         .command => .{ .name = "Command line (creative)", .category = .game, .default = .{ .key = .slash } },
@@ -220,6 +222,12 @@ pub const Key = enum(u16) {
     pub fn reserved(self: Key) bool {
         const v = @backingInt(self);
         return self == .escape or (v >= @backingInt(Key.@"1") and v <= @backingInt(Key.@"9"));
+    }
+
+    /// F1 to F12, which never type anything into a text field.
+    pub fn isFunction(self: Key) bool {
+        const v = @backingInt(self);
+        return v >= @backingInt(Key.f1) and v <= @backingInt(Key.f12);
     }
 };
 
