@@ -14,6 +14,7 @@ const World = @import("world.zig").World;
 const Area = @import("world.zig").Area;
 const Game = @import("game.zig").Game;
 const input = @import("game.zig").input;
+const file_system = @import("file_system.zig");
 
 const physics_dt = 1.0 / 60.0;
 
@@ -25,7 +26,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("usage: zig build replay -- <file recorded with --record-input>\n", .{});
         return error.BadArgument;
     }
-    const data = try std.Io.Dir.cwd().readFileAlloc(io, args[1], gpa, .limited(1 << 30));
+    const data = try file_system.readFile(io, gpa, file_system.cwd(), args[1], 1 << 30);
     defer gpa.free(data);
 
     const first = play(gpa, io, data) catch |err| switch (err) {

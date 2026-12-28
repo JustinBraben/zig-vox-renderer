@@ -15,6 +15,7 @@ test {
     _ = @import("time.zig");
     _ = @import("world.zig");
     _ = @import("game.zig");
+    _ = @import("file_system.zig");
     _ = @import("net/protocol.zig");
     _ = @import("net/Session.zig");
     _ = @import("gfx.zig").sprites;

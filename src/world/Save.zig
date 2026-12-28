@@ -26,6 +26,7 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const file_system = @import("../file_system.zig");
 const Chunk = @import("Chunk.zig");
 const BlockId = @import("block.zig").BlockId;
 const Inventory = @import("../game.zig").Inventory;
@@ -91,8 +92,7 @@ pub fn memory(io: Io, allocator: Allocator) Save {
 pub fn open(io: Io, allocator: Allocator, saves: Io.Dir, seed: u64) !Save {
     var buf: [32]u8 = undefined;
     const name = try std.fmt.bufPrint(&buf, "world-{d}", .{seed});
-    try saves.createDirPath(io, name);
-    const dir = try saves.openDir(io, name, .{});
+    const dir = try file_system.openOrCreateDir(io, saves, name);
     return .{
         .io = io,
         .allocator = allocator,
@@ -144,7 +144,7 @@ pub fn store(self: *Save, pos: Chunk.Pos, blocks: ?*const Chunk.Blocks, uniform:
 /// chunks (to send them to a player joining over the network).
 pub fn readAll(self: *Save) !void {
     const world = self.dir orelse return;
-    const dir = try world.openDir(self.io, ".", .{ .iterate = true });
+    const dir = try file_system.openDirToList(self.io, world, ".");
     defer dir.close(self.io);
     var it = dir.iterate();
     while (try it.next(self.io)) |entry| {
@@ -195,7 +195,7 @@ pub fn flush(self: *Save) !void {
         try self.encodeRegion(entry.key_ptr.*, &data);
         var name_buf: [64]u8 = undefined;
         const name = regionName(&name_buf, entry.key_ptr.*);
-        try writeAtomically(self.io, dir, name, data.items);
+        try file_system.replaceFile(self.io, dir, name, data.items);
         region.dirty = false;
     }
 }
@@ -216,7 +216,7 @@ pub fn writePlayer(self: *Save, player: Player) !void {
 pub fn writeJoined(self: *Save, name: []const u8, player: Player) !void {
     const dir = self.dir orelse return;
     var buf: [joined_path_len]u8 = undefined;
-    try dir.createDirPath(self.io, "players");
+    try file_system.createDirPath(self.io, dir, "players");
     try writePlayerFile(self.io, dir, joinedPath(&buf, name), player);
 }
 
@@ -277,7 +277,7 @@ fn writePlayerFile(io: Io, dir: Io.Dir, path: []const u8, player: Player) !void 
     const random = player.random orelse std.mem.zeroes(RandomState);
     for (random.game ++ random.mobs) |v| w.int(u64, v);
     std.debug.assert(w.at == data.len);
-    try writeAtomically(io, dir, path, &data);
+    try file_system.replaceFile(io, dir, path, &data);
 }
 
 /// The player as last written, or null when there is none (or it can't be read).
@@ -381,7 +381,7 @@ pub fn parseWorldName(name: []const u8) ?u64 {
 pub fn listWorlds(io: Io, allocator: Allocator, saves: Io.Dir) ![]WorldInfo {
     var list: std.ArrayList(WorldInfo) = .empty;
     errdefer list.deinit(allocator);
-    const dir = try saves.openDir(io, ".", .{ .iterate = true });
+    const dir = try file_system.openDirToList(io, saves, ".");
     defer dir.close(io);
     var it = dir.iterate();
     while (try it.next(io)) |entry| {
@@ -434,28 +434,26 @@ pub const Extra = enum {
 /// Writes `data` as the world's `extra` file.
 pub fn writeExtra(self: *Save, extra: Extra, data: []const u8) !void {
     const dir = self.dir orelse return;
-    try writeAtomically(self.io, dir, extra.fileName(), data);
+    try file_system.replaceFile(self.io, dir, extra.fileName(), data);
 }
 
 /// The `extra` file as last written, or null when there is none (or it can't be read).
 /// Free the result with `allocator`.
 pub fn readExtra(self: *Save, allocator: Allocator, extra: Extra) ?[]u8 {
     const dir = self.dir orelse return null;
-    return dir.readFileAlloc(
+    return file_system.readFileOptional(
         self.io,
-        extra.fileName(),
         allocator,
-        .limited(max_file_size),
-    ) catch |err| switch (err) {
-        error.FileNotFound => null,
-        else => {
-            log.err("reading {s} failed: {t}; {s} lost", .{
-                extra.fileName(),
-                err,
-                extra.contents(),
-            });
-            return null;
-        },
+        dir,
+        extra.fileName(),
+        max_file_size,
+    ) catch |err| {
+        log.err("reading {s} failed: {t}; {s} lost", .{
+            extra.fileName(),
+            err,
+            extra.contents(),
+        });
+        return null;
     };
 }
 
@@ -467,19 +465,17 @@ fn readRegion(self: *Save, region: [2]i32) !void {
     const dir = self.dir orelse return;
     var name_buf: [64]u8 = undefined;
     const name = regionName(&name_buf, region);
-    const data = dir.readFileAlloc(
+    const data = file_system.readFileOptional(
         self.io,
-        name,
         self.allocator,
-        .limited(max_file_size),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return,
-        else => {
-            log.err("reading {s} failed: {t}; its edits are not loaded", .{ name, err });
-            entry.value_ptr.broken = true;
-            return;
-        },
-    };
+        dir,
+        name,
+        max_file_size,
+    ) catch |err| {
+        log.err("reading {s} failed: {t}; its edits are not loaded", .{ name, err });
+        entry.value_ptr.broken = true;
+        return;
+    } orelse return;
     defer self.allocator.free(data);
     self.decodeRegion(data) catch |err| {
         log.err("{s} is damaged ({t}); its edits are not loaded", .{ name, err });
@@ -529,15 +525,6 @@ fn encodeRegion(self: *const Save, region: [2]i32, out: *std.ArrayList(u8)) !voi
 
 fn regionName(buf: []u8, region: [2]i32) []const u8 {
     return std.fmt.bufPrint(buf, "r.{d}.{d}.dat", .{ region[0], region[1] }) catch unreachable;
-}
-
-/// Writes a temporary file and renames it over `name`, so a crash midway never leaves
-/// a half-written file.
-fn writeAtomically(io: Io, dir: Io.Dir, name: []const u8, data: []const u8) !void {
-    var tmp_buf: [joined_path_len + 8]u8 = undefined;
-    const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{name});
-    try dir.writeFile(io, .{ .sub_path = tmp, .data = data });
-    try dir.rename(tmp, dir, name, io);
 }
 
 /// Run-length encoded blocks; `uniform` when `blocks` is null.

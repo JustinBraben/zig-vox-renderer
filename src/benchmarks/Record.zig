@@ -13,6 +13,7 @@ const Swapchain = @import("../gfx.zig").Swapchain;
 const VkMemory = @import("dvui_vulkan_renderer").VkMemory;
 const Bench = @import("Bench.zig");
 const Args = @import("../Args.zig");
+const file_system = @import("../file_system.zig");
 
 const Record = @This();
 
@@ -203,13 +204,11 @@ pub fn save(
         data[header.len + i * 3 ..][0..3].* = .{ pixel[red], pixel[1], pixel[blue] };
     }
 
-    const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(io, self.dir);
-    var dir = try cwd.openDir(io, self.dir, .{});
+    const dir = try file_system.openOrCreateDir(io, file_system.cwd(), self.dir);
     defer dir.close(io);
     var name_buf: [16]u8 = undefined;
     const name = try std.fmt.bufPrint(&name_buf, "{d:0>4}.ppm", .{self.index});
-    try dir.writeFile(io, .{ .sub_path = name, .data = data });
+    try file_system.writeFile(io, dir, name, data);
 
     self.index += 1;
     self.settled = 0;

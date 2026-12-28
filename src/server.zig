@@ -18,6 +18,7 @@ const input = @import("game.zig").input;
 const net = @import("net.zig");
 const Settings = @import("Settings.zig");
 const time = @import("time.zig");
+const file_system = @import("file_system.zig");
 
 const log = std.log.scoped(.server);
 
@@ -78,7 +79,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const options = (try parseArgs(args)) orelse return;
 
-    const saves = try openSavesDir(io, gpa);
+    const saves = try file_system.openSavesDir(io, gpa);
     defer saves.close(io);
     const seed = options.seed orelse lastPlayed(io, gpa, saves) orelse 0;
 
@@ -240,17 +241,6 @@ const Context = struct {
 fn spawnPoint(world: *const World) @Vector(3, f64) {
     const x, const h, const z = world.terrain.spawnColumn(0, 0);
     return .{ @as(f64, @floatFromInt(x)) + 0.5, @floatFromInt(h + 1), @as(f64, @floatFromInt(z)) + 0.5 };
-}
-
-/// `saves/` next to the executable, as the game has it.
-fn openSavesDir(io: std.Io, gpa: std.mem.Allocator) !std.Io.Dir {
-    const exe_path = try std.process.executableDirPathAlloc(io, gpa);
-    defer gpa.free(exe_path);
-    const exe_dir = try std.Io.Dir.openDirAbsolute(io, exe_path, .{});
-    defer exe_dir.close(io);
-    try exe_dir.createDirPath(io, "saves");
-    log.info("saving worlds in {s}/saves", .{exe_path});
-    return exe_dir.openDir(io, "saves", .{});
 }
 
 /// The seed of the world played most recently, if any.

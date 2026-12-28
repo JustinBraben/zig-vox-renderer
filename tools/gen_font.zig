@@ -4,6 +4,7 @@
 //! Run by `zig build` as `gen_font <font.ttf> <output.font>`.
 
 const std = @import("std");
+const file_system = @import("file_system");
 const stb = @import("stb_truetype");
 const format = @import("font_format");
 
@@ -25,11 +26,12 @@ pub fn main(init: std.process.Init) !void {
         std.log.err("usage: gen_font <font.ttf> <output.font>", .{});
         return error.InvalidArgs;
     }
-    const ttf = try std.Io.Dir.cwd().readFileAlloc(
+    const ttf = try file_system.readFile(
         init.io,
-        args[1],
         arena,
-        .limited(64 * 1024 * 1024),
+        file_system.cwd(),
+        args[1],
+        64 * 1024 * 1024,
     );
 
     var info: stb.stbtt_fontinfo = undefined;
@@ -142,7 +144,7 @@ pub fn main(init: std.process.Init) !void {
     try out.appendSlice(arena, std.mem.sliceAsBytes(&kerning));
     std.debug.assert(out.items.len == format.atlas_offset);
     try out.appendSlice(arena, atlas);
-    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[2], .data = out.items });
+    try file_system.writeFile(init.io, file_system.cwd(), args[2], out.items);
 }
 
 comptime {

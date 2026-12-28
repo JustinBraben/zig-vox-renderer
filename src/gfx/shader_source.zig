@@ -5,16 +5,18 @@
 
 const std = @import("std");
 const testing = std.testing;
+const file_system = @import("../file_system.zig");
 
 /// Reads `assets/shaders/<name>` (e.g. "voxel.vert"); free the result with
 /// `testing.allocator`.
 pub fn read(comptime name: []const u8) ![]u8 {
     const path = "assets/shaders/" ++ name;
-    return std.Io.Dir.cwd().readFileAlloc(
+    return file_system.readFile(
         testing.io,
-        path,
         testing.allocator,
-        .limited(1024 * 1024),
+        file_system.cwd(),
+        path,
+        1024 * 1024,
     ) catch |err| {
         std.debug.print("reading {s} failed: {s} (tests run from the repo's folder)\n", .{ path, @errorName(err) });
         return err;

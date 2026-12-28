@@ -56,6 +56,7 @@ const Settings = @import("Settings.zig");
 /// the command line, which `main` (or the hot-reload guest) reads and passes to `init`
 pub const Args = @import("Args.zig");
 const time = @import("time.zig");
+const file_system = @import("file_system.zig");
 const Bench = @import("benchmarks.zig").Bench;
 const Record = @import("benchmarks.zig").Record;
 const controls = @import("controls.zig");
@@ -3251,10 +3252,12 @@ const InputLog = struct {
     fn finish(self: *InputLog, io: std.Io, game: *const Game) void {
         defer self.out.deinit();
         if (self.steps == 0) return log.warn("no steps played; {s} isn't written", .{self.path});
-        std.Io.Dir.cwd().writeFile(io, .{
-            .sub_path = self.path,
-            .data = self.out.written(),
-        }) catch |err| return log.err("writing {s} failed: {t}", .{ self.path, err });
+        file_system.writeFile(
+            io,
+            file_system.cwd(),
+            self.path,
+            self.out.written(),
+        ) catch |err| return log.err("writing {s} failed: {t}", .{ self.path, err });
         log.info("recorded {d} steps of input in {s}", .{ self.steps, self.path });
         // another world was played after: this one's end isn't known
         if (self.stopped) return;
@@ -3282,23 +3285,10 @@ fn listWorlds(io: std.Io, gpa: std.mem.Allocator, saves: ?std.Io.Dir) []const Sa
 
 /// `saves/` next to the executable, created when missing; null (logged) when that fails.
 fn openSavesDir(io: std.Io, gpa: std.mem.Allocator) ?std.Io.Dir {
-    const exe_path = std.process.executableDirPathAlloc(io, gpa) catch |err| {
-        log.err("finding the executable's folder failed: {t}; the world won't be saved", .{err});
+    return file_system.openSavesDir(io, gpa) catch |err| {
+        log.err("no folder for saves ({t}); the world won't be saved", .{err});
         return null;
     };
-    defer gpa.free(exe_path);
-    const exe_dir = std.Io.Dir.openDirAbsolute(io, exe_path, .{}) catch |err| {
-        log.err("opening {s} failed: {t}; the world won't be saved", .{ exe_path, err });
-        return null;
-    };
-    defer exe_dir.close(io);
-    exe_dir.createDirPath(io, "saves") catch {};
-    const dir = exe_dir.openDir(io, "saves", .{}) catch |err| {
-        log.err("opening {s}/saves failed: {t}; the world won't be saved", .{ exe_path, err });
-        return null;
-    };
-    log.info("saving worlds in {s}/saves", .{exe_path});
-    return dir;
 }
 
 /// Writes the edited chunks, the player, and the chests, furnaces and dropped items; failures are
@@ -4122,11 +4112,9 @@ comptime {
 }
 
 const controls_file = "controls.zon";
+/// largest settings file read from saves/
+const max_settings_size = 64 * 1024;
 
-/// The bindings in saves/controls.zon, or the defaults when there's none (or it can't
-/// be read, which is logged).
-/// The skin worn last time (saves/skin.txt holds its name) among `names`: its index
-/// as `menu_ui.State.skin` has it, 0 (the built-in one) if it's gone.
 /// where the texture pack worn is remembered, in saves/
 const pack_file = "texture_pack.txt";
 
@@ -4144,13 +4132,14 @@ fn loadPackChoice(io: std.Io, saves: ?std.Io.Dir, names: []const []const u8) usi
     return 0;
 }
 
+/// Remembers the texture pack worn (null: none chosen) in saves/texture_pack.txt.
 fn savePackChoice(io: std.Io, saves: ?std.Io.Dir, name: ?[]const u8) void {
     const dir = saves orelse return;
-    dir.writeFile(io, .{ .sub_path = pack_file, .data = name orelse "" }) catch |err| {
-        log.err("writing saves/{s} failed: {t}", .{ pack_file, err });
-    };
+    replaceSaveFile(io, dir, pack_file, name orelse "");
 }
 
+/// The skin worn last time (saves/skin.txt holds its name) among `names`: its index
+/// as `menu_ui.State.skin` has it, 0 (the built-in one) if it's gone.
 fn loadSkinChoice(io: std.Io, saves: ?std.Io.Dir, names: []const []const u8) usize {
     const dir = saves orelse return 0;
     var buf: [256]u8 = undefined;
@@ -4163,27 +4152,23 @@ fn loadSkinChoice(io: std.Io, saves: ?std.Io.Dir, names: []const []const u8) usi
 /// Remembers the skin worn (null: the built-in one) in saves/skin.txt.
 fn saveSkinChoice(io: std.Io, saves: ?std.Io.Dir, name: ?[]const u8) void {
     const dir = saves orelse return;
-    dir.writeFile(io, .{ .sub_path = skin_file, .data = name orelse "" }) catch |err| {
-        log.err("writing saves/{s} failed: {t}", .{ skin_file, err });
-    };
+    replaceSaveFile(io, dir, skin_file, name orelse "");
 }
 
+/// The bindings in saves/controls.zon, or the defaults when there's none (or it can't
+/// be read, which is logged).
 fn loadControls(io: std.Io, gpa: std.mem.Allocator, saves: ?std.Io.Dir) controls.Bindings {
     const dir = saves orelse return .defaults;
-    const text = dir.readFileAllocOptions(
+    const text = file_system.readTextOptional(
         io,
-        controls_file,
         gpa,
-        .limited(64 * 1024),
-        .of(u8),
-        0,
-    ) catch |err| switch (err) {
-        error.FileNotFound => return .defaults,
-        else => {
-            log.err("reading saves/{s} failed: {t}; using the default controls", .{ controls_file, err });
-            return .defaults;
-        },
-    };
+        dir,
+        controls_file,
+        max_settings_size,
+    ) catch |err| {
+        log.err("reading saves/{s} failed: {t}; using the default controls", .{ controls_file, err });
+        return .defaults;
+    } orelse return .defaults;
     defer gpa.free(text);
     return controls.Bindings.parse(gpa, text) catch |err| {
         log.err("saves/{s} can't be read ({t}); using the default controls", .{ controls_file, err });
@@ -4215,23 +4200,19 @@ const graphics_file = "graphics.zon";
 /// none (or it can't be read, which is logged).
 fn loadGraphics(io: std.Io, gpa: std.mem.Allocator, saves: ?std.Io.Dir) Settings.Graphics {
     const dir = saves orelse return .{};
-    const text = dir.readFileAllocOptions(
+    const text = file_system.readTextOptional(
         io,
-        graphics_file,
         gpa,
-        .limited(64 * 1024),
-        .of(u8),
-        0,
-    ) catch |err| switch (err) {
-        error.FileNotFound => return .{},
-        else => {
-            log.err(
-                "reading saves/{s} failed: {t}; using the default graphics",
-                .{ graphics_file, err },
-            );
-            return .{};
-        },
-    };
+        dir,
+        graphics_file,
+        max_settings_size,
+    ) catch |err| {
+        log.err(
+            "reading saves/{s} failed: {t}; using the default graphics",
+            .{ graphics_file, err },
+        );
+        return .{};
+    } orelse return .{};
     defer gpa.free(text);
     return Settings.Graphics.parse(gpa, text) catch |err| {
         log.err(
@@ -4260,16 +4241,10 @@ fn saveGraphics(
     replaceSaveFile(io, dir, graphics_file, out.written());
 }
 
-/// Writes `data` to `name` in the saves folder through a temporary file, so a crash
-/// midway leaves the old file whole; failures are logged.
-fn replaceSaveFile(io: std.Io, dir: std.Io.Dir, comptime name: []const u8, data: []const u8) void {
-    const tmp = name ++ ".tmp";
-    dir.writeFile(io, .{ .sub_path = tmp, .data = data }) catch |err| {
-        log.err("writing saves/{s} failed: {t}", .{ tmp, err });
-        return;
-    };
-    dir.rename(tmp, dir, name, io) catch |err| {
-        log.err("replacing saves/{s} failed: {t}", .{ name, err });
+/// Replaces `name` in the saves folder with `data`; failures are logged, not fatal.
+fn replaceSaveFile(io: std.Io, dir: std.Io.Dir, name: []const u8, data: []const u8) void {
+    file_system.replaceFile(io, dir, name, data) catch |err| {
+        log.err("writing saves/{s} failed: {t}", .{ name, err });
     };
 }
 

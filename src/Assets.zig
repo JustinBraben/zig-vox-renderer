@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const file_system = @import("file_system.zig");
 const texture_pack = @import("gfx/texture_pack.zig");
 
 const log = std.log.scoped(.assets);
@@ -21,19 +22,10 @@ gpa: Allocator,
 dir: std.Io.Dir,
 
 pub fn init(io: std.Io, gpa: Allocator) !Assets {
-    const exe_dir = try std.process.executableDirPathAlloc(io, gpa);
-    defer gpa.free(exe_dir);
-    const path = try std.fs.path.join(gpa, &.{ exe_dir, "assets" });
-    defer gpa.free(path);
-
-    const dir = std.Io.Dir.openDirAbsolute(io, path, .{}) catch |err| {
-        log.err(
-            "assets not found at {s}: {s} (run `zig build` to install them)",
-            .{ path, @errorName(err) },
-        );
+    const dir = file_system.openExeDir(io, gpa, "assets", .fail) catch |err| {
+        log.err("no assets ({t}): run `zig build` to install them", .{err});
         return error.AssetsNotFound;
     };
-    log.info("loading assets from {s}", .{path});
     return .{ .io = io, .gpa = gpa, .dir = dir };
 }
 
@@ -43,7 +35,13 @@ pub fn deinit(self: *Assets) void {
 
 /// Reads `assets/<path>`; free the result with `self.gpa`.
 pub fn read(self: *const Assets, path: []const u8) ![]u8 {
-    return self.dir.readFileAlloc(self.io, path, self.gpa, .limited(max_file_size)) catch |err| {
+    return file_system.readFile(
+        self.io,
+        self.gpa,
+        self.dir,
+        path,
+        max_file_size,
+    ) catch |err| {
         log.err("reading assets/{s} failed: {s}", .{ path, @errorName(err) });
         return err;
     };
@@ -52,12 +50,15 @@ pub fn read(self: *const Assets, path: []const u8) ![]u8 {
 /// Reads `assets/<path>`, or null when there's no such file; free the result with
 /// `self.gpa`.
 pub fn readOptional(self: *const Assets, path: []const u8) !?[]u8 {
-    return self.dir.readFileAlloc(self.io, path, self.gpa, .limited(max_file_size)) catch |err| switch (err) {
-        error.FileNotFound => null,
-        else => {
-            log.err("reading assets/{s} failed: {s}", .{ path, @errorName(err) });
-            return err;
-        },
+    return file_system.readFileOptional(
+        self.io,
+        self.gpa,
+        self.dir,
+        path,
+        max_file_size,
+    ) catch |err| {
+        log.err("reading assets/{s} failed: {s}", .{ path, @errorName(err) });
+        return err;
     };
 }
 
@@ -65,13 +66,13 @@ pub fn readOptional(self: *const Assets, path: []const u8) !?[]u8 {
 pub fn readShader(self: *const Assets, name: []const u8) ![]align(@alignOf(u32)) u8 {
     var buf: [256]u8 = undefined;
     const path = try std.fmt.bufPrint(&buf, "shaders/{s}.spv", .{name});
-    return self.dir.readFileAllocOptions(
+    return file_system.readFileAligned(
+        u32,
         self.io,
-        path,
         self.gpa,
-        .limited(max_file_size),
-        .of(u32),
-        null,
+        self.dir,
+        path,
+        max_file_size,
     ) catch |err| {
         log.err("reading assets/{s} failed: {s}", .{ path, @errorName(err) });
         return err;
@@ -98,7 +99,7 @@ fn listNames(self: *const Assets, path: []const u8, kind: Listed) ![]const []con
     var names: std.ArrayList([]const u8) = .empty;
     errdefer freeNames(self.gpa, names.items);
     defer names.deinit(self.gpa);
-    const dir = self.dir.openDir(self.io, path, .{ .iterate = true }) catch |err| switch (err) {
+    const dir = file_system.openDirToList(self.io, self.dir, path) catch |err| switch (err) {
         error.FileNotFound => return &.{},
         else => return err,
     };

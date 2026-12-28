@@ -89,13 +89,18 @@ pub fn build(b: *std.Build) !void {
     const shaders_step = b.step("shaders", "Compile the shaders and install them");
     for (shader_sources) |source| shaders_step.dependOn(addShader(b, optimize, out, source));
     b.getInstallStep().dependOn(shaders_step);
+    // file access, for the tools; the game imports it by path
+    const file_system_mod = b.createModule(.{ .root_source_file = b.path("src/file_system.zig") });
     // tools/fetch_skin.zig: `zig build skin` (below), and installing the skins
     const skin_mod = b.createModule(.{ .root_source_file = b.path("src/gfx/skin.zig") });
     const fetch_skin_mod = b.createModule(.{
         .root_source_file = b.path("tools/fetch_skin.zig"),
         .target = b.graph.host,
         .optimize = .ReleaseSafe,
-        .imports = &.{.{ .name = "skin", .module = skin_mod }},
+        .imports = &.{
+            .{ .name = "file_system", .module = file_system_mod },
+            .{ .name = "skin", .module = skin_mod },
+        },
     });
     const fetch_skin = b.addExecutable(.{ .name = "fetch_skin", .root_module = fetch_skin_mod });
     // the player skins in assets/skins go with the textures
@@ -130,7 +135,7 @@ pub fn build(b: *std.Build) !void {
         break :blk exe;
     };
 
-    addUiFont(b, out, dvui_dep);
+    addUiFont(b, out, dvui_dep, file_system_mod);
 
     // `zig build textures` regenerates the texture packs from tools/gen_textures.zig, then
     // installs the textures
@@ -141,6 +146,7 @@ pub fn build(b: *std.Build) !void {
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
             .imports = &.{
+                .{ .name = "file_system", .module = file_system_mod },
                 .{
                     .name = "block",
                     .module = b.createModule(.{ .root_source_file = b.path("src/world/block.zig") }),
@@ -509,7 +515,12 @@ fn addDvuiVulkanShaders(
 /// Bakes `assets/fonts/Vera.ttf` into the menus' signed-distance font with
 /// tools/gen_font.zig (using the stb_truetype that dvui vendors) and installs it as
 /// `bin/assets/fonts/ui.font`. Rebaked only when the font or the tool changes.
-fn addUiFont(b: *std.Build, out: OutDirs, dvui_dep: *std.Build.Dependency) void {
+fn addUiFont(
+    b: *std.Build,
+    out: OutDirs,
+    dvui_dep: *std.Build.Dependency,
+    file_system_mod: *std.Build.Module,
+) void {
     const stb_truetype = b.addTranslateC(.{
         .root_source_file = dvui_dep.path("vendor/stb/stb_truetype.h"),
         .target = b.graph.host,
@@ -523,6 +534,7 @@ fn addUiFont(b: *std.Build, out: OutDirs, dvui_dep: *std.Build.Dependency) void 
             .optimize = .ReleaseSafe,
             .link_libc = true,
             .imports = &.{
+                .{ .name = "file_system", .module = file_system_mod },
                 .{ .name = "stb_truetype", .module = stb_truetype.createModule() },
                 .{
                     .name = "font_format",

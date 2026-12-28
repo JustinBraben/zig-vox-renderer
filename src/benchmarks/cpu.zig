@@ -15,6 +15,7 @@ const Chunk = @import("../world.zig").Chunk;
 const MeshArena = @import("../gfx.zig").MeshArena;
 const pathfind = @import("../game.zig").pathfind;
 const time = @import("../time.zig");
+const file_system = @import("../file_system.zig");
 
 const seed = 1337;
 /// enough for every scenario's meshes
@@ -139,7 +140,7 @@ fn writeJson(gpa: std.mem.Allocator, io: std.Io, path: []const u8, list: []const
         try w.writeAll("]}");
     }
     try w.writeAll("]}\n");
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() });
+    try file_system.writeFile(io, file_system.cwd(), path, out.written());
 }
 
 fn worldConfig(render_distance: i32) World.Config {

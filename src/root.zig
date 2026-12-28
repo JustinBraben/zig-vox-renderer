@@ -30,5 +30,6 @@ pub const Motion = @import("Motion.zig");
 pub const controls = @import("controls.zig");
 pub const Settings = @import("Settings.zig");
 pub const Assets = @import("Assets.zig");
+pub const file_system = @import("file_system.zig");
 pub const math = @import("math.zig");
 pub const time = @import("time.zig");

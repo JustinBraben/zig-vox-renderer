@@ -8,6 +8,7 @@
 //! 4×4 blocks (gen_textures/flow.zig). Each pack gets a `pack.zon` (src/gfx/texture_pack.zig).
 
 const std = @import("std");
+const file_system = @import("file_system");
 const block = @import("block");
 const texture_pack = @import("texture_pack");
 const classic = @import("gen_textures/classic.zig");
@@ -34,7 +35,7 @@ pub fn main(init: std.process.Init) !void {
         std.log.err("usage: gen_textures <output dir>", .{});
         return error.InvalidArgs;
     }
-    var out = try std.Io.Dir.cwd().createDirPathOpen(init.io, args[1], .{});
+    const out = try file_system.openOrCreateDir(init.io, file_system.cwd(), args[1]);
     defer out.close(init.io);
 
     try writePack(init.io, gpa, out, "classic", classic.tile_size, .{}, struct {
@@ -92,13 +93,13 @@ fn writePack(
         );
     }
 
-    var dir = try out.createDirPathOpen(io, name, .{});
+    const dir = try file_system.openOrCreateDir(io, out, name);
     defer dir.close(io);
     const png = try classic.encodePng(gpa, pixels, width, height);
-    try dir.writeFile(io, .{ .sub_path = texture_pack.atlas_file, .data = png });
+    try file_system.writeFile(io, dir, texture_pack.atlas_file, png);
     var zon: std.Io.Writer.Allocating = .init(gpa);
     try style.write(&zon.writer);
-    try dir.writeFile(io, .{ .sub_path = texture_pack.style_file, .data = zon.written() });
+    try file_system.writeFile(io, dir, texture_pack.style_file, zon.written());
 }
 
 test {

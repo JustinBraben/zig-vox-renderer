@@ -16,6 +16,7 @@
 //! if there's such a folder, into `<dir>` for installing next to the game.
 
 const std = @import("std");
+const file_system = @import("file_system");
 const skin = @import("skin");
 
 const usage =
@@ -50,11 +51,12 @@ pub fn main(init: std.process.Init) !void {
         "https://",
     );
 
-    const png = if (remote) try download(arena, io, source) else std.Io.Dir.cwd().readFileAlloc(
+    const png = if (remote) try download(arena, io, source) else file_system.readFile(
         io,
-        source,
         arena,
-        .limited(max_download),
+        file_system.cwd(),
+        source,
+        max_download,
     ) catch |err| {
         std.debug.print("can't read {s}: {t}\n", .{ source, err });
         return err;
@@ -77,9 +79,9 @@ pub fn main(init: std.process.Init) !void {
     }
     const file_name = try std.fmt.allocPrint(arena, "{s}.png", .{name});
 
-    var dir = try std.Io.Dir.cwd().createDirPathOpen(io, out_dir, .{});
+    const dir = try file_system.openOrCreateDir(io, file_system.cwd(), out_dir);
     defer dir.close(io);
-    try dir.writeFile(io, .{ .sub_path = file_name, .data = png });
+    try file_system.writeFile(io, dir, file_name, png);
     std.debug.print(
         \\saved assets/skins/{s} ({d} bytes)
         \\run `zig build run` (or `zig build game -Dhot` for a running game) and pick
@@ -90,17 +92,18 @@ pub fn main(init: std.process.Init) !void {
 
 /// Copies assets/skins/*.png (from the working directory, the project's) into `out`.
 fn collect(io: std.Io, out: []const u8) !void {
-    var dst = try std.Io.Dir.cwd().createDirPathOpen(io, out, .{ .open_options = .{ .iterate = true } });
+    try file_system.createDirPath(io, file_system.cwd(), out);
+    const dst = try file_system.openDirToList(io, file_system.cwd(), out);
     defer dst.close(io);
     // what an earlier build left there: a skin since deleted is to go
     var old = dst.iterate();
     while (try old.next(io)) |entry| {
         if (entry.kind == .file) try dst.deleteFile(io, entry.name);
     }
-    var src = std.Io.Dir.cwd().openDir(
+    const src = file_system.openDirToList(
         io,
+        file_system.cwd(),
         "assets/skins",
-        .{ .iterate = true },
     ) catch |err| switch (err) {
         error.FileNotFound => return,
         else => return err,
