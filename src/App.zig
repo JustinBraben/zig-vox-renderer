@@ -73,6 +73,7 @@ const controls_help = @import("ui.zig").controls_help;
 const commands = @import("game.zig").commands;
 const Save = @import("world.zig").Save;
 const Game = @import("game.zig").Game;
+const systems = @import("game.zig").systems;
 const Inventory = @import("game.zig").Inventory;
 const Orders = @import("game.zig").Orders;
 const pathfind = @import("game.zig").pathfind;
@@ -2465,7 +2466,13 @@ pub fn iterate(self: *App) !bool {
     // overlays: dropped items and shades, the crack on the block being broken, the HUD
     var batch = self.overlay.batch(frame_index);
     const item_light: ItemLight = .{ .world = world, .daylight = settings.daylight() };
-    game.drawEntities(&batch, view.position, self.physics_time / physics_dt, item_light);
+    systems.draw.all(
+        &game.registry,
+        &batch,
+        view.position,
+        self.physics_time / physics_dt,
+        item_light,
+    );
     if (self.session) |session| session.drawPlayers(&batch, view.position, self.skins, item_light);
     if (self.settings.camera_view != .first and self.in_world and menu.screen != .title) {
         figures.draw(

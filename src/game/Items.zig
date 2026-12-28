@@ -1,7 +1,8 @@
 //! Dropped items: small spinning blocks (or flat icons, for items that aren't blocks)
 //! that fall, slide to a stop and are picked up when the player walks over them.
-//! Stepped at the physics rate. Each one is an entity (entities.zig) with an `Item` and
-//! a `Lifetime`, whose age also turns and bobs it and starts the pickup delay.
+//! Stepped at the physics rate (systems/step.zig) and drawn by systems/draw.zig.
+//! Each one is an entity (entities.zig) with an `Item` and a `Lifetime`, whose age also
+//! turns and bobs it and starts the pickup delay.
 //!
 //! Saved in `entities.dat` after the chests and furnaces, little endian: "VOXI",
 //! u32 version, u32 count, then per item u16 item, u8 count, u16 durability, f64 x, y, z
@@ -11,7 +12,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Stack = @import("item.zig").Stack;
 const Inventory = @import("Inventory.zig");
-const sprites = @import("../gfx.zig").sprites;
 const Player = @import("../Player.zig");
 const Motion = @import("../Motion.zig");
 const entities = @import("entities.zig");
@@ -23,14 +23,6 @@ const Pos = @Vector(3, f64);
 
 /// half the size of the cube drawn
 pub const half = 0.125;
-const gravity = 20.0;
-const terminal_speed = 40.0;
-const water_gravity = 4.0;
-const water_sink_speed = 1.5;
-/// how quickly horizontal sliding stops (1/s) on the ground, in water and in the air
-const ground_drag = 8.0;
-const water_drag = 3.0;
-const air_drag = 0.5;
 /// seconds until an item disappears
 pub const lifetime = 300;
 /// how much farther than the player's box items are picked up from, sideways and vertically
@@ -74,66 +66,6 @@ pub fn clear(registry: *Registry) void {
     while (it.next()) |e| registry.destroy(e);
 }
 
-/// Moves every item one fixed step (`entities.expire` ages them). `world.isSolid(x, y, z) bool`
-/// and `world.isWater(x, y, z) bool` as for the player.
-pub fn step(registry: *Registry, world: anytype, dt: f64) void {
-    for (registry.storage(Item).values.items) |*item| move(item, world, dt);
-}
-
-fn move(item: *Item, world: anytype, dt: f64) void {
-    item.motion.startStep();
-    const p = &item.motion.position;
-    const v = &item.motion.velocity;
-    const cell = floor3(p.* + Pos{ 0, half, 0 });
-    // a block placed on top of it pushes it up out of the way
-    if (world.isSolid(cell[0], cell[1], cell[2])) {
-        p[1] = @as(f64, @floatFromInt(cell[1])) + 1;
-        v[1] = 0;
-        return;
-    }
-
-    const in_water = world.isWater(cell[0], cell[1], cell[2]);
-    if (in_water) {
-        v[1] = @max(v[1] - water_gravity * dt, -water_sink_speed);
-    } else {
-        v[1] = @max(v[1] - gravity * dt, -terminal_speed);
-    }
-
-    // vertical first, so sideways movement knows whether it is on the ground
-    var on_ground = false;
-    const new_y = p[1] + v[1] * dt;
-    const x = cell[0];
-    const z = cell[2];
-    if (v[1] < 0 and world.isSolid(x, floorInt(new_y), z)) {
-        p[1] = @floor(new_y) + 1;
-        v[1] = 0;
-        on_ground = true;
-    } else if (v[1] > 0 and world.isSolid(x, floorInt(new_y + 2 * half), z)) {
-        p[1] = @floor(new_y + 2 * half) - 2 * half;
-        v[1] = 0;
-    } else {
-        p[1] = new_y;
-        on_ground = v[1] == 0 and world.isSolid(x, floorInt(p[1] - 0.01), z);
-    }
-
-    const drag: f64 = if (on_ground) ground_drag else if (in_water) water_drag else air_drag;
-    const keep = @exp(-drag * dt);
-    const y = floorInt(p[1] + 0.01);
-    inline for (.{ 0, 2 }) |axis| {
-        v[axis] *= keep;
-        const next = p[axis] + v[axis] * dt;
-        const edge = next + std.math.sign(v[axis]) * @as(f64, half);
-        var probe = cell;
-        probe[axis] = floorInt(edge);
-        probe[1] = y;
-        if (world.isSolid(probe[0], probe[1], probe[2])) {
-            v[axis] = 0;
-        } else {
-            p[axis] = next;
-        }
-    }
-}
-
 /// Moves the items within reach of `player` into `inventory`, as many as fit; returns
 /// how many were picked up.
 pub fn collect(registry: *Registry, player: *const Player, inventory: *Inventory) u32 {
@@ -159,43 +91,6 @@ fn inReach(player: *const Player, p: Pos) bool {
     const side = Player.half_width + reach_side;
     return @abs(d[0]) <= side and @abs(d[2]) <= side and
         d[1] >= -reach_vertical and d[1] <= Player.height + reach_vertical;
-}
-
-/// Adds the items to `batch` as cubes (or flat icons) relative to `camera`, `alpha` (0..1) of the way
-/// from their previous step. `light(item_position) f32` gives each one's brightness.
-pub fn draw(
-    registry: *const Registry,
-    batch: *sprites.Batch,
-    camera: Pos,
-    alpha: f64,
-    light: anytype,
-) void {
-    const items = registry.storageConst(Item);
-    const lives = registry.storageConst(Lifetime);
-    for (items.entities.items, items.values.items) |e, item| {
-        const age = lives.getConst(e).?.age;
-        const p = item.motion.interpolated(alpha);
-        const bob = 0.05 * (1 + @sin(age * 2.5));
-        const rel: @Vector(3, f32) = @floatCast(p - camera);
-        const center = [3]f32{ rel[0], rel[1] + half + bob, rel[2] };
-        const brightness = light.at(p);
-        if (item.stack.item.block()) |id| {
-            const faces = sprites.Faces.of(id).shaded(sprites.face_shade, brightness);
-            if (id.isPlant()) {
-                batch.flat(center, 1.6 * half, age * 1.2, faces.layers[0], faces.colors[2]);
-            } else {
-                batch.blockCube(id, center, half, age * 1.2, faces.layers, faces.colors);
-            }
-        } else if (item.stack.item.icon()) |tile| {
-            batch.flat(
-                center,
-                1.6 * half,
-                age * 1.2,
-                @backingInt(tile),
-                sprites.shade(sprites.white, brightness),
-            );
-        }
-    }
 }
 
 const magic = "VOXI";
@@ -276,79 +171,8 @@ const Reader = struct {
     }
 };
 
-fn floorInt(v: f64) i32 {
-    return @intFromFloat(@floor(v));
-}
-
-fn floor3(p: Pos) [3]i32 {
-    return .{ floorInt(p[0]), floorInt(p[1]), floorInt(p[2]) };
-}
-
-/// Solid below y = 0 and at x >= 2; water at y >= 5 for z >= 10.
-const TestWorld = struct {
-    pub fn isSolid(_: TestWorld, x: i32, y: i32, _: i32) bool {
-        return y < 0 or x >= 2;
-    }
-
-    pub fn isWater(_: TestWorld, _: i32, y: i32, z: i32) bool {
-        return z >= 10 and y >= 0 and y < 5;
-    }
-};
-
 const testing = std.testing;
-
-fn simulate(reg: *Registry, seconds: f64) void {
-    const dt = 1.0 / 60.0;
-    var t: f64 = 0;
-    while (t < seconds) : (t += dt) {
-        entities.expire(reg, dt);
-        step(reg, TestWorld{}, dt);
-    }
-}
-
-test "falls, lands and slides to a stop" {
-    var reg: Registry = .init(testing.allocator);
-    defer reg.deinit();
-    const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 3, 0.5 }, .{ 0, 2, -3 }, 0);
-    simulate(&reg, 3);
-    const item = reg.get(Item, e);
-    try testing.expectEqual(0, item.motion.position[1]);
-    try testing.expectApproxEqAbs(0, item.motion.velocity[2], 1e-3);
-    try testing.expect(item.motion.position[2] < 0);
-}
-
-test "a wall stops it" {
-    var reg: Registry = .init(testing.allocator);
-    defer reg.deinit();
-    const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 10, 0, 0 }, 0);
-    simulate(&reg, 1);
-    try testing.expect(reg.get(Item, e).motion.position[0] <= 2 - half);
-}
-
-test "sinks slowly in water" {
-    var reg: Registry = .init(testing.allocator);
-    defer reg.deinit();
-    const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 4.5, 10.5 }, .{ 0, 0, 0 }, 0);
-    simulate(&reg, 1);
-    try testing.expect(reg.get(Item, e).motion.position[1] > 4.5 - water_sink_speed - 0.01);
-    try testing.expect(reg.get(Item, e).motion.velocity[1] >= -water_sink_speed);
-}
-
-test "is pushed up out of a block placed on it" {
-    const Walled = struct {
-        pub fn isSolid(_: @This(), _: i32, y: i32, _: i32) bool {
-            return y < 1;
-        }
-        pub fn isWater(_: @This(), _: i32, _: i32, _: i32) bool {
-            return false;
-        }
-    };
-    var reg: Registry = .init(testing.allocator);
-    defer reg.deinit();
-    const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
-    step(&reg, Walled{}, 1.0 / 60.0);
-    try testing.expectEqual(1, reg.get(Item, e).motion.position[1]);
-}
+const step = @import("systems/step.zig");
 
 test "picked up after the delay, partly when the inventory is nearly full" {
     var reg: Registry = .init(testing.allocator);
@@ -361,7 +185,7 @@ test "picked up after the delay, partly when the inventory is nearly full" {
     _ = try spawn(&reg, .of(.dirt, 1), .{ 5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
 
     try testing.expectEqual(0, collect(&reg, &player, &inv));
-    simulate(&reg, 0.6);
+    step.expire(&reg, 0.6);
     try testing.expectEqual(4, collect(&reg, &player, &inv));
     try testing.expectEqual(2, count(&reg));
     try testing.expectEqual(6, reg.get(Item, sand).stack.count);
@@ -372,7 +196,7 @@ test "disappear after their lifetime" {
     defer reg.deinit();
     const e = try spawn(&reg, .of(.dirt, 1), .{ 0.5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
     reg.get(Lifetime, e).age = lifetime - 0.001;
-    entities.expire(&reg, 1.0 / 60.0);
+    step.expire(&reg, 1.0 / 60.0);
     try testing.expectEqual(0, count(&reg));
     try testing.expect(!reg.valid(e));
 }

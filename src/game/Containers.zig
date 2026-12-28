@@ -184,11 +184,6 @@ pub fn take(self: *Containers, pos: [3]i32) ?Entity {
     return kv.value;
 }
 
-/// Furnaces burn and smelt for `dt` seconds.
-pub fn step(registry: *Registry, dt: f32) void {
-    for (registry.storage(Furnace).values.items) |*f| f.step(dt);
-}
-
 const magic = "VOXE";
 const version = 1;
 
@@ -360,7 +355,7 @@ test "containers are created, replaced, removed, and survive encoding" {
     try testing.expectEqual(Stack.of(.coal, 12), slots(&reg, chest)[4]);
     const furnace = try c.getOrCreate(&reg, .{ -100, 64, 7 }, .furnace);
     reg.get(Furnace, furnace).* = testFurnace(.of(.iron_ore, 4), .of(.coal, 2));
-    step(&reg, 1);
+    @import("systems/step.zig").furnaces(&reg, 1);
 
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);

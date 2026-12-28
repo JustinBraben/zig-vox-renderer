@@ -113,8 +113,8 @@ pub const Hunger = struct {
     regen_timer: f32 = 0,
 };
 
-/// Seconds since an entity came, out of the most it lasts: `expire` takes it away once
-/// `age` goes past `max`.
+/// Seconds since an entity came, out of the most it lasts: `expire`
+/// (systems/step.zig) takes it away once `age` goes past `max`.
 pub const Lifetime = struct {
     age: f32 = 0,
     max: f32,
@@ -123,16 +123,6 @@ pub const Lifetime = struct {
         return self.age > self.max;
     }
 };
-
-/// Ages every entity with a `Lifetime` by `seconds`, destroying the ones that outlived it.
-pub fn expire(registry: *Registry, seconds: f32) void {
-    var it = registry.view(.{Lifetime});
-    while (it.next()) |e| {
-        const life = it.get(Lifetime, e);
-        life.age += seconds;
-        if (life.expired()) registry.destroy(e);
-    }
-}
 
 pub const Registry = ecs.Registry(.{
     Body,

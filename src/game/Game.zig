@@ -24,6 +24,7 @@ const Inventory = @import("Inventory.zig");
 const Items = @import("Items.zig");
 const Mobs = @import("Mobs.zig");
 const input = @import("input.zig");
+const systems = @import("../game.zig").systems;
 const entities = @import("entities.zig");
 const Entity = entities.Entity;
 const Registry = entities.Registry;
@@ -32,7 +33,6 @@ const Health = entities.Health;
 const Route = entities.Route;
 const Hunger = entities.Hunger;
 const Finder = @import("pathfind.zig").Finder;
-const sprites = @import("../gfx.zig").sprites;
 const crafting = @import("crafting.zig");
 const smelting = @import("smelting.zig");
 const Containers = @import("Containers.zig");
@@ -357,21 +357,17 @@ pub fn setPeaceful(self: *Game, peaceful: bool) void {
 }
 
 /// One fixed step, after the player's: shades and dropped items running out of time,
-/// fall damage, dropped items, healing, dying. `world` as for `Items.step`. With more
-/// than one player, `stepEntities` once and `stepPlayer` for each.
+/// fall damage, dropped items, healing, dying. `world` as for `systems.step.items`.
+/// With more than one player, `stepEntities` once and `stepPlayer` for each.
 pub fn step(self: *Game, world: anytype, dt: f64) Events {
     self.stepEntities(world, dt);
     return self.stepPlayer(dt);
 }
 
 /// One fixed step of what isn't anyone's: shades and dropped items running out of time,
-/// dropped items falling, furnaces burning. `world` as for `Items.step`.
+/// dropped items falling, furnaces burning. `world` as for `systems.step.items`.
 pub fn stepEntities(self: *Game, world: anytype, dt: f64) void {
-    // first, since a shade going can move a player's body; nothing after adds or
-    // removes a body
-    entities.expire(&self.registry, @floatCast(dt));
-    Items.step(&self.registry, world, dt);
-    Containers.step(&self.registry, @floatCast(dt));
+    systems.step.all(&self.registry, world, dt);
 }
 
 /// One fixed step of the player acted for (`player`), after they moved: fall damage,
@@ -766,18 +762,6 @@ fn act(
 /// The shade the player looks at from `origin` along `dir` (unit length), within `reach`.
 pub fn mobAt(self: *const Game, origin: Pos, dir: math.Vec3, reach: f32) ?Mobs.Hit {
     return Mobs.raycast(&self.registry, origin, dir, reach);
-}
-
-/// Adds the dropped items and the shades to `batch`, as `Items.draw` and `Mobs.draw`.
-pub fn drawEntities(
-    self: *const Game,
-    batch: *sprites.Batch,
-    camera: Pos,
-    alpha: f64,
-    light: anytype,
-) void {
-    Items.draw(&self.registry, batch, camera, alpha, light);
-    Mobs.draw(&self.registry, batch, camera, alpha, light);
 }
 
 /// The player hits `shade` with the held item, the way it looks (`forward`):

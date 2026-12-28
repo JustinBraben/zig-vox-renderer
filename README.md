@@ -251,7 +251,7 @@ while (it.next()) |e| {
 }
 ```
 
-Views walk from the back of the smallest storage among their components, so the current entity can be destroyed or lose components mid-walk. Zero-sized structs work as tags. The game's registry and its component list are in `src/game/entities.zig`; `Game` owns it and passes it to the systems in `Mobs.zig` and `Items.zig`. Each player is a `Body`, `Health`, `Hunger` and `Seat` (their mode, inventory and open screen): `Game.tickPlayer` steps one of them by their input, and `Game.stepWorld` steps what is no one's, the shades going after whichever player is nearest.
+Views walk from the back of the smallest storage among their components, so the current entity can be destroyed or lose components mid-walk. Zero-sized structs work as tags. The game's registry and its component list are in `src/game/entities.zig`; `Game` owns it. The systems that go over all the entities of a kind are in `src/game/systems`: `step.zig` runs lifetimes out, moves dropped items and burns furnaces, and `draw.zig` draws the dropped items and the shades. The shades step in `Mobs.zig`, which keeps their spawning state. Each player is a `Body`, `Health`, `Hunger` and `Seat` (their mode, inventory and open screen): `Game.tickPlayer` steps one of them by their input, and `Game.stepWorld` steps what is no one's, the shades going after whichever player is nearest.
 
 Each block of the blueprint is an entity too (`src/game/Blueprint.zig`): a `Planned` with its position, and a `Place` with the block to put there, a `Clear` when it's to be dug first, or both. A `Scaffold` marks one the player put up, and `Blocked` one that couldn't be done.
 
