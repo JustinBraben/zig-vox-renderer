@@ -145,7 +145,8 @@ test "the mouse passes through what is cut, but not through water" {
 }
 
 test "the shaders have the same numbers" {
-    const shader = @embedFile("cutaway_glsl");
+    const shader = try @import("../gfx/shader_source.zig").read("cutaway.glsl");
+    defer testing.allocator.free(shader);
     inline for (.{
         std.fmt.comptimePrint("const float cut_keep_near = {d};", .{keep_near}),
         std.fmt.comptimePrint("const float cut_block_radius = {d};", .{block_radius}),

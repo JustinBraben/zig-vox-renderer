@@ -45,6 +45,22 @@ jobs:
           run: zig version
         - name: Build and test
           run: zig build test -Dincremental=false --summary all
+        # once is enough: the shaders are the same on every system
+        - name: Install glslc
+          if: matrix.os == 'ubuntu-latest'
+          run: |
+            sudo apt-get update
+            sudo apt-get install -y glslc
+        - name: Compile the shaders
+          if: matrix.os == 'ubuntu-latest'
+          run: zig build shaders -Dincremental=false --summary all
+        - name: Check that no file is embedded
+          if: matrix.os == 'ubuntu-latest'
+          run: |
+            if grep -rn --include='*.zig' '@embedFile(' src; then
+              echo "::error::Load shaders and other assets at run time (src/Assets.zig, or src/gfx/shader_source.zig in tests) instead of embedding them"
+              exit 1
+            fi
 
   nightly_build:
     name: Nightly Zig Compile and run Tests

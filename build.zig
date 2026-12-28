@@ -257,13 +257,10 @@ pub fn build(b: *std.Build) !void {
     bench_storage_step.dependOn(&b.addRunArtifact(bench_storage).step);
     // its tests and the headless `MeshArena`'s; apart from `test`, since they need the
     // game's modules (and SDL built) like the benchmark itself
-    // the mesher's test that voxel.vert has its corner tables runs here too
-    const voxel_vert: std.Build.Module.CreateOptions = .{ .root_source_file = b.path("assets/shaders/voxel.vert") };
-    bench_cpu.root_module.addAnonymousImport("voxel_vert", voxel_vert);
     const bench_cpu_tests = b.addTest(.{ .root_module = bench_cpu.root_module });
     bench_cpu_tests.incremental = incremental;
     const test_bench_step = b.step("test-bench", "Run the CPU benchmark's tests");
-    test_bench_step.dependOn(&b.addRunArtifact(bench_cpu_tests).step);
+    test_bench_step.dependOn(addTestRun(b, bench_cpu_tests));
 
     // `zig build server [-- --seed=N --port=N --creative]`: a dedicated server, hosting a
     // world without a window, a GPU or a player of its own (src/server.zig)
@@ -303,18 +300,28 @@ pub fn build(b: *std.Build) !void {
         .filters = if (test_filter) |filter| b.dupeStrings(&.{filter}) else &.{},
     });
     tests.incremental = incremental;
-    // for the mesher's test that voxel.vert has its corner tables
-    tests.root_module.addAnonymousImport("voxel_vert", voxel_vert);
-    // for the test that the shaders cut away what `Cutaway` does
-    tests.root_module.addAnonymousImport("cutaway_glsl", .{
-        .root_source_file = b.path("assets/shaders/cutaway.glsl"),
-    });
     const test_step = b.step("test", "Run unit tests");
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    test_step.dependOn(addTestRun(b, tests));
     const fetch_skin_tests = b.addTest(.{ .root_module = fetch_skin_mod });
     test_step.dependOn(&b.addRunArtifact(fetch_skin_tests).step);
     const gen_textures_tests = b.addTest(.{ .root_module = gen_textures.root_module });
     test_step.dependOn(&b.addRunArtifact(gen_textures_tests).step);
+}
+
+/// Shader sources the game's tests read (src/gfx/shader_source.zig) to check they have the
+/// same numbers as the Zig code.
+const tested_shaders = [_][]const u8{
+    "assets/shaders/voxel.vert",
+    "assets/shaders/cutaway.glsl",
+};
+
+/// Runs tests of the game's code from the repo's folder, and again when a shader they read
+/// changed. Returns the run step.
+fn addTestRun(b: *std.Build, tests: *std.Build.Step.Compile) *std.Build.Step {
+    const run = b.addRunArtifact(tests);
+    run.setCwd(b.path("."));
+    for (tested_shaders) |source| run.addFileInput(b.path(source));
+    return &run.step;
 }
 
 /// Where a build is installed: `zig-out/<mode>/` (`Debug`, `ReleaseFast`, ...), so builds of

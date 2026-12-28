@@ -96,6 +96,8 @@ The other build steps:
 
 Shaders and textures are loaded at startup from an `assets/` folder next to the executable. `zig build` installs it to `zig-out/<mode>/bin/assets` (shaders in `shaders/`, compiled from the GLSL sources in `assets/shaders`, a copy of `assets/textures` in `textures/` with the texture packs, the menus' baked font in `fonts/`), so keep that folder with the executable when moving it.
 
+Shaders are never embedded in a binary with `@embedFile`: the game loads the compiled ones at run time, and tests that compare a shader with the Zig code read its source when they run (`src/gfx/shader_source.zig`; list the file in `tested_shaders` in `build.zig`, so changing it runs the tests again). CI's stable Ubuntu job installs `glslc`, compiles every shader and fails if anything in `src/` is embedded.
+
 The texture packs in `assets/textures/packs` are generated procedurally by `tools/gen_textures.zig`; run `zig build textures` to regenerate them after changing the generator (this also installs the textures).
 
 The menus' font is baked from `assets/fonts/Vera.ttf` (Bitstream Vera, licence in `assets/fonts/Vera-COPYRIGHT.TXT`) by `tools/gen_font.zig` on every `zig build`, into a signed-distance atlas (`fonts/ui.font`). To use another font, replace the TTF and point `addUiFont` in `build.zig` at it.

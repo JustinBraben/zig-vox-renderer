@@ -953,7 +953,8 @@ test "voxel.vert has the mesher's corner tables" {
         try w.writeAll("\n");
     }
     try w.writeAll(");\n");
-    const shader = @embedFile("voxel_vert");
+    const shader = try @import("../gfx/shader_source.zig").read("voxel.vert");
+    defer testing.allocator.free(shader);
     if (std.mem.indexOf(u8, shader, w.buffered()) == null) {
         std.debug.print("voxel.vert should have, word for word:\n{s}", .{w.buffered()});
         return error.TestUnexpectedResult;
