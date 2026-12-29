@@ -377,6 +377,27 @@ pub fn sendCommand(self: *Session, line: []const u8, creative: bool) void {
     };
 }
 
+/// Says `text` to everyone. A joined player's comes back from the host, as `ctx.chat`;
+/// the host's own doesn't, so the host shows it itself.
+pub fn sendChat(self: *Session, text: []const u8) void {
+    if (!protocol.validChat(text)) return;
+    switch (self.role) {
+        .host => |*h| if (h.playing) passOnChat(h, protocol.host_name, text),
+        .client => |*c| c.client.send(.reliable, .{ .chat = text }) catch |err| {
+            log.warn("sending chat failed: {t}", .{err});
+        },
+    }
+}
+
+/// Sends what `name` said to every player who is in the game.
+fn passOnChat(h: *Host, name: []const u8, text: []const u8) void {
+    for (h.peers.items) |*peer| if (peer.sync == null) {
+        h.server.send(peer.id, .reliable, .{ .chat = .{ .name = name, .text = text } }) catch |err| {
+            log.warn("passing on chat failed: {t}", .{err});
+        };
+    };
+}
+
 /// A joined player took a physics step (`kind` as recorded); the host moves them by
 /// it. Only for a client playing: the host moves itself, and steps before `ready` are
 /// left out (the host starts their body where they say they are).
@@ -449,6 +470,10 @@ pub const Outcome = enum { ok, ended };
 /// - `fn ready(ctx) void`: and can play it now
 /// - `fn commandResult(ctx, protocol.CommandResult) void`: a client hears the host's
 ///   answer to a command it sent (`sendCommand`)
+/// - `fn chat(ctx, name, text) void`: someone said something; on a client, its own
+///   player too
+/// - `fn joined(ctx, name) void` and `fn left(ctx, name) void`: another player came or
+///   went, while this one is playing
 /// - `fn predict(ctx, Step.Kind, TickInput) !void`: a client runs one of its steps again
 ///   through `Game.predict`, from where the host says it is
 /// - `fn corrected(ctx, [3]f64) void`: and its body moved by that much, from where it
@@ -483,7 +508,9 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
                 self.welcome(h, event.client, request.name, ctx) catch |err| {
                     log.err("sending the world to {s} failed: {t}", .{ request.name, err });
                     server.kick(event.client, "the host couldn't send the world");
+                    continue;
                 };
+                ctx.joined(request.name);
             }
         },
         .message => |msg| switch (msg) {
@@ -527,6 +554,14 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
                 const game: *Game = ctx.game;
                 for (plan) |one| try game.blueprint.setShared(&game.registry, one, false);
             },
+            .chat => |text| {
+                if (!protocol.validChat(text)) continue;
+                const r = self.remote(event.client) orelse continue;
+                // still loading
+                if (r.entity == null) continue;
+                ctx.chat(r.name(), text);
+                passOnChat(h, r.name(), text);
+            },
             .command => |command| {
                 if (command.line.len > commands.max_line_len) continue;
                 // from where the player is
@@ -549,10 +584,10 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
         },
         .disconnected => |reason| {
             const index = self.peerIndex(h, event.client) orelse continue;
-            if (self.remote(event.client)) |r| log.info(
-                "{s} left: {t} {s}",
-                .{ r.name(), reason.kind, reason.message },
-            );
+            if (self.remote(event.client)) |r| {
+                log.info("{s} left: {t} {s}", .{ r.name(), reason.kind, reason.message });
+                ctx.left(r.name());
+            }
             var peer = h.peers.swapRemove(index);
             if (peer.sync) |*sync| sync.deinit(self.gpa);
             if (self.remote(event.client)) |r| if (r.entity) |e| {
@@ -650,7 +685,7 @@ fn welcome(self: *Session, h: *Host, id: ClientId, name: []const u8, ctx: anytyp
         .chunks = @intCast(chunks.items.len),
     } });
     // who's here already, and to them, who came
-    if (h.playing) try server.send(id, .reliable, .{ .joined = .{ .id = protocol.host_id, .name = "host" } });
+    if (h.playing) try server.send(id, .reliable, .{ .joined = .{ .id = protocol.host_id, .name = protocol.host_name } });
     for (self.players.items) |*r| {
         try server.send(id, .reliable, .{ .joined = .{ .id = r.id, .name = r.name() } });
     }
@@ -964,9 +999,14 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
                 const r = try self.remoteOrAdd(p.id);
                 r.setName(p.name);
                 log.info("{s} is playing", .{p.name});
+                // before that, it's who was here already
+                if (c.ready) ctx.joined(r.name());
             },
             .left => |id| {
-                if (self.remote(id)) |r| log.info("{s} left", .{r.name()});
+                if (self.remote(id)) |r| {
+                    log.info("{s} left", .{r.name()});
+                    if (c.ready) ctx.left(r.name());
+                }
                 self.removeRemote(id);
             },
             .skin => |s| {
@@ -978,6 +1018,7 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
                 const game: *Game = ctx.game;
                 for (plan) |one| try game.blueprint.setShared(&game.registry, one, true);
             },
+            .chat => |said| if (protocol.validChat(said.text)) ctx.chat(said.name, said.text),
             .command_result => |result| ctx.commandResult(result),
             .you => |you| try reconcile(c, you, ctx),
             .entities => |part| try self.heardSeen(c, part, ctx.game),
@@ -1117,7 +1158,7 @@ fn drawTime(self: *const Session) ?i64 {
 }
 
 fn nameTaken(self: *const Session, name: []const u8, host_plays: bool) bool {
-    if (host_plays and std.ascii.eqlIgnoreCase(name, "host")) return true;
+    if (host_plays and std.ascii.eqlIgnoreCase(name, protocol.host_name)) return true;
     for (self.players.items) |*r| if (std.ascii.eqlIgnoreCase(r.name(), name)) return true;
     return false;
 }
@@ -1168,6 +1209,9 @@ const TestSide = struct {
     answer_buf: [160]u8 = undefined,
     answer_len: usize = 0,
     answer_found: ?[3]f64 = null,
+    /// the chat, and who came and went, a line each
+    chat_buf: [512]u8 = undefined,
+    chat_len: usize = 0,
     /// what the host said happened to the player
     events: Game.TickEvents = .{},
     /// on the host: step the world (shades, items) each update, at night
@@ -1213,6 +1257,27 @@ const TestSide = struct {
         self.answer_len = @min(result.text.len, self.answer_buf.len);
         @memcpy(self.answer_buf[0..self.answer_len], result.text[0..self.answer_len]);
         self.answer_found = result.found;
+    }
+
+    pub fn chat(self: *TestSide, name: []const u8, text: []const u8) void {
+        self.hear("<{s}> {s}\n", .{ name, text });
+    }
+
+    pub fn joined(self: *TestSide, name: []const u8) void {
+        self.hear("{s} joined\n", .{name});
+    }
+
+    pub fn left(self: *TestSide, name: []const u8) void {
+        self.hear("{s} left\n", .{name});
+    }
+
+    fn hear(self: *TestSide, comptime fmt: []const u8, args: anytype) void {
+        const written = std.fmt.bufPrint(self.chat_buf[self.chat_len..], fmt, args) catch unreachable;
+        self.chat_len += written.len;
+    }
+
+    fn chatHeard(self: *const TestSide) []const u8 {
+        return self.chat_buf[0..self.chat_len];
     }
 
     pub fn predict(self: *TestSide, kind: game_input.Step.Kind, tick: game_input.TickInput) !void {
@@ -1806,7 +1871,6 @@ test "the host keeps a joined player's things for when they come back" {
     try testing.expectEqual(@Vector(3, f64){ 2.5, 200, 2.5 }, t.client_side.game.bodyConst().motion.position);
 }
 
-
 test "a host without a player: two players see each other, and one's digging reaches the other" {
     var server_side: TestSide = try .init(7);
     defer server_side.deinit();
@@ -1958,4 +2022,106 @@ test "the blueprint is one for everyone, and the host keeps it" {
     _ = try alex.blueprint.put(&alex.registry, .{ 0, 220, 0 }, .planks);
     try settle(host_session, &host_side, &sessions, &sides, same, @TypeOf(host_plan.*).capacity);
     try testing.expectEqual(null, alex.blueprint.get(.{ 0, 220, 0 }));
+}
+
+/// Updates a host and the players in its game until `side` has heard `want` in all.
+fn runUntilHeard(
+    host_session: *Session,
+    host_side: *TestSide,
+    clients: []const *Session,
+    sides: []const *TestSide,
+    side: *const TestSide,
+    want: []const u8,
+) !void {
+    for (0..5000) |_| {
+        _ = try host_session.update(host_side);
+        for (clients, sides) |client, client_side| {
+            if (try client.update(client_side) == .ended) return error.Ended;
+        }
+        if (std.mem.eql(u8, side.chatHeard(), want)) return;
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    try testing.expectEqualStrings(want, side.chatHeard());
+}
+
+/// Two players join a host one after the other, talk, and one leaves.
+fn testChat(playing: bool) !void {
+    var host_side: TestSide = try .init(7);
+    defer host_side.deinit();
+    const host_session = try Session.hostAs(testing.allocator, testing.io, 0, playing);
+    defer host_session.destroy();
+    const port = host_session.status().hosting.port;
+
+    var alex_side: TestSide = try .init(1);
+    defer alex_side.deinit();
+    const alex = try Session.join(testing.allocator, testing.io, localhost(port), "alex");
+    defer alex.destroy();
+    const alex_ready = struct {
+        side: *TestSide,
+        fn check(d: @This()) bool {
+            return d.side.is_ready;
+        }
+    }{ .side = &alex_side };
+    try runUntil(host_session, &host_side, alex, &alex_side, alex_ready);
+    try testing.expectEqualStrings("alex joined\n", host_side.chatHeard());
+
+    var sam_side: TestSide = try .init(1);
+    defer sam_side.deinit();
+    const sam = try Session.join(testing.allocator, testing.io, localhost(port), "sam");
+    var sam_here = true;
+    defer if (sam_here) sam.destroy();
+    const both = [_]*Session{ alex, sam };
+    const both_sides = [_]*TestSide{ &alex_side, &sam_side };
+    try runUntilHeard(host_session, &host_side, &both, &both_sides, &alex_side, "sam joined\n");
+    for (0..5000) |_| {
+        if (sam_side.is_ready) break;
+        _ = try host_session.update(&host_side);
+        _ = try alex.update(&alex_side);
+        _ = try sam.update(&sam_side);
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    } else return error.TimedOut;
+    // not told who was here already
+    try testing.expectEqualStrings("", sam_side.chatHeard());
+
+    // the host drops what isn't fit to show, also from a client that doesn't check
+    try alex.role.client.client.send(.reliable, .{ .chat = "a\nb" });
+    alex.sendChat("hello");
+    const hello = "<alex> hello\n";
+    try runUntilHeard(host_session, &host_side, &both, &both_sides, &sam_side, hello);
+    try runUntilHeard(host_session, &host_side, &both, &both_sides, &alex_side, "sam joined\n" ++ hello);
+    try testing.expectEqualStrings("alex joined\nsam joined\n" ++ hello, host_side.chatHeard());
+
+    // a host without a player has nothing to say
+    host_session.sendChat("hi all");
+    sam.sendChat("bye");
+    const rest = if (playing) "<host> hi all\n<sam> bye\n" else "<sam> bye\n";
+    var buf: [128]u8 = undefined;
+    try runUntilHeard(
+        host_session,
+        &host_side,
+        &both,
+        &both_sides,
+        &sam_side,
+        try std.fmt.bufPrint(&buf, "{s}{s}", .{ hello, rest }),
+    );
+
+    sam.destroy();
+    sam_here = false;
+    try runUntilHeard(
+        host_session,
+        &host_side,
+        both[0..1],
+        both_sides[0..1],
+        &alex_side,
+        try std.fmt.bufPrint(&buf, "sam joined\n{s}{s}sam left\n", .{ hello, rest }),
+    );
+    try testing.expect(std.mem.endsWith(u8, host_side.chatHeard(), "<sam> bye\nsam left\n"));
+}
+
+test "chat reaches everyone, and so does who came and went" {
+    try testChat(true);
+}
+
+test "chat works on a host without a player" {
+    try testChat(false);
 }

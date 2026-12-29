@@ -2589,7 +2589,7 @@ pub fn iterate(self: *App) !bool {
             if (self.banner.text()) |text| _ = hud.banner(&ui, width, height, text);
         }
         if (menu.screen == null and self.in_world) {
-            self.command_line.draw(&ui, hud.messagesBottom(height), now_ns);
+            self.command_line.draw(&ui, width, hud.messagesBottom(height), now_ns);
         }
         if (menu.screen == null) if (self.loading) |l| {
             hud.loadingScreen(&ui, width, height, l.progress.ready, l.progress.total);
@@ -3187,6 +3187,18 @@ const NetContext = struct {
         self.app.applyCommandResult(result.text, result.found, result.teleport);
     }
 
+    pub fn chat(self: NetContext, name: []const u8, text: []const u8) void {
+        self.app.showChat(name, text);
+    }
+
+    pub fn joined(self: NetContext, name: []const u8) void {
+        self.app.sayFmt("{s} joined", .{name});
+    }
+
+    pub fn left(self: NetContext, name: []const u8) void {
+        self.app.sayFmt("{s} left", .{name});
+    }
+
     pub fn setTimeOfDay(self: NetContext, hours: f32) void {
         self.app.settings.time_of_day = hours;
     }
@@ -3607,8 +3619,8 @@ fn actionPressed(self: *App, action: controls.Action) void {
         },
         .toggle_borderless => self.toggleBorderless(),
         .debug_window => self.settings.show_debug = !self.settings.show_debug,
-        .command => {
-            self.command_line.start();
+        .chat, .command => {
+            self.command_line.start(if (action == .chat) .chat else .command);
             // the player stops, and the mouse is free, while typing
             self.setPlaying(false);
         },
@@ -3892,17 +3904,20 @@ fn commandLineEvent(self: *App, event: c.SDL_Event) bool {
     switch (event.type) {
         c.SDL_EVENT_TEXT_INPUT => line.typeText(std.mem.span(event.text.text)),
         c.SDL_EVENT_MOUSE_BUTTON_DOWN, c.SDL_EVENT_MOUSE_BUTTON_UP, c.SDL_EVENT_MOUSE_WHEEL => {},
-        c.SDL_EVENT_KEY_DOWN => switch (event.key.scancode) {
-            c.SDL_SCANCODE_ESCAPE => self.closeCommandLine(),
-            c.SDL_SCANCODE_RETURN, c.SDL_SCANCODE_KP_ENTER => {
-                const typed = line.submit();
-                self.closeCommandLine();
-                if (typed) |text| self.submitCommand(text, false);
-            },
-            c.SDL_SCANCODE_BACKSPACE => line.backspace(),
-            c.SDL_SCANCODE_UP => line.recall(true),
-            c.SDL_SCANCODE_DOWN => line.recall(false),
-            else => {},
+        c.SDL_EVENT_KEY_DOWN => {
+            if (!event.key.repeat) line.keyDown();
+            switch (event.key.scancode) {
+                c.SDL_SCANCODE_ESCAPE => self.closeCommandLine(),
+                c.SDL_SCANCODE_RETURN, c.SDL_SCANCODE_KP_ENTER => {
+                    const typed = line.submit();
+                    self.closeCommandLine();
+                    if (typed) |text| self.submitLine(text);
+                },
+                c.SDL_SCANCODE_BACKSPACE => line.backspace(),
+                c.SDL_SCANCODE_UP => line.recall(true),
+                c.SDL_SCANCODE_DOWN => line.recall(false),
+                else => {},
+            }
         },
         c.SDL_EVENT_KEY_UP => {},
         else => return false,
@@ -3913,6 +3928,32 @@ fn commandLineEvent(self: *App, event: c.SDL_Event) bool {
 fn closeCommandLine(self: *App) void {
     self.command_line.close();
     if (self.in_world and self.menu.screen == null) self.setPlaying(true);
+}
+
+/// Runs a typed line that starts with `/`, and says any other to everyone in the game.
+fn submitLine(self: *App, text: []const u8) void {
+    if (text[0] == '/') return self.submitCommand(text, false);
+    const session = self.session orelse {
+        self.command_line.say(
+            "No one to talk to: open the world to LAN first.",
+            self.backend.nanoTime(),
+        );
+        return;
+    };
+    session.sendChat(text);
+    // a joined player's comes back from the host
+    if (session.isHost()) self.showChat(net.protocol.host_name, text);
+}
+
+fn showChat(self: *App, name: []const u8, text: []const u8) void {
+    self.sayFmt("<{s}> {s}", .{ name, text });
+}
+
+/// Shows a message above the hotbar; one too long is left out.
+fn sayFmt(self: *App, comptime fmt: []const u8, args: anytype) void {
+    var buf: [160]u8 = undefined;
+    const text = std.fmt.bufPrint(&buf, fmt, args) catch return;
+    self.command_line.say(text, self.backend.nanoTime());
 }
 
 /// Runs a command line: here, single-player or when hosting; on the host when joined

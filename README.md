@@ -48,6 +48,7 @@ The sun, the sky and the light change with the time of day, with stars at night:
 | F5 | Change the camera: third person from further away with the mouse free (the default, see below), first person, from behind, from in front. The one used last is remembered |
 | H | Show or hide the controls listed on the left of the screen (remembered) |
 | F11 | Switch between a window and borderless fullscreen (remembered) |
+| T | Chat with the other players (see Chat) |
 | / | Open the command line (see Commands) |
 | Esc | Open the pause menu |
 
@@ -72,7 +73,7 @@ In the third-person camera with the free mouse (the default view):
 | Enter | Build the blueprint, or pause building it |
 | R | In blueprint mode, the shape a drag fills: rectangle, ellipse or triangle |
 | X | In blueprint mode, copy: drag over what to copy, then click to plan it again elsewhere |
-| T | In blueprint mode, turn the copy a quarter |
+| Y | In blueprint mode, turn the copy a quarter |
 | Z | In blueprint mode, clear: drag over what to dig away |
 | H | Show or hide the controls listed on screen: on the left, or in blueprint mode on the right. Each is remembered |
 | Esc | Stop what the player was told to do; then leave the mode; then the pause menu |
@@ -83,7 +84,7 @@ The outline shows the block a click would break, or in build mode where the bloc
 
 **Blueprint mode** plans a structure before it's built. Pick a block from the row above the hotbar (every kind you carry) or with 1-9, then click to add see-through blocks, or drag to fill a shape: a line or rectangle, an ellipse or a triangle (R goes through them). Hold Shift for equal sides (squares and circles), and Ctrl to take blocks off again. These controls are listed on the right of the screen; H hides them, and that is remembered. Planning uses nothing up, and the list under the controls shows what the plan needs against what you carry; when it is long, the mouse wheel over it scrolls it. A blueprint holds up to 4096 blocks and is saved with the world.
 
-- **Copy** (X): drag over what to copy, planned or built, with the mouse wheel for how deep. The copy then follows the mouse: T turns it, and each click plans it there. Esc puts it away.
+- **Copy** (X): drag over what to copy, planned or built, with the mouse wheel for how deep. The copy then follows the mouse: Y turns it, and each click plans it there. Esc puts it away.
 - **Clear** (Z): drag over the ground to mark blocks to dig, shown in orange, with the mouse wheel for how deep. Bedrock, chests, furnaces and the like are left.
 
 Enter has the player do it: first the digging, from the top down, then the building, from the bottom up. When they run out of a block, they take more from the chests within 16 blocks (not in someone else's multiplayer game, where the game doesn't know what's in them). To what's too high for them they climb: they jump and put scaffolds under themselves, build what they reach from there, then dig the scaffolds away on the way down and keep them. That takes scaffolds, carried or in a chest nearby (see Crafting and tools); in creative, one is enough. Blocks they don't have, can't get to, or that something is in the way of turn red and stay planned; Enter tries them again. Scaffolds left standing when you pause or quit are remembered, and go when the building goes on.
@@ -162,7 +163,7 @@ Biomes fade into each other, so their borders never form cliffs. The Stats secti
 
 ## Commands
 
-Press `/` to open the command line, type a command, and press Enter (Esc closes it; Up and Down bring back earlier commands). The answer shows above the hotbar for a few seconds. Commands work in creative mode only, except `/help`.
+Press `/` to open the command line, type a command, and press Enter (Esc closes it; Up and Down bring back earlier lines). The answer shows above the hotbar for a few seconds. Commands work in creative mode only, except `/help`.
 
 - `/locate biome <name>`: where the nearest dry land well inside a biome is, and how far, up to 10,000 blocks away. Names are typed with underscores (`tropical_coast`), and any start of one will do (`/locate biome trop`).
 - `/tp <x> <z>`: teleport to the surface there. `/tp <x> <y> <z>`: teleport to exactly that spot. `~` means where you are, and `~10` ten blocks on from it.
@@ -189,6 +190,12 @@ One player hosts and others join, over UDP with [client_server](https://github.c
 - **Host:** in your world, press Esc and pick **Open to LAN**. The pause menu then shows the port (7777) and how many players are in. Quitting to the title stops the game for everyone.
 - **Join:** on the title screen pick **Join a game**, type a name and the host's IP address (with `:port` if it isn't 7777), and press **Join**. The host's edited chunks load first, then you're in. **Disconnect** in the pause menu leaves. Nothing of a joined world is saved on your side.
 - **From the command line:** `zig build run -- --host` opens the world played last (or a new creative one) to LAN, and `zig build run -- --join=127.0.0.1 --name=alex` joins it. For a second window on the same machine, start the installed game instead (`zig-out/Debug/bin/zig_vox_renderer --join=127.0.0.1 --name=alex`): on Windows, `zig build run` can't replace the exe while it runs. See [With a headless server in BUILD.md](BUILD.md#with-a-headless-server) for doing this with hot reloading. `zig build run -- --help` lists every option the game takes.
+
+### Chat
+
+Press `T`, type, and press Enter to say something to everyone in the game, in survival too. It shows above the hotbar for ten seconds, with who said it, and so does who joins and leaves; opening the line again shows the last few messages. A line that starts with `/` is a command instead (see Commands). A dedicated server prints the chat in its terminal.
+
+### How it works
 
 Everyone builds in the same world and sees each other. The host's game is the one that counts, and is saved: each joined player is a player in it, moved by the input of every physics step they send, so it's the host that digs, places, crafts and fills their inventory, and the others see them there, drawn smoothly a moment in the past. A joined player doesn't wait for that: they predict their own steps (movement, the hotbar and the inventory screens), and when the host says where they are after a step, they start again from there and run the steps it hasn't had yet, so a correction fades in instead of jumping. Peaceful and the difficulty are the host's. A host and a player on different versions of the game refuse each other. The time of day follows the host's. Shades, dropped items, chests and furnaces are the host's too, shared by everyone: the shades go after whichever player is nearest, anyone can pick up what another dropped, and two players at one chest see the same slots. Each player is sent the shades and items within 64 blocks of them, twenty times a second. The blueprint is one for everyone: anyone can plan and take off blocks, and anyone can press Enter to build it, several at once too. The host's counts, and is saved. What's red, and the scaffolds a player put up, are their own. The host keeps what each joined player carries, their health, hunger and where they were, under their name (`saves/world-<seed>/players/`): joining again under the same name, they're back as they left.
 
@@ -298,11 +305,11 @@ Done items are at the top. They stay for twenty commits after the one that finis
 
 | Done | Item | Finished in |
 | --- | --- | --- |
+| [x] | Chat between players on the command line | |
 | [x] | Add options for graphics to have `Fullscreen`, `Borderless`, `Windowed` | |
 | [x] | Third-person camera: cut away roofs, trees and caves that hide the player | 0fb640d |
 | [x] | Third-person camera: keep moving around with the inventory open; it snaps to the top left or is dragged anywhere, and minimizes to look around until clicked | 3ba696c |
 | [x] | Third-person camera: load terrain around an unlocked camera, not only around the player | 0c12edb |
-| [x] | Blueprints: brushes for squares, rectangles, circles and triangles | 30cfbb3 |
 | [x] | Blueprints: copy one, or reuse it elsewhere | b23b8bb |
 | [x] | Blueprints: clear the ground for one | cb3b76b |
 | [x] | Blueprints: scaffolding, to build higher than the player reaches | b2ffdad |
@@ -311,7 +318,6 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | Save shades with the world | |
 | [ ] | Try hot reloading on Linux | |
 | [ ] | More biomes: desert, tundra, swamp, ... (see Adding a biome) | |
-| [ ] | Chat between players on the command line | |
 | [ ] | Texture packs: pick a cel-shaded default, and tune the ink lines in game | |
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | ukiyo_e: a test scene with stone, grass, water, an ore and a machine, to check near, mid and far (see [the art direction](docs/art/ukiyo_e.md)) | |

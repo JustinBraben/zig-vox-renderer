@@ -40,6 +40,7 @@ pub const Action = enum {
     toggle_borderless,
     pause,
     debug_window,
+    chat,
     command,
 
     pub const count = @typeInfo(Action).@"enum".field_names.len;
@@ -107,12 +108,13 @@ const infos = blk: {
         .build_blueprint => .{ .name = "Build / pause blueprint (third person)", .category = .game, .default = .{ .key = .enter } },
         .blueprint_shape => .{ .name = "Blueprint shape (blueprint mode)", .category = .game, .default = .{ .key = .r } },
         .blueprint_copy => .{ .name = "Copy / paste (blueprint mode)", .category = .game, .default = .{ .key = .x } },
-        .blueprint_turn => .{ .name = "Turn the copy (blueprint mode)", .category = .game, .default = .{ .key = .t } },
+        .blueprint_turn => .{ .name = "Turn the copy (blueprint mode)", .category = .game, .default = .{ .key = .y } },
         .blueprint_clear => .{ .name = "Clear the ground (blueprint mode)", .category = .game, .default = .{ .key = .z } },
         .blueprint_help => .{ .name = "Show / hide controls on screen", .category = .game, .default = .{ .key = .h } },
         .toggle_borderless => .{ .name = "Windowed / borderless", .category = .game, .default = .{ .key = .f11 } },
         .pause => .{ .name = "Pause / close", .category = .game, .fixed = "Esc" },
         .debug_window => .{ .name = "Debug window", .category = .game, .default = .{ .key = .f3 } },
+        .chat => .{ .name = "Chat (multiplayer)", .category = .game, .default = .{ .key = .t } },
         .command => .{ .name = "Command line (creative)", .category = .game, .default = .{ .key = .slash } },
     };
     break :blk table;

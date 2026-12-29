@@ -214,6 +214,13 @@ const Context = struct {
     spawn: [3]f64,
     time_of_day: f32,
 
+    pub fn chat(_: Context, name: []const u8, text: []const u8) void {
+        log.info("<{s}> {s}", .{ name, text });
+    }
+    // the session logs these
+    pub fn joined(_: Context, _: []const u8) void {}
+    pub fn left(_: Context, _: []const u8) void {}
+
     // only a joined game calls these
     pub fn welcome(_: Context, _: net.protocol.Welcome) !void {
         unreachable;

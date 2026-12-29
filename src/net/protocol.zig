@@ -8,7 +8,7 @@
 //! tells each player where they are and what they carry after their last step (`You`);
 //! the player predicts meanwhile (steps.zig). Everyone's skin (a PNG) is passed round
 //! too. A joined player's commands (`/locate`, `/tp`; game/commands.zig) are run by the
-//! host, which answers that player alone.
+//! host, which answers that player alone. What they say (`chat`) goes to everyone.
 //! The shades and dropped items near each player go to them (`Entities`), to be drawn
 //! where they were a moment ago. The blueprint (game/Blueprint.zig) is one for everyone,
 //! the host's: `Plan` tells what changed in it, both ways. The chest or furnace a player has open comes in `You`.
@@ -22,6 +22,7 @@ const entities = @import("../game/entities.zig");
 const Stack = @import("../game/item.zig").Stack;
 const Containers = @import("../game/Containers.zig");
 const Blueprint = @import("../game/Blueprint.zig");
+const commands = @import("../game/commands.zig");
 
 pub const ClientId = cs.ClientId;
 pub const DisconnectReason = cs.DisconnectReason;
@@ -37,6 +38,8 @@ pub const max_skin_len = 32 * 1024;
 
 /// The host isn't a client of its own server; it goes by this id in `players`.
 pub const host_id: ClientId = .{ .index = 0xffff, .generation = 0xffff };
+/// and by this name
+pub const host_name = "host";
 
 /// Where a player is and looks: the feet's position, and the camera's angles in degrees.
 pub const Pose = struct {
@@ -71,6 +74,13 @@ pub const CommandResult = struct {
     teleport: ?[3]f64,
 };
 
+/// Something a player said, as the host passes it on.
+pub const Chat = struct {
+    /// who said it, by the host's list of players
+    name: []const u8,
+    text: []const u8,
+};
+
 /// The newest physics steps of a joined player, for the host to move them with.
 pub const Inputs = struct {
     /// the number of the last step in `steps`; the first step is 1
@@ -99,6 +109,8 @@ pub const ClientMsg = union(enum(u8)) {
     /// the player changed the blueprint; the host answers everyone with its own `plan`
     /// for the same blocks
     plan: Plan = 4,
+    /// the player said something (`validChat`); the host sends everyone, them too, `chat`
+    chat: []const u8 = 5,
 };
 
 pub const Welcome = struct {
@@ -218,11 +230,13 @@ pub const ServerMsg = union(enum(u8)) {
     entities: Entities = 10,
     /// what is planned in the blueprint at some blocks; all of it before `ready`
     plan: Plan = 11,
+    /// someone said something
+    chat: Chat = 12,
 };
 
 pub const Net = cs.Protocol(.{
     .id = "VOX1".*,
-    .version = 9,
+    .version = 10,
     .Join = Join,
     .ClientMsg = ClientMsg,
     .ServerMsg = ServerMsg,
@@ -235,9 +249,19 @@ pub const config: cs.Config = .{
 /// Whether `name` is fit to play under: 1 to `max_name_len` printable ASCII characters,
 /// not all spaces.
 pub fn validName(name: []const u8) bool {
-    if (name.len == 0 or name.len > max_name_len) return false;
+    return printable(name, max_name_len);
+}
+
+/// Whether `text` may be said in chat: 1 to `commands.max_line_len` printable ASCII
+/// characters, not all spaces.
+pub fn validChat(text: []const u8) bool {
+    return printable(text, commands.max_line_len);
+}
+
+fn printable(text: []const u8, max_len: usize) bool {
+    if (text.len == 0 or text.len > max_len) return false;
     var blank = true;
-    for (name) |char| {
+    for (text) |char| {
         if (char < ' ' or char > '~') return false;
         if (char != ' ') blank = false;
     }
@@ -295,6 +319,15 @@ fn roundTrip(comptime T: type, value: T) !T {
     return value;
 }
 
+test "chat is printable text of a line at most" {
+    try testing.expect(validChat("hello, ~all~!"));
+    const long: [commands.max_line_len + 1]u8 = @splat('x');
+    try testing.expect(validChat(long[0..commands.max_line_len]));
+    for ([_][]const u8{ "", "   ", "a\nb", "caf\xc3\xa9", &long }) |bad| {
+        try testing.expect(!validChat(bad));
+    }
+}
+
 test "messages survive encoding" {
     _ = try roundTrip(ClientMsg, .{ .inputs = .{
         .last = 12,
@@ -325,6 +358,8 @@ test "messages survive encoding" {
         .found = .{ 1.5, 3, 3.5 },
         .teleport = null,
     } });
+    _ = try roundTrip(ClientMsg, .{ .chat = "hello" });
+    _ = try roundTrip(ServerMsg, .{ .chat = .{ .name = "alex", .text = "hello" } });
     const poses = [_]PlayerPose{
         .{ .id = host_id, .pose = .{
             .pos = .{ 1, 2, 3 },
