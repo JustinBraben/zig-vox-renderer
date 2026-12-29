@@ -35,6 +35,18 @@ pub const BlockId = enum(u8) {
     palm_fronds,
     bamboo,
     scaffold,
+    sandstone,
+    cactus,
+    dead_bush,
+    snowy_grass,
+    ice,
+    fern,
+    mud,
+    reeds,
+    willow_leaves,
+    dry_grass,
+    acacia_log,
+    acacia_leaves,
     _,
 
     /// Every named block except air, in declaration order (the player's block palette).
@@ -64,10 +76,10 @@ pub const BlockId = enum(u8) {
     pub fn layer(self: BlockId) Layer {
         return switch (self) {
             .air => .none,
-            .leaves, .palm_fronds, .scaffold => .cutout,
+            .leaves, .palm_fronds, .scaffold, .willow_leaves, .acacia_leaves => .cutout,
             .bamboo => .stalk,
-            .water, .glass => .translucent,
-            .tall_grass, .buttercup, .poppy, .bluebell => .plant,
+            .water, .glass, .ice => .translucent,
+            .tall_grass, .buttercup, .poppy, .bluebell, .dead_bush, .fern, .reeds => .plant,
             else => .opaque_cube,
         };
     }
@@ -80,7 +92,16 @@ pub const BlockId = enum(u8) {
     /// Whether trees are made of it.
     pub fn isTree(self: BlockId) bool {
         return switch (self) {
-            .log, .leaves, .palm_log, .palm_fronds, .bamboo => true,
+            .log,
+            .leaves,
+            .palm_log,
+            .palm_fronds,
+            .bamboo,
+            .cactus,
+            .willow_leaves,
+            .acacia_log,
+            .acacia_leaves,
+            => true,
             else => false,
         };
     }
@@ -127,13 +148,14 @@ pub const BlockId = enum(u8) {
     /// need one take three times as long and drop nothing (game/Game.zig).
     pub fn breakSeconds(self: BlockId) f32 {
         return switch (self) {
-            .tall_grass, .buttercup, .poppy, .bluebell => 0.05,
+            .tall_grass, .buttercup, .poppy, .bluebell, .dead_bush, .fern, .reeds => 0.05,
             .scaffold => 0.2,
-            .leaves, .palm_fronds, .snow, .bamboo => 0.3,
-            .glass, .lamp => 0.45,
-            .dirt, .sand => 0.75,
-            .grass, .gravel, .clay => 0.9,
-            .log, .palm_log, .planks, .crafting_table => 2.0,
+            .leaves, .palm_fronds, .willow_leaves, .acacia_leaves, .snow, .bamboo => 0.3,
+            .glass, .lamp, .ice, .cactus => 0.45,
+            .dirt, .sand, .mud => 0.75,
+            .grass, .snowy_grass, .dry_grass, .gravel, .clay => 0.9,
+            .sandstone => 1.5,
+            .log, .palm_log, .acacia_log, .planks, .crafting_table => 2.0,
             .chest => 2.5,
             .stone => 2.25,
             .cobblestone, .furnace => 2.5,
@@ -150,9 +172,39 @@ pub const BlockId = enum(u8) {
     /// The tool that breaks it faster, if any.
     pub fn toolKind(self: BlockId) ?ToolKind {
         return switch (self) {
-            .stone, .cobblestone, .deepstone, .coal_ore, .iron_ore, .gold_ore, .crystal_ore, .lamp, .glass, .furnace => .pickaxe,
-            .log, .palm_log, .planks, .crafting_table, .chest, .bamboo, .scaffold => .axe,
-            .grass, .dirt, .sand, .gravel, .clay, .snow => .shovel,
+            .stone,
+            .cobblestone,
+            .deepstone,
+            .coal_ore,
+            .iron_ore,
+            .gold_ore,
+            .crystal_ore,
+            .lamp,
+            .glass,
+            .furnace,
+            .sandstone,
+            .ice,
+            => .pickaxe,
+            .log,
+            .palm_log,
+            .acacia_log,
+            .planks,
+            .crafting_table,
+            .chest,
+            .bamboo,
+            .scaffold,
+            .cactus,
+            => .axe,
+            .grass,
+            .snowy_grass,
+            .dry_grass,
+            .dirt,
+            .sand,
+            .gravel,
+            .clay,
+            .snow,
+            .mud,
+            => .shovel,
             else => null,
         };
     }
@@ -161,7 +213,7 @@ pub const BlockId = enum(u8) {
     /// out of the block; 0 when hands will do.
     pub fn minTier(self: BlockId) u2 {
         return switch (self) {
-            .stone, .cobblestone, .deepstone, .coal_ore, .furnace => 1,
+            .stone, .cobblestone, .deepstone, .coal_ore, .furnace, .sandstone => 1,
             .iron_ore => 2,
             .gold_ore, .crystal_ore => 3,
             else => 0,
@@ -222,6 +274,18 @@ pub const BlockId = enum(u8) {
             .palm_fronds => all(.palm_fronds),
             .bamboo => sided(.bamboo_side, .bamboo_top, .bamboo_top),
             .scaffold => sided(.scaffold_side, .scaffold_top, .scaffold_top),
+            .sandstone => sided(.sandstone_side, .sandstone_top, .sandstone_top),
+            .cactus => sided(.cactus_side, .cactus_top, .cactus_top),
+            .dead_bush => all(.dead_bush),
+            .snowy_grass => sided(.snow_side, .snow, .dirt),
+            .ice => all(.ice),
+            .fern => all(.fern),
+            .mud => all(.mud),
+            .reeds => all(.reeds),
+            .willow_leaves => all(.willow_leaves),
+            .dry_grass => sided(.dry_grass_side, .dry_grass_top, .dirt),
+            .acacia_log => sided(.acacia_log_side, .acacia_log_top, .acacia_log_top),
+            .acacia_leaves => all(.acacia_leaves),
             _ => null,
         };
     }
@@ -262,6 +326,18 @@ pub const BlockId = enum(u8) {
             .palm_fronds => rgb(0x4e, 0x9a, 0x2e),
             .bamboo => rgb(0x8c, 0xa8, 0x4a),
             .scaffold => rgb(0xcc, 0xae, 0x68),
+            .sandstone => rgb(0xd2, 0xb4, 0x7c),
+            .cactus => rgb(0x4e, 0x7a, 0x3a),
+            .dead_bush => rgb(0x8a, 0x6a, 0x40),
+            .snowy_grass => rgb(0xe8, 0xee, 0xf2),
+            .ice => rgb(0xa8, 0xcc, 0xe8),
+            .fern => rgb(0x46, 0x80, 0x3a),
+            .mud => rgb(0x4e, 0x42, 0x36),
+            .reeds => rgb(0x8a, 0x94, 0x50),
+            .willow_leaves => rgb(0x5c, 0x80, 0x3e),
+            .dry_grass => rgb(0xb0, 0xa0, 0x52),
+            .acacia_log => rgb(0x70, 0x60, 0x50),
+            .acacia_leaves => rgb(0x6a, 0x88, 0x36),
             _ => rgb(0xff, 0x00, 0xff),
         };
     }
@@ -362,6 +438,21 @@ pub const Tile = enum(u8) {
     bamboo_top,
     scaffold_side,
     scaffold_top,
+    sandstone_side,
+    sandstone_top,
+    cactus_side,
+    cactus_top,
+    dead_bush,
+    ice,
+    fern,
+    mud,
+    reeds,
+    willow_leaves,
+    dry_grass_top,
+    dry_grass_side,
+    acacia_log_side,
+    acacia_log_top,
+    acacia_leaves,
 
     pub const count = @typeInfo(Tile).@"enum".field_names.len;
     pub const crack_stages = 10;

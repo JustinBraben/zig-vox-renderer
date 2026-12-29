@@ -285,18 +285,20 @@ pub fn fill(
             const surface = map.heights[z][x];
             const y = surface + 1 - y0;
             if (y < 0 or y >= Chunk.size) continue;
-            if (map.surfaces[z][x] != .grass) continue;
+            const ground_block = map.surfaces[z][x];
+            const b = biome.get(map.biomes[z][x]);
+            if (!b.growsPlantsOn(ground_block)) continue;
             const wx = map.x + @as(i32, @intCast(x));
             const wz = map.z + @as(i32, @intCast(z));
-            const plant = biome.get(map.biomes[z][x]).plant(self, wx, wz) orelse continue;
+            const plant = b.plant(self, wx, wz) orelse continue;
             const i = Chunk.index(x, @intCast(y), z);
             if (blocks[i] != .air) continue;
             // the ground under it may be carved out, here or in the chunk below
-            const on_grass = if (y > 0)
-                blocks[Chunk.index(x, @intCast(y - 1), z)] == .grass
+            const on_ground = if (y > 0)
+                blocks[Chunk.index(x, @intCast(y - 1), z)] == ground_block
             else
                 !self.carved(wx, surface, wz, map.tunnels());
-            if (on_grass) blocks[i] = plant;
+            if (on_ground) blocks[i] = plant;
         }
     }
 }
@@ -328,7 +330,7 @@ fn blockWith(self: Terrain, x: i32, y: i32, z: i32, spheres: ?[]const Sphere) Bl
         if (self.treeBlock(t, x, y, z)) |tree_block| return tree_block;
     }
     // a plant, as `fill` puts them
-    if (y == surface + 1 and top == .grass) {
+    if (y == surface + 1 and biome.get(b).growsPlantsOn(top)) {
         if (biome.get(b).plant(self, x, z)) |plant| {
             if (!self.carved(x, surface, z, spheres)) return plant;
         }
@@ -457,7 +459,7 @@ fn slopeOf(surface: i32, neighbors: [4]i32) i32 {
 /// then whatever a relief biome claims (snow, rock and scree up high), then the base
 /// biome's ground.
 fn topBlock(self: Terrain, x: i32, z: i32, surface: i32, slope: i32, b: biome.Id) BlockId {
-    if (surface <= sea_level + 1) return .sand;
+    if (surface <= sea_level + 1) return biome.get(b).shore;
     if (slope >= cliff_slope) return .stone;
     const col: biome.Column = .{ .x = x, .z = z, .surface = surface, .slope = slope };
     for (biome.relief) |r| {
@@ -496,7 +498,10 @@ fn ground(
 /// The block at height `y` of a column of biome `b` with surface height `surface` and
 /// top block `top`.
 fn blockAt(y: i32, surface: i32, top: BlockId, b: biome.Id) BlockId {
-    if (y > surface) return if (y <= sea_level) .water else .air;
+    if (y > surface) {
+        if (y > sea_level) return .air;
+        return if (y == sea_level) biome.get(b).water_top else .water;
+    }
     if (y == surface) return top;
     const depth = surface - y;
     if (biome.get(b).subsurface(top, depth)) |under| return under;
@@ -519,16 +524,17 @@ pub const Tree = struct {
     height: i32,
     kind: Kind,
 
-    pub const Kind = enum { oak, spruce, palm, bamboo };
+    pub const Kind = enum { oak, spruce, palm, bamboo, cactus, willow, acacia };
 
     /// y of the highest block
     pub fn top(self: Tree) i32 {
         return self.base + self.height;
     }
 
-    /// y of the lowest block, where the ground next to the trunk is lower
+    /// y of the lowest block, where the ground next to the trunk is lower (bamboo's
+    /// trunk stands where the slope is at most 1, but a diagonal stalk may be 3 lower)
     fn bottom(self: Tree) i32 {
-        return if (self.kind == .bamboo) self.base - 2 else self.base;
+        return if (self.kind == .bamboo) self.base - 3 else self.base;
     }
 };
 
@@ -606,12 +612,19 @@ fn treeInCell(self: Terrain, cx: i32, cz: i32, spheres: ?[]const Sphere) ?Tree {
         .x = x,
         .z = z,
         .base = surface + 1,
-        .height = switch (kind) {
-            .oak => 4 + @min(extra, 2),
-            .spruce, .palm => 6 + extra,
-            .bamboo => 8 + extra,
-        },
+        .height = trunkHeight(kind, extra),
         .kind = kind,
+    };
+}
+
+/// Trunk length of a tree of `kind`, for `extra` in 0..3.
+fn trunkHeight(kind: Tree.Kind, extra: i32) i32 {
+    return switch (kind) {
+        .oak, .willow => 4 + @min(extra, 2),
+        .spruce, .palm => 6 + extra,
+        .bamboo => 8 + extra,
+        .cactus => 2 + @min(extra, 2),
+        .acacia => 5 + extra,
     };
 }
 
@@ -647,6 +660,8 @@ fn treeBlock(self: Terrain, t: Tree, x: i32, y: i32, z: i32) ?BlockId {
     const dz = z - t.z;
     if (t.kind == .palm) return self.palmBlock(t, dx, y, dz);
     if (t.kind == .bamboo) return self.bambooBlock(t, dx, y, dz);
+    if (t.kind == .cactus) return self.cactusBlock(t, dx, y, dz);
+    if (t.kind == .acacia) return self.acaciaBlock(t, dx, y, dz);
     if (dx == 0 and dz == 0 and y >= t.base and y < t.top()) return .log;
     // layers below the top of the canopy
     const d = t.top() - y;
@@ -670,9 +685,59 @@ fn treeBlock(self: Terrain, t: Tree, x: i32, y: i32, z: i32) ?BlockId {
             if (dx * dx + dz * dz > @max(r * r + r - 1, 0)) return null;
             return .leaves;
         },
-        .palm, .bamboo => unreachable,
+        .willow => {
+            // a broad dome, with strands of leaves hanging from under its rim
+            const r2 = dx * dx + dz * dz;
+            if (r2 > 10) return null;
+            if (d == 0) return if (r2 <= 5) .willow_leaves else null;
+            if (d <= 2) return .willow_leaves;
+            if (r2 < 4 or y <= t.base) return null;
+            const strand: i32 = @intCast(self.hash(x, z, 6) % 4);
+            return if (d - 2 <= strand) .willow_leaves else null;
+        },
+        .palm, .bamboo, .cactus, .acacia => unreachable,
     }
 }
+
+/// The block cactus `t` puts at (`dx`, y, `dz`) from its column, if any: a column, and
+/// on the taller ones an arm, out one block and up one or two.
+fn cactusBlock(self: Terrain, t: Tree, dx: i32, y: i32, dz: i32) ?BlockId {
+    if (y < t.base or y >= t.top()) return null;
+    if (dx == 0 and dz == 0) return .cactus;
+    if (t.height < 3) return null;
+    const h = self.hash(t.x, t.z, 5);
+    if (h & 0x30 == 0) return null;
+    const arm = lean_dirs[h % 4];
+    if (dx != arm[0] or dz != arm[1]) return null;
+    const lo = t.base + 1;
+    return if (y >= lo and y <= lo + @as(i32, @intCast((h >> 8) % 2)) + 1) .cactus else null;
+}
+
+/// The block acacia `t` puts at (`dx`, y, `dz`) from its trunk column, if any: a trunk
+/// that kinks one block diagonally halfway up, under a flat umbrella of leaves.
+fn acaciaBlock(self: Terrain, t: Tree, dx: i32, y: i32, dz: i32) ?BlockId {
+    const h = self.hash(t.x, t.z, 5);
+    const kink = [2]i32{
+        if (h & 1 == 0) -1 else 1,
+        if (h & 2 == 0) -1 else 1,
+    };
+    const bend = t.base + @divFloor(t.height, 2);
+    if (y >= t.base and y < t.top()) {
+        const trunk = if (y >= bend) kink else [2]i32{ 0, 0 };
+        if (dx == trunk[0] and dz == trunk[1]) return .acacia_log;
+    }
+    const ax = dx - kink[0];
+    const az = dz - kink[1];
+    const r2 = ax * ax + az * az;
+    return switch (t.top() - y) {
+        0 => if (r2 <= 8) .acacia_leaves else null,
+        // a thinner layer under the rim
+        1 => if (r2 <= 5 and r2 > 0) .acacia_leaves else null,
+        else => null,
+    };
+}
+
+const lean_dirs = [4][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
 
 /// The block bamboo `t` puts at (`dx`, y, `dz`) from its middle, if any: a clump of
 /// stalks, one in the middle and some around it, each up to four blocks shorter. They go
@@ -688,7 +753,6 @@ fn bambooBlock(self: Terrain, t: Tree, dx: i32, y: i32, dz: i32) ?BlockId {
 /// whose upper half leans one block to a side, under a crown of fronds, four straight
 /// ones three blocks long and four diagonal ones two long, drooping at their tips.
 fn palmBlock(self: Terrain, t: Tree, dx: i32, y: i32, dz: i32) ?BlockId {
-    const lean_dirs = [4][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } };
     const lean = lean_dirs[self.hash(t.x, t.z, 5) % 4];
     const bend = t.base + @divFloor(t.height, 2);
     if (y >= t.base and y < t.top()) {
@@ -1381,7 +1445,7 @@ test "uniform chunks really are uniform" {
     try std.testing.expect(found.contains(.bedrock));
 }
 
-test "trees grow on grass and match the per-block function" {
+test "trees grow on their biome's ground and match the per-block function" {
     const terrain: Terrain = .{ .seed = 7 };
     const blocks = try std.testing.allocator.create(Chunk.Blocks);
     defer std.testing.allocator.destroy(blocks);
@@ -1390,14 +1454,17 @@ test "trees grow on grass and match the per-block function" {
     var leaves: usize = 0;
     var plants: usize = 0;
     var flower_count: usize = 0;
+    // in and around a chunk of plains, so there are oaks, grass and flowers
+    const start = testBiomeColumn(terrain, .plains, false) orelse return error.BiomeNotFound;
     var cx: i32 = -4;
     while (cx <= 4) : (cx += 1) {
         var map: Heightmap = undefined;
-        terrain.heightmap(cx, 3 - cx, &map);
+        terrain.heightmap(start[0] + cx, start[1] + 3 - cx, &map);
         const spheres = try TestSpheres.init(terrain, &map);
         defer spheres.deinit();
         for (map.trees[0..map.tree_count]) |t| {
-            try std.testing.expectEqual(BlockId.grass, terrain.block(t.x, t.base - 1, t.z));
+            const ground_block = terrain.block(t.x, t.base - 1, t.z);
+            try std.testing.expect(biome.get(terrain.biomeAt(t.x, t.z)).growsTreesOn(ground_block));
             try std.testing.expect(t.top() <= map.top);
         }
         var cy: i32 = 0;
@@ -1422,10 +1489,9 @@ test "trees grow on grass and match the per-block function" {
                         if (b.isPlant()) {
                             plants += 1;
                             if (b != .tall_grass) flower_count += 1;
-                            try std.testing.expectEqual(
-                                BlockId.grass,
-                                terrain.blockWith(wx, wy - 1, wz, spheres.slice()),
-                            );
+                            const under = terrain.blockWith(wx, wy - 1, wz, spheres.slice());
+                            const here = biome.get(terrain.biomeAt(wx, wz));
+                            try std.testing.expect(here.growsPlantsOn(under));
                         }
                     }
                 }
@@ -1446,9 +1512,10 @@ test "low ground is flooded up to sea level" {
         if (x > 100_000) return error.SkipZigTest;
     }
     const h = terrain.height(x, 0);
-    try std.testing.expectEqual(BlockId.sand, terrain.block(x, h, 0));
-    try std.testing.expectEqual(BlockId.water, terrain.block(x, h + 1, 0));
-    try std.testing.expectEqual(BlockId.water, terrain.block(x, sea_level, 0));
+    const b = biome.get(terrain.biomeAt(x, 0));
+    try std.testing.expectEqual(b.shore, terrain.block(x, h, 0));
+    if (h + 1 < sea_level) try std.testing.expectEqual(BlockId.water, terrain.block(x, h + 1, 0));
+    try std.testing.expectEqual(b.water_top, terrain.block(x, sea_level, 0));
     try std.testing.expectEqual(BlockId.air, terrain.block(x, sea_level + 1, 0));
 }
 
@@ -2097,13 +2164,97 @@ test "palms lean one block, and every block stays within reach of the trunk" {
     }
 }
 
+test "every kind of tree stays within reach of its trunk and between its bottom and top" {
+    const terrain: Terrain = .{ .seed = 3 };
+    for (std.enums.values(Tree.Kind)) |kind| {
+        for (0..16) |i| {
+            const t: Tree = .{
+                .x = @intCast(i * 37),
+                .z = 5,
+                .base = 30,
+                .height = trunkHeight(kind, @intCast(i % 4)),
+                .kind = kind,
+            };
+            var count: usize = 0;
+            var y = t.bottom() - 2;
+            while (y <= t.top() + 2) : (y += 1) {
+                var dz: i32 = -tree_reach - 2;
+                while (dz <= tree_reach + 2) : (dz += 1) {
+                    var dx: i32 = -tree_reach - 2;
+                    while (dx <= tree_reach + 2) : (dx += 1) {
+                        if (terrain.treeBlock(t, t.x + dx, y, t.z + dz) == null) continue;
+                        count += 1;
+                        try std.testing.expect(@abs(dx) <= tree_reach and @abs(dz) <= tree_reach);
+                        try std.testing.expect(y >= t.bottom() and y <= t.top());
+                    }
+                }
+            }
+            try std.testing.expect(count >= 2);
+        }
+    }
+}
+
+test "deserts, taiga, swamps and savannas have their own ground, trees and water" {
+    const terrain: Terrain = .{ .seed = 7 };
+    const map = try std.testing.allocator.create(Heightmap);
+    defer std.testing.allocator.destroy(map);
+    const Case = struct { id: biome.Id, top: BlockId, tree: Tree.Kind };
+    const cases = [_]Case{
+        .{ .id = .desert, .top = .sand, .tree = .cactus },
+        .{ .id = .taiga, .top = .snowy_grass, .tree = .spruce },
+        .{ .id = .swamp, .top = .mud, .tree = .willow },
+        .{ .id = .savanna, .top = .dry_grass, .tree = .acacia },
+    };
+    for (cases) |case| {
+        const start = testBiomeColumn(terrain, case.id, false) orelse return error.BiomeNotFound;
+        var tops: usize = 0;
+        var trees: usize = 0;
+        var dz: i32 = -3;
+        while (dz <= 3) : (dz += 1) {
+            var dx: i32 = -3;
+            while (dx <= 3) : (dx += 1) {
+                terrain.heightmap(start[0] + dx, start[1] + dz, map);
+                for (map.surfaces, map.biomes) |row, biome_row| {
+                    for (row, biome_row) |s, b| {
+                        if (b == case.id and s == case.top) tops += 1;
+                    }
+                }
+                for (map.trees[0..map.tree_count]) |t| {
+                    if (terrain.biomeAt(t.x, t.z) == case.id) {
+                        try std.testing.expectEqual(case.tree, t.kind);
+                        trees += 1;
+                    }
+                }
+            }
+        }
+        try std.testing.expect(tops > 0);
+        try std.testing.expect(trees > 0);
+    }
+    // sandstone under the desert's sand, and taiga water frozen at the top
+    const desert = testBiomeColumn(terrain, .desert, false).?;
+    const dx = desert[0] * Chunk.size + 8;
+    const dz = desert[1] * Chunk.size + 8;
+    try std.testing.expectEqual(BlockId.sandstone, terrain.block(dx, terrain.height(dx, dz) - 5, dz));
+    const lake = testBiomeColumn(terrain, .taiga, true) orelse return error.BiomeNotFound;
+    var found_ice = false;
+    for (0..Chunk.size) |z| for (0..Chunk.size) |x| {
+        const wx = lake[0] * Chunk.size + @as(i32, @intCast(x));
+        const wz = lake[1] * Chunk.size + @as(i32, @intCast(z));
+        if (terrain.height(wx, wz) < sea_level) {
+            try std.testing.expectEqual(BlockId.ice, terrain.block(wx, sea_level, wz));
+            found_ice = true;
+        }
+    };
+    try std.testing.expect(found_ice);
+}
+
 test "biomes are found by name" {
     try std.testing.expectEqual(BiomeTarget{ .base = .plains }, biomeByName("plains").?);
     const tropical: BiomeTarget = .{ .base = .@"tropical coast" };
     try std.testing.expectEqual(tropical, biomeByName("Tropical_Coast").?);
     try std.testing.expectEqual(tropical, biomeByName("trop").?);
     try std.testing.expectEqual(BiomeTarget{ .relief = 0 }, biomeByName("mountains").?);
-    try std.testing.expectEqual(@as(?BiomeTarget, null), biomeByName("desert"));
+    try std.testing.expectEqual(@as(?BiomeTarget, null), biomeByName("volcano"));
     try std.testing.expectEqual(@as(?BiomeTarget, null), biomeByName(""));
     for (biome_names, 0..) |name, i| {
         try std.testing.expectEqual(biomeTarget(i), biomeByName(name).?);

@@ -21,12 +21,20 @@ const BlockId = @import("block.zig").BlockId;
 
 const plains = @import("biomes/plains.zig");
 const tropical = @import("biomes/tropical.zig");
+const desert = @import("biomes/desert.zig");
+const taiga = @import("biomes/taiga.zig");
+const swamp = @import("biomes/swamp.zig");
+const savanna = @import("biomes/savanna.zig");
 const mountains = @import("biomes/mountains.zig");
 
 /// Base biomes; the first is the fallback where no other one's climate fits.
 pub const base = [_]Biome{
     plains.def,
     tropical.def,
+    desert.def,
+    taiga.def,
+    swamp.def,
+    savanna.def,
 };
 
 /// Relief biomes, applied in order on top of the base height.
@@ -125,14 +133,24 @@ pub const Biome = struct {
     tree_kind: *const fn (t: Terrain, col: Column, hash: u64) Terrain.Tree.Kind,
     /// Surface blocks trees grow on.
     tree_ground: []const BlockId = &.{.grass},
-    /// The plant on top of the grass column at (x, z), if any.
+    /// The plant on top of a `plant_ground` column at (x, z), if any.
     plant: *const fn (t: Terrain, x: i32, z: i32) ?BlockId,
+    /// Surface blocks plants grow on.
+    plant_ground: []const BlockId = &.{.grass},
     /// What distant terrain shows where the trees are dense (`tree_cover` over
     /// `Lod.forest_cover`); null for none.
     lod_canopy: ?BlockId = null,
+    /// Top block of beaches and the sea floor, up to one block above the sea.
+    shore: BlockId = .sand,
+    /// The block at the sea level where there is water, such as ice where it freezes.
+    water_top: BlockId = .water,
 
     pub fn growsTreesOn(self: *const Biome, top: BlockId) bool {
         return std.mem.indexOfScalar(BlockId, self.tree_ground, top) != null;
+    }
+
+    pub fn growsPlantsOn(self: *const Biome, top: BlockId) bool {
+        return std.mem.indexOfScalar(BlockId, self.plant_ground, top) != null;
     }
 };
 

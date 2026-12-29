@@ -65,6 +65,20 @@ pub const Palette = struct {
     iron: u24,
     gold: u24,
     crystal: u24,
+    sandstone: u24,
+    sandstone_dark: u24,
+    cactus: u24,
+    cactus_dark: u24,
+    ice: u24,
+    ice_light: u24,
+    mud: u24,
+    mud_dark: u24,
+    dry_grass: u24,
+    dry_grass_dark: u24,
+    acacia_bark: u24,
+    acacia_wood: u24,
+    willow: u24,
+    willow_dark: u24,
 };
 
 pub const Style = struct {
@@ -151,6 +165,20 @@ pub const styles = [_]Style{
             .iron = 0xe8a070,
             .gold = 0xffd23a,
             .crystal = 0x38f0dc,
+            .sandstone = 0xe6a85a,
+            .sandstone_dark = 0xc07f3e,
+            .cactus = 0x2f8a4a,
+            .cactus_dark = 0x1e5e34,
+            .ice = 0x9ce0ec,
+            .ice_light = 0xe6fbff,
+            .mud = 0x5a3424,
+            .mud_dark = 0x3c2218,
+            .dry_grass = 0xd8b040,
+            .dry_grass_dark = 0xb08a2c,
+            .acacia_bark = 0x6a5a52,
+            .acacia_wood = 0xe0783c,
+            .willow = 0x4a9a40,
+            .willow_dark = 0x2e6a2e,
         },
         .pack = .{
             .light_bands = 3,
@@ -217,6 +245,20 @@ pub const styles = [_]Style{
             .iron = 0xd49c78,
             .gold = 0xe8c050,
             .crystal = 0x6ad6d4,
+            .sandstone = 0xd6bc8c,
+            .sandstone_dark = 0xb89c6c,
+            .cactus = 0x6a8a56,
+            .cactus_dark = 0x4e6a42,
+            .ice = 0xc4d6e0,
+            .ice_light = 0xeef2f2,
+            .mud = 0x6a5848,
+            .mud_dark = 0x4e4034,
+            .dry_grass = 0xbcaa6a,
+            .dry_grass_dark = 0x9c8a52,
+            .acacia_bark = 0x6e645a,
+            .acacia_wood = 0xc08a5c,
+            .willow = 0x6e8a4e,
+            .willow_dark = 0x50683a,
         },
         .pack = .{
             .light_bands = 4,
@@ -287,6 +329,20 @@ pub const styles = [_]Style{
             .iron = 0xff9a6a,
             .gold = 0xffcc00,
             .crystal = 0x00ffd2,
+            .sandstone = 0xffbe5a,
+            .sandstone_dark = 0xf08c3a,
+            .cactus = 0x1ad06a,
+            .cactus_dark = 0x0a8a4a,
+            .ice = 0xa0f0ff,
+            .ice_light = 0xffffff,
+            .mud = 0x8a3a3a,
+            .mud_dark = 0x5a1e3a,
+            .dry_grass = 0xffd040,
+            .dry_grass_dark = 0xe0a020,
+            .acacia_bark = 0x8a6a8a,
+            .acacia_wood = 0xff7a2a,
+            .willow = 0x40d860,
+            .willow_dark = 0x1a9a50,
         },
         .pack = .{
             .light_bands = 2,
@@ -352,6 +408,20 @@ pub const styles = [_]Style{
             .iron = 0xdca07e,
             .gold = 0xffd24a,
             .crystal = 0x6ef0f0,
+            .sandstone = 0xe8c88a,
+            .sandstone_dark = 0xcca86a,
+            .cactus = 0x4aa85a,
+            .cactus_dark = 0x34864a,
+            .ice = 0xbce6fa,
+            .ice_light = 0xeef8ff,
+            .mud = 0x6e5040,
+            .mud_dark = 0x54392e,
+            .dry_grass = 0xd4c060,
+            .dry_grass_dark = 0xb4a04a,
+            .acacia_bark = 0x80746a,
+            .acacia_wood = 0xe08c50,
+            .willow = 0x5ab04a,
+            .willow_dark = 0x3e8a3a,
         },
         .pack = .{
             .light_bands = 3,
@@ -400,10 +470,8 @@ fn isCrack(tile: Tile) bool {
 /// Items and plants: drawn on a clear background, outlined instead of repeating.
 fn isIcon(tile: Tile) bool {
     const t = @backingInt(tile);
-    return switch (tile) {
-        .tall_grass, .buttercup, .poppy, .bluebell => true,
-        else => t >= @backingInt(Tile.stick) and t <= @backingInt(Tile.gold_boots),
-    };
+    return classic.isPlant(tile) or
+        (t >= @backingInt(Tile.stick) and t <= @backingInt(Tile.gold_boots));
 }
 
 /// Lines, light and shadow bands and grain over the painted shapes `px`. `wraps`: the
@@ -492,10 +560,7 @@ fn crackTile(style: *const Style, tile: Tile, out: *[tile_size * tile_size]Rgba)
 /// An item or plant icon: the classic mask at twice the size, each part ('H' head,
 /// 'S' handle, petals, stems) its own shape in brighter colors.
 fn iconPx(style: *const Style, tile: Tile, x: i32, y: i32) Px {
-    const plant = switch (tile) {
-        .tall_grass, .buttercup, .poppy, .bluebell => true,
-        else => false,
-    };
+    const plant = classic.isPlant(tile);
     const mask: *const classic.Mask, const color: u32 = if (plant)
         classic.plantIcon(tile)
     else
@@ -590,6 +655,18 @@ fn paint(s: *const Style, tile: Tile, x: i32, y: i32) Px {
             if (y >= 8 and y <= 11 and x >= 5 and x <= 26) break :blk .{ .id = 952, .color = p.stone_dark };
             break :blk cobble(s, x, y, classic.tileSeed(.cobblestone));
         },
+        .sandstone_side => strata(s, x, y, seed),
+        .sandstone_top => slabs(s, x, y, seed),
+        .cactus_side => cactusRibs(s, x, y, seed),
+        .cactus_top => cactusEnd(s, x, y),
+        .ice => ice(s, x, y, seed),
+        .mud => mud(s, x, y, seed),
+        .willow_leaves => willowLeaves(s, x, y, seed),
+        .dry_grass_top => dryGrass(s, x, y),
+        .dry_grass_side => fringe(s, x, y, dryGrass(s, x, y), dirt(s, x, y)),
+        .acacia_log_side => acaciaBark(s, x, y, seed),
+        .acacia_log_top => rings(s, x, y, p.acacia_bark, p.acacia_wood, mix(p.acacia_wood, p.acacia_bark, 0.35)),
+        .acacia_leaves => acaciaLeaves(s, x, y, seed),
         .chest_top => blk: {
             if (x < 3 or y < 3 or x >= T - 3 or y >= T - 3) break :blk .{ .id = 970, .color = p.bark };
             break :blk planks(s, x, y);
@@ -826,6 +903,137 @@ fn fronds(s: *const Style, x: i32, y: i32, seed: u32) Px {
     return .{ .id = id, .color = if (@mod(leaflet, 2) == 0) p.leaves else p.leaves_light };
 }
 
+/// Sandstone's side: layers of wind-laid sand, each its own tone, with gently waving
+/// seams between them.
+fn strata(s: *const Style, x: i32, y: i32, seed: u32) Px {
+    const p = &s.palette;
+    const fx: f32 = @floatFromInt(x);
+    const v = @as(f32, @floatFromInt(y)) + 1.5 * @sin(fx * 2 * std.math.pi / Tf + 0.7);
+    const height: f32 = if (s.detail == 1) 8 else 16;
+    const layer: u32 = @intFromFloat(@mod(v, Tf) / height);
+    // in the thicker layers, a few soft darker streaks of cross-bedding, without lines
+    if (s.detail == 1 and layer % 2 == 0) {
+        const streak = @mod(v + fx * 0.25, height);
+        if (streak > 4 and streak < 5.2 and hash(seed, @divFloor(x, 8), @intCast(layer)) > 0.4) {
+            return .{ .id = 10 + layer, .color = mix(p.sandstone, p.sandstone_dark, 0.5), .ink = false, .bevel = false };
+        }
+    }
+    return .{ .id = 10 + layer, .color = if (layer % 2 == 0) p.sandstone else p.sandstone_dark };
+}
+
+/// Sandstone's top: a few large worn slabs.
+fn slabs(s: *const Style, x: i32, y: i32, seed: u32) Px {
+    const p = &s.palette;
+    const c = worley(seed, x, y, if (s.detail == 1) 2 else 1);
+    const tone = if (hash(seed, c.id, 3) > 0.5) p.sandstone else mix(p.sandstone, p.sandstone_dark, 0.4);
+    if (s.detail == 1 and hash(seed, x, y) > 0.97) {
+        return .{ .id = cellId(c), .color = p.sandstone_dark, .bevel = false };
+    }
+    return .{ .id = cellId(c), .color = tone };
+}
+
+/// Cactus: ribs down the stem, with tufts of spines along them.
+fn cactusRibs(s: *const Style, x: i32, y: i32, seed: u32) Px {
+    const p = &s.palette;
+    const width: i32 = if (s.detail == 1) 8 else 16;
+    const rib = @divFloor(x, width);
+    const across = @mod(x, width);
+    // spines: little pale crosses down the middle of each rib
+    if (s.detail == 1 and across == @divFloor(width, 2)) {
+        const at = @mod(y + rib * 5, 8);
+        if (at == 3) return .{ .id = 900, .color = mix(p.sandstone, 0xffffff, 0.5), .bevel = false };
+    }
+    _ = seed;
+    return .{ .id = @intCast(10 + rib), .color = if (@mod(rib, 2) == 0) p.cactus else mix(p.cactus, p.cactus_dark, 0.4) };
+}
+
+/// The cactus's end: the ribs meeting in a pale middle.
+fn cactusEnd(s: *const Style, x: i32, y: i32) Px {
+    const p = &s.palette;
+    const dx = @as(f32, @floatFromInt(x)) - 15.5;
+    const dy = @as(f32, @floatFromInt(y)) - 15.5;
+    if (dx * dx + dy * dy < 16) return .{ .id = 2, .color = mix(p.cactus, p.sandstone, 0.5) };
+    const a = std.math.atan2(dy, dx);
+    const ribs: f32 = if (s.detail == 1) 8 else 4;
+    const sector: u32 = @intFromFloat(@mod(a / (2 * std.math.pi) * ribs + ribs, ribs));
+    return .{ .id = 10 + sector, .color = if (sector % 2 == 0) p.cactus else p.cactus_dark };
+}
+
+/// Ice: big clear plates with pale cracks and frost along them.
+fn ice(s: *const Style, x: i32, y: i32, seed: u32) Px {
+    const p = &s.palette;
+    const c = worley(seed, x, y, if (s.detail == 1) 3 else 2);
+    const edge = c.d2 - c.d1;
+    if (edge < 1.2) return .{ .id = 1, .color = p.ice_light, .alpha = 0xe0, .ink = false, .bevel = false };
+    const frost = edge < 3.5 and s.detail == 1;
+    return .{
+        .id = cellId(c),
+        .color = if (frost) mix(p.ice, p.ice_light, 0.5) else p.ice,
+        .alpha = if (frost) 0xd0 else 0xb0,
+        .ink = false,
+    };
+}
+
+/// Mud: dark, flat and smeared, with a few still puddles that catch the light.
+fn mud(s: *const Style, x: i32, y: i32, seed: u32) Px {
+    const p = &s.palette;
+    if (s.detail == 0) return .{ .id = 1, .color = p.mud, .bevel = false };
+    const c = worley(seed, x, y, 3);
+    // a flat puddle, with a level streak of light across it
+    const ex = c.dx * 0.5;
+    const ey = c.dy * 1.1;
+    if (hash(seed, c.id, 4) > 0.65 and ex * ex + ey * ey < 25) {
+        const streak = @abs(ey + 1.8) < 0.6 and ex > -2.5 and ex < 0.5;
+        return .{ .id = cellId(c), .color = if (streak) mix(p.water, p.ice_light, 0.6) else mix(p.mud_dark, p.water, 0.3), .bevel = false };
+    }
+    if (valueNoise(seed, x, y, 4, 4) > 0.6) return .{ .id = 2, .color = p.mud_dark, .ink = false, .bevel = false };
+    return .{ .id = 1, .color = p.mud, .bevel = false };
+}
+
+/// Willow: long thin leaves hanging in strands, with gaps between the strands.
+fn willowLeaves(s: *const Style, x: i32, y: i32, seed: u32) Px {
+    const p = &s.palette;
+    const width: i32 = if (s.detail == 1) 4 else 8;
+    const strand = @divFloor(x, width);
+    const offset: i32 = @intFromFloat(hash(seed, strand, 0) * Tf);
+    const v = @mod(y + offset, T);
+    const leaf = @divFloor(v, 8);
+    if (@mod(x, width) == width - 1 or (@mod(v, 8) == 7 and hash(seed, strand, leaf + 1) > 0.5)) return clear;
+    const id: u32 = @intCast(10 + strand * 4 + leaf);
+    return .{ .id = id, .color = if (@mod(strand + leaf, 2) == 0) p.willow else p.willow_dark };
+}
+
+/// Dry grass: straw-colored tufts.
+fn dryGrass(s: *const Style, x: i32, y: i32) Px {
+    const p = &s.palette;
+    if (s.detail == 0) return .{ .id = 1, .color = p.dry_grass };
+    const seed = classic.tileSeed(.dry_grass_top);
+    const c = worley(seed, x, y, 3);
+    return .{ .id = cellId(c), .color = if (hash(seed, c.id, 5) > 0.5) p.dry_grass else p.dry_grass_dark };
+}
+
+/// Acacia bark: rough grey plates in a net of fissures.
+fn acaciaBark(s: *const Style, x: i32, y: i32, seed: u32) Px {
+    const p = &s.palette;
+    const c = worley(seed, x, y, if (s.detail == 1) 4 else 2);
+    const tone = if (hash(seed, c.id, 6) > 0.5) p.acacia_bark else mix(p.acacia_bark, p.bark, 0.4);
+    return .{ .id = cellId(c), .color = tone };
+}
+
+/// Acacia leaves: small round tufts of leaflets with wide gaps.
+fn acaciaLeaves(s: *const Style, x: i32, y: i32, seed: u32) Px {
+    const p = &s.palette;
+    const c = worley(seed, x, y, if (s.detail == 1) 5 else 3);
+    const r: f32 = if (s.detail == 1) 3.6 else 5;
+    if (c.d1 < r) {
+        const light = mix(p.leaves_light, p.dry_grass, 0.3);
+        const tone = if (hash(seed, c.id, 14) > 0.5) mix(p.leaves, p.dry_grass, 0.25) else light;
+        return .{ .id = cellId(c), .color = tone };
+    }
+    if (hash(seed, c.id, 15) < 0.6) return clear;
+    return .{ .id = 1, .color = mix(p.leaves_dark, p.dry_grass_dark, 0.3), .bevel = false };
+}
+
 fn clay(s: *const Style, x: i32, y: i32) Px {
     const p = &s.palette;
     const v = @as(f32, @floatFromInt(y)) + 1.5 * @sin(@as(f32, @floatFromInt(x)) * 2 * std.math.pi / Tf);
@@ -1034,7 +1242,7 @@ test "every style paints every tile, and block tiles have no holes but the cutou
             paintTile(style, tile, &out);
             if (isIcon(tile) or isCrack(tile)) continue;
             switch (tile) {
-                .leaves, .palm_fronds, .water, .glass => continue,
+                .leaves, .palm_fronds, .willow_leaves, .acacia_leaves, .water, .glass, .ice => continue,
                 .scaffold_side, .scaffold_top => continue,
                 else => {},
             }

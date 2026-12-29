@@ -74,5 +74,6 @@ As of December 2026:
 - **Outlines:** a post-process pass (`assets/shaders/ink.frag`) draws bold silhouettes and faint lines where faces meet. They fade out by `ink_fade` blocks and darken with the daylight, so they don't glow at night. **Ink outlines** on the Graphics screen turns them off. The pass reads only depth: lines between materials on a flat surface need a material ID image.
 - **Far terrain:** already flat colours. Fog fades to the sky, not to paper, and no cloud bands hide the loading.
 - **Lines in the tiles:** mipmaps average them in linear light, so they should keep their mean brightness with distance. Whether they shimmer isn't checked yet.
+- **Biome materials:** sandstone in long wind-cut layers, ice as empty plates with a few fracture lines, mud flat with sparse still puddles, and dry grass mostly empty with long wind strokes, all in muted tints and spanning 4 blocks.
 - **Meshes:** chunks draw one quad per face, so the advice on greedy merging applies only if that changes.
 - **Blueprints:** drawn as see-through blocks, not purple lines. Furnaces are the nearest thing to machines, and there is no power.

@@ -283,9 +283,9 @@ How much loading a frame may do adapts to the machine (`src/world/LoadSpeed.zig`
 Each biome is one file in `src/world/biomes/`, listed once in `src/world/biome.zig`:
 
 1. Copy the closest existing biome (`plains.zig` for a base biome, `mountains.zig` for one that rises out of others) to a new file.
-2. Give it a `name`, and fresh noise salts: take the next free block of a thousand (plains uses 0..2 and 1000..1003, tropical 2000..2007), list every salt its hooks use in `salts`, and give it a `dither_salt`. The build fails if two biomes share a salt.
+2. Give it a `name`, and fresh noise salts: take the next free block of a thousand (plains uses 0..2 and 1000..1003, tropical 2000..2007, desert, taiga, swamp and savanna 3000s to 6000s), list every salt its hooks use in `salts`, and give it a `dither_salt`. The build fails if two biomes share a salt.
 3. Choose its `climate`: ranges of temperature, humidity and continentalness (low by the sea), each in [0, 1) and mostly between 0.25 and 0.75. It fades out over `climate_blend` outside them.
-4. Fill in the hooks: `height`, `top` (surface block) and `subsurface` (the layers under it), `tree_cover`, `tree_kind` and `tree_ground`, `plant` and `lod_canopy` (what distant terrain shows over dense trees). Beaches, cliffs and caves are shared by all biomes and come for free.
+4. Fill in the hooks: `height`, `top` (surface block) and `subsurface` (the layers under it), `tree_cover`, `tree_kind` and `tree_ground`, `plant` and `plant_ground`, and `lod_canopy` (what distant terrain shows over dense trees). `shore` is the block of its beaches and sea floor (sand unless set), and `water_top` the block at the sea level over water (ice in the taiga). Beaches, cliffs and caves are shared by all biomes and come for free.
 5. Add it to `base` (or `relief`) in `src/world/biome.zig`.
 
 `zig build test` then checks the new biome: that it shows up within reach of the origin, and that its chunks match the per-block function (`Terrain.block`). For a new tree kind, add it to `Terrain.Tree.Kind`, its shape to `treeBlock`, and its trunk height to `treeInCell`; no tree may reach further than `tree_reach` from its trunk.
@@ -294,7 +294,7 @@ A biome that needs new blocks adds them as other blocks are added:
 
 - Append them to `BlockId` in `src/world/block.zig`, just before `_`, so saved block ids don't change, and to `ItemId` in `src/game/item.zig` at the same place.
 - Fill in their `layer`, `breakSeconds`, `toolKind`, `faceTiles` and `color` in `block.zig`.
-- Add their tiles to `Tile`, draw them in `texel` in `tools/gen_textures/classic.zig` and in `paint` in `tools/gen_textures/ink.zig` (a tile it doesn't draw shows magenta), and run `zig build textures`.
+- Add their tiles to `Tile`, draw them in `texel` in `tools/gen_textures/classic.zig` and in `paint` in `tools/gen_textures/ink.zig` (a tile it doesn't draw shows magenta), and run `zig build textures`. A plant's tile also goes in `isPlant` and `plantIcon` in classic.zig; a terrain tile that should flow across blocks in ukiyo_e goes in `spans` and `paint` in `tools/gen_textures/flow.zig`.
 - Add any drops (`dropOf`), recipes (`src/game/crafting.zig`) or smelting and fuel (`src/game/smelting.zig`).
 
 Old worlds generate the new biome only in chunks they haven't saved yet, so there may be a seam where the two meet.
@@ -305,6 +305,7 @@ Done items are at the top. They stay for twenty commits after the one that finis
 
 | Done | Item | Finished in |
 | --- | --- | --- |
+| [x] | More biomes: desert, taiga, swamp and savanna, with their blocks drawn in every texture pack | |
 | [x] | Chat between players on the command line | |
 | [x] | Add options for graphics to have `Fullscreen`, `Borderless`, `Windowed` | |
 | [x] | Third-person camera: cut away roofs, trees and caves that hide the player | 0fb640d |
@@ -317,7 +318,6 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [x] | Blueprints: consider using blocks from chests within a nearby radius | 99dfb5b |
 | [ ] | Save shades with the world | |
 | [ ] | Try hot reloading on Linux | |
-| [ ] | More biomes: desert, tundra, swamp, ... (see Adding a biome) | |
 | [ ] | Texture packs: pick a cel-shaded default, and tune the ink lines in game | |
 | [ ] | ukiyo_e: draw the per-block tiles (furnace, chest, table, lamp, icons) with curves too | |
 | [ ] | ukiyo_e: a test scene with stone, grass, water, an ore and a machine, to check near, mid and far (see [the art direction](docs/art/ukiyo_e.md)) | |

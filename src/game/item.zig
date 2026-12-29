@@ -46,6 +46,18 @@ pub const ItemId = enum(u16) {
     palm_fronds,
     bamboo,
     scaffold,
+    sandstone,
+    cactus,
+    dead_bush,
+    snowy_grass,
+    ice,
+    fern,
+    mud,
+    reeds,
+    willow_leaves,
+    dry_grass,
+    acacia_log,
+    acacia_leaves,
 
     // items; each has a `Tile` of the same name for its icon
     stick = first_item,
@@ -114,8 +126,20 @@ pub const ItemId = enum(u16) {
     /// What breaking `id` in survival gives (with a good enough tool), if anything.
     pub fn dropOf(id: BlockId) ?ItemId {
         return switch (id) {
-            .air, .water, .leaves, .palm_fronds, .glass, .bedrock, .tall_grass => null,
-            .grass => .dirt,
+            .air,
+            .water,
+            .leaves,
+            .palm_fronds,
+            .willow_leaves,
+            .acacia_leaves,
+            .glass,
+            .ice,
+            .bedrock,
+            .tall_grass,
+            .fern,
+            => null,
+            .grass, .snowy_grass, .dry_grass => .dirt,
+            .dead_bush => .stick,
             .stone => .cobblestone,
             .coal_ore => .coal,
             .crystal_ore => .crystal,
@@ -152,6 +176,7 @@ pub const ItemId = enum(u16) {
 
     fn titleCase(comptime tag: []const u8) []const u8 {
         comptime {
+            @setEvalBranchQuota(10_000);
             var out: [tag.len]u8 = undefined;
             var word_start = true;
             for (tag, &out) |char, *o| {

@@ -52,6 +52,11 @@ const shaped = [_]Shaped{
         .result = .scaffold,
         .count = 4,
     },
+    .{
+        .rows = &.{ "SS", "SS" },
+        .key = &.{.{ 'S', .sand }},
+        .result = .sandstone,
+    },
     ring(.cobblestone, .furnace),
     ring(.planks, .chest),
     .{
@@ -86,6 +91,11 @@ const shapeless = [_]Shapeless{
     },
     .{
         .inputs = &.{.palm_log},
+        .result = .planks,
+        .count = 4,
+    },
+    .{
+        .inputs = &.{.acacia_log},
         .result = .planks,
         .count = 4,
     },

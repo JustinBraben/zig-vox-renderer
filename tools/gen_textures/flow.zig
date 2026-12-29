@@ -63,6 +63,11 @@ pub fn spans(tile: Tile) bool {
         .iron_ore,
         .gold_ore,
         .crystal_ore,
+        .sandstone_side,
+        .sandstone_top,
+        .ice,
+        .mud,
+        .dry_grass_top,
         => true,
         else => false,
     };
@@ -123,7 +128,7 @@ pub fn paintTile(
 ) void {
     if (spans(tile)) return render(scratch, .{ .s = style, .tile = tile, .period = tile_size }, out);
     switch (tile) {
-        .grass_side, .snow_side => return render(
+        .grass_side, .snow_side, .dry_grass_side => return render(
             scratch,
             .{ .s = style, .tile = tile, .period = block_px },
             out,
@@ -286,6 +291,12 @@ fn paint(c: Ctx, p: V) Shape {
         .planks => planks(c, p),
         .leaves => leaves(c, p),
         .water => water(c, p),
+        .sandstone_side => sandstoneLayers(c, p),
+        .sandstone_top => slabs(c, p),
+        .ice => ice(c, p),
+        .mud => mud(c, p),
+        .dry_grass_top => dryGrass(c, p),
+        .dry_grass_side => fringe(c, p, .{ .id = 1, .color = pal.dry_grass, .bevel = false }, dirt(c, p, 20)),
         else => .{ .id = 1, .color = 0xff00ff },
     };
 }
@@ -497,6 +508,162 @@ fn snow(c: Ctx, p: V) Shape {
     var cloud: Shape = .{ .id = 10 + @as(u32, @intCast(row)), .color = pal.snow_shade, .d = d, .bevel = false };
     cloud.stroke = spiral(V{ x, y } - curl_at, 2.6, 2.2) - 0.6;
     return over(cloud, base);
+}
+
+/// Sandstone's side: long layers cut by the wind, each of its own height, their seams
+/// drawn as ink; in some, faint slanting cross-beds, and here and there a hollow the
+/// wind scooped out.
+fn sandstoneLayers(c: Ctx, p: V) Shape {
+    const pal = &c.s.palette;
+    const seed = classic.tileSeed(.sandstone_side);
+    const q = warp(seed, p, c.period, 64, 3);
+    const band_h = fit(c.period, 16);
+    const v = (q[1] + 2 * @sin(q[0] * 2 * pi / c.period)) / band_h;
+    const f = v - @floor(v);
+    const band = @mod(@as(i32, @intFromFloat(@floor(v))), count(c.period, 16));
+    const tone = hash(seed, band, 1);
+    var sh: Shape = .{
+        .id = 1 + @as(u32, @intCast(band)),
+        .color = if (tone > 0.6) pal.sandstone else if (tone > 0.25) mix(pal.sandstone, pal.sandstone_dark, 0.45) else pal.sandstone_dark,
+        .d = @min(f, 1 - f) * band_h,
+        .bevel = false,
+    };
+    if (hash(seed, band, 2) > 0.55) {
+        // cross-bedding: thin broken strokes slanting along the band
+        const gap: f32 = 6;
+        const u = @mod(q[0] * 0.45 + q[1], gap);
+        const half = 1.1 * pnoise(seed ^ 0x2545f491, p, c.period, 20) - 0.6;
+        sh.mark = @min(u, gap - u) - half;
+        sh.mark_color = mix(sh.color, pal.sandstone_dark, 0.6);
+    }
+    // a few hollows: dark almond shapes in the middle of a band
+    const cl = voronoi(seed ^ 0x68e31da4, p, c.period, 40, 0);
+    if (hash(seed, @bitCast(cl.id), 3) > 0.7) {
+        const e = cl.off * V{ 0.4, 1.2 };
+        const r = 2.5 + 1.5 * hash(seed, @bitCast(cl.id), 4);
+        if (length(e) < r) return .{ .id = 900 + cl.id, .color = pal.sandstone_dark, .d = r - length(e), .bevel = false };
+    }
+    return sh;
+}
+
+/// Sandstone's top: a few broad slabs with thin cracks between them, mostly empty.
+fn slabs(c: Ctx, p: V) Shape {
+    const pal = &c.s.palette;
+    const seed = classic.tileSeed(.sandstone_top);
+    const q = warp(seed, p, c.period, 48, 5);
+    const cl = voronoi(seed, q, c.period, 64, 0);
+    const tone = hash(seed, @bitCast(cl.id), 1);
+    var sh: Shape = .{
+        .id = 1,
+        .color = if (tone > 0.5) pal.sandstone else mix(pal.sandstone, pal.sandstone_dark, 0.2),
+        .ink = false,
+        .bevel = false,
+    };
+    // thin cracks between the slabs, fading in and out
+    const strength = pnoise(seed ^ 0x9e3779b9, p, c.period, 24);
+    if (strength > 0.3) sh.stroke = cl.border - 0.5 * (strength - 0.3) / 0.7 - 0.1;
+    // grains, sparse
+    const g = voronoi(seed ^ 0x51ed27, p, c.period, 9, 0);
+    if (hash(seed, @bitCast(g.id), 8) > 0.85) {
+        sh.mark = g.r - 0.7;
+        sh.mark_color = pal.sandstone_dark;
+    }
+    return sh;
+}
+
+/// Ice: clear and mostly empty, crossed by a few long fracture lines with frost along them.
+fn ice(c: Ctx, p: V) Shape {
+    const pal = &c.s.palette;
+    const seed = classic.tileSeed(.ice);
+    const alpha = 0xb8;
+    const q = warp(seed, p, c.period, 64, 6);
+    const cl = voronoi(seed, q, c.period, 56, 0);
+    var sh: Shape = .{ .id = 1, .color = pal.ice, .alpha = alpha, .ink = false, .bevel = false };
+    // the cracks fade in and out along their length, so they read as fractures, not tiles
+    const strength = pnoise(seed ^ 0x9e3779b9, p, c.period, 28);
+    if (strength > 0.35) sh.stroke = cl.border - 0.55 * (strength - 0.35) / 0.65 - 0.15;
+    // frost along them
+    const frost = 3.5 * strength;
+    if (cl.border < frost) {
+        sh.mark = cl.border - frost;
+        sh.mark_color = pal.ice_light;
+    }
+    return sh;
+}
+
+/// Mud: flat and dark, with a few still puddles, each with a ripple or two.
+fn mud(c: Ctx, p: V) Shape {
+    const pal = &c.s.palette;
+    const seed = classic.tileSeed(.mud);
+    const q = warp(seed, p, c.period, 40, 5);
+    const patch = pnoise(seed ^ 0x1b873593, q, c.period, 26);
+    const base: Shape = .{
+        .id = 1,
+        .color = if (patch > 0.55) pal.mud_dark else pal.mud,
+        .ink = false,
+        .bevel = false,
+    };
+    const cl = voronoi(seed, q, c.period, 30, 0);
+    if (hash(seed, @bitCast(cl.id), 1) < 0.6) return base;
+    const e = cl.off * V{ 0.7, 1.1 };
+    const r = 4 + 4 * hash(seed, @bitCast(cl.id), 2);
+    const dist = length(e);
+    if (dist >= r) return base;
+    var pool: Shape = .{
+        .id = 2000 + cl.id,
+        .color = mix(pal.mud_dark, pal.water, 0.3),
+        .d = r - dist,
+        .bevel = false,
+    };
+    const ring = @mod(dist, 2.6);
+    if (dist < r - 1.5) {
+        pool.mark = @min(ring, 2.6 - ring) - 0.35;
+        pool.mark_color = mix(pal.mud, pal.ice_light, 0.35);
+    }
+    return pool;
+}
+
+/// Dry grass: mostly quiet straw, with a few long strokes laid down by the wind.
+fn dryGrass(c: Ctx, p: V) Shape {
+    const pal = &c.s.palette;
+    const seed = classic.tileSeed(.dry_grass_top);
+    const patch = pnoise(seed ^ 0x1b873593, warp(seed, p, c.period, 40, 6), c.period, 26);
+    var sh: Shape = .{
+        .id = 1,
+        .color = if (patch > 0.55) pal.dry_grass_dark else pal.dry_grass,
+        .ink = false,
+        .bevel = false,
+    };
+    const n = count(c.period, 16);
+    const step = c.period / @as(f32, @floatFromInt(n));
+    const gx: i32 = @intFromFloat(@floor(p[0] / step));
+    const gy: i32 = @intFromFloat(@floor(p[1] / step));
+    var dy: i32 = -1;
+    while (dy <= 1) : (dy += 1) {
+        var dx: i32 = -1;
+        while (dx <= 1) : (dx += 1) {
+            const cx = gx + dx;
+            const cy = gy + dy;
+            const id: i32 = @mod(cy, n) * n + @mod(cx, n);
+            if (hash(seed, id, 10) < 0.45) continue;
+            const at = (V{ @floatFromInt(cx), @floatFromInt(cy) } + V{
+                0.1 + 0.8 * hash(seed, id, 100),
+                0.1 + 0.8 * hash(seed, id, 200),
+            }) * splat(step);
+            // all lean the same way, give or take
+            const angle = 0.35 + 0.3 * pnoise(seed ^ 0x2c1b3c6d, at, c.period, 64) + 0.15 * hash(seed, id, 11);
+            const dir = V{ @cos(angle), @sin(angle) };
+            const v = p - at;
+            const len: f32 = 9 + 5 * hash(seed, id, 12);
+            const u = dot(v, dir);
+            if (@abs(u) >= len) continue;
+            const w = dot(v, V{ -dir[1], dir[0] }) - 0.15 * u * u / len;
+            const half = 0.7 * (1 - (u / len) * (u / len));
+            sh.mark = @min(sh.mark, @abs(w) - half);
+        }
+    }
+    sh.mark_color = mix(pal.dry_grass_dark, 0x000000, 0.25);
+    return sh;
 }
 
 /// A grass or snow top over the dirt of a side face, hanging down in rounded drips.
@@ -959,7 +1126,7 @@ test "every tile is drawn, opaque tiles without holes, the rest as the other ink
             },
         }
         paintTile(scratch, style, tile, &out);
-        if (!spans(tile) and tile != .grass_side and tile != .snow_side) {
+        if (!spans(tile) and tile != .grass_side and tile != .snow_side and tile != .dry_grass_side) {
             ink.paintTile(style, tile, &small);
             for (0..tile_size) |y| for (0..tile_size) |x| {
                 try testing.expectEqual(small[(y / span) * block_px + x / span], out[y * tile_size + x]);
@@ -967,7 +1134,7 @@ test "every tile is drawn, opaque tiles without holes, the rest as the other ink
             continue;
         }
         switch (tile) {
-            .leaves, .water => continue,
+            .leaves, .water, .ice => continue,
             else => {},
         }
         for (out) |px| try testing.expectEqual(0xff, px[3]);

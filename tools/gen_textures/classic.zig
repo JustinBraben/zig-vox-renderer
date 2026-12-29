@@ -240,8 +240,98 @@ pub fn texel(tile: Tile, x: i32, y: i32) Rgba {
             ) else metal;
             break :blk p;
         },
+        .sandstone_side => blk: {
+            // layers laid down by the wind, each its own shade, with a thin dark seam
+            // between them that wanders a little
+            const wave: i32 = @intFromFloat(valueNoise(seed +% 4, x, 0, 4, 1) * 2);
+            const ly = y + wave;
+            const layer = @divFloor(ly, 4);
+            if (@mod(ly, 4) == 3) break :blk shade(BlockId.sandstone.color(), 0.72);
+            const f = 0.88 + 0.16 * hash(seed, layer, 0) + 0.08 * fbm(seed, x, y, 4);
+            break :blk shade(BlockId.sandstone.color(), f);
+        },
+        .sandstone_top => blk: {
+            // a smooth worn face, with a few darker grains
+            const grain = hash(seed, x, y);
+            const f = 0.95 + 0.1 * fbm(seed, x, y, 2) + @as(f32, if (grain > 0.95) -0.14 else 0);
+            break :blk shade(BlockId.sandstone.color(), f);
+        },
+        .cactus_side => blk: {
+            // ribs down the stem with a groove between them, and pale spines along the grooves
+            const groove = @mod(x, 4) == 0;
+            if (@mod(x, 4) == 1 and hash(seed, x, @divFloor(y, 2)) > 0.8 and @mod(y, 2) == 0) {
+                break :blk shade(rgb(0xe8, 0xe0, 0xa8), 1);
+            }
+            const f = 0.9 + 0.1 * fbm(seed, x, y, 4) +
+                @as(f32, if (groove) -0.3 else if (@mod(x, 4) == 2) 0.12 else 0);
+            break :blk shade(BlockId.cactus.color(), f);
+        },
+        .cactus_top => blk: {
+            // the ribs meeting at the middle, darker towards the edge
+            const dx = @as(f32, @floatFromInt(x)) - 7.5;
+            const dy = @as(f32, @floatFromInt(y)) - 7.5;
+            const d = @max(@abs(dx), @abs(dy));
+            const angle = std.math.atan2(dy, dx);
+            const rib = @cos(angle * 8) > 0.6 and d > 2;
+            const f = 1.1 - 0.04 * d + @as(f32, if (rib) -0.18 else 0) + 0.06 * hash(seed, x, y);
+            break :blk shade(BlockId.cactus.color(), f);
+        },
+        .ice => blk: {
+            // big plates of clear ice with white cracks between them, frost at the cracks
+            const cell = cells(seed, x, y, 3);
+            if (cell.edge < 0.7) break :blk .{ 0xec, 0xf4, 0xfc, 230 };
+            const frost = std.math.clamp(1.6 - cell.edge / 2, 0, 1);
+            var c = shade(BlockId.ice.color(), 0.95 + 0.1 * hash(seed, cell.id, 0) + 0.15 * frost);
+            c[3] = @intFromFloat(160 + 50 * frost);
+            break :blk c;
+        },
+        .mud => blk: {
+            // dark, wet and smeared, with a few shining wet spots and drier lumps
+            const n = fbm(seed, x, y, 4);
+            const wet = hash(seed +% 2, x, y) > 0.96 and n < 0.45;
+            const lump = n > 0.68;
+            const f = 0.85 + 0.3 * n + @as(f32, if (wet) 0.45 else if (lump) 0.1 else 0);
+            break :blk shade(BlockId.mud.color(), f);
+        },
+        .willow_leaves => blk: {
+            // long hanging strands: holes in vertical runs between them
+            const strand = hash(seed, x, @divFloor(y, 8)) > 0.4;
+            if (!strand and hash(seed +% 1, x, y) < 0.7) break :blk .{ 0, 0, 0, 0 };
+            if (hash(seed +% 3, x, y) < 0.08) break :blk .{ 0, 0, 0, 0 };
+            const f = 0.75 + 0.4 * valueNoise(seed, x, y, 8, 2) +
+                @as(f32, if (!strand) -0.15 else 0);
+            break :blk shade(BlockId.willow_leaves.color(), f);
+        },
+        .dry_grass_top => dryGrassTop(x, y, seed),
+        .dry_grass_side => if (y < fringe(x, seed, 2, 3))
+            dryGrassTop(x, y, tileSeed(.dry_grass_top))
+        else
+            dirt(x, y, seed),
+        .acacia_log_side => blk: {
+            // grey bark in rough plates, split by dark fissures
+            const plate = cells(seed, x, y, 4);
+            if (plate.edge < 0.9) break :blk shade(BlockId.acacia_log.color(), 0.6);
+            const f = 0.85 + 0.25 * hash(seed, plate.id, 0) + 0.1 * valueNoise(seed, x, y, 8, 2);
+            break :blk shade(BlockId.acacia_log.color(), f);
+        },
+        .acacia_log_top => blk: {
+            // grey bark around orange wood with rings
+            const dx = @as(f32, @floatFromInt(x)) - 7.5;
+            const dy = @as(f32, @floatFromInt(y)) - 7.5;
+            const d = @max(@abs(dx), @abs(dy)) + 0.6 * (fbm(seed, x, y, 4) - 0.5);
+            if (d > 6.6) break :blk shade(BlockId.acacia_log.color(), 0.8 + 0.2 * hash(seed, x, y));
+            const ring = @sin(d * 2.2) * 0.5 + 0.5;
+            break :blk shade(acacia_wood, 0.82 + 0.2 * ring);
+        },
+        .acacia_leaves => blk: {
+            // small leaflets in tufts, with more gaps than oak leaves
+            const tuft = valueNoise(seed +% 5, x, y, 4, 4);
+            if (hash(seed, x, y) < 0.12 + 0.35 * (1 - tuft)) break :blk .{ 0, 0, 0, 0 };
+            const f = 0.75 + 0.45 * fbm(seed, x, y, 4);
+            break :blk shade(BlockId.acacia_leaves.color(), f);
+        },
         // the icons of items that aren't blocks, from `crystal` on
-        .tall_grass, .buttercup, .poppy, .bluebell => plantTexel(tile, x, y, seed),
+        .tall_grass, .buttercup, .poppy, .bluebell, .dead_bush, .fern, .reeds => plantTexel(tile, x, y, seed),
         else => itemTexel(tile, x, y, seed),
         .crack_0, .crack_1, .crack_2, .crack_3, .crack_4, .crack_5, .crack_6, .crack_7, .crack_8, .crack_9 => blk: {
             const stage = @backingInt(tile) - @backingInt(Tile.crack_0);
@@ -620,6 +710,66 @@ pub const bluebell_mask: Mask = .{
     ".........G......",
 };
 
+/// Bare twigs, all 'H' (the bush's color), from a short stump.
+pub const dead_bush_mask: Mask = .{
+    "................",
+    "................",
+    "..H.........H...",
+    "...H....H..H....",
+    "...H...H...H..H.",
+    "....H..H..H..H..",
+    ".H...H.H..H.H...",
+    "..H..H.H.H..H...",
+    "...H..HH.H.H....",
+    "....H..HHH.H....",
+    ".....H.HH.H.....",
+    "......HHHH......",
+    ".......HH.......",
+    ".......HH.......",
+    ".......HH.......",
+    "......HHHH......",
+};
+
+/// Fronds ('H') arching out from the middle, each with leaflets along it.
+pub const fern_mask: Mask = .{
+    "................",
+    "................",
+    "................",
+    "...H.H......H.H.",
+    "..H.H.H....H.H..",
+    ".HHH.H.H..H.HHH.",
+    "....HH.H..H.HH..",
+    ".HH...HH.HH...H.",
+    "..HHH..HGH..HH..",
+    "....HH.GG.HHH...",
+    "..H...HGGH....H.",
+    "...HHH.GG.HHHH..",
+    ".....HHGGHH.....",
+    "...H..GGGG..H...",
+    "....HHGGGGHH....",
+    "......GGGG......",
+};
+
+/// Tall stalks ('G') with brown cattail heads ('H').
+pub const reeds_mask: Mask = .{
+    "....H...........",
+    "...HH.......H...",
+    "...HH......HH...",
+    "...HH..G...HH...",
+    "...HH..G...HH...",
+    "...G...G...HG...",
+    "...G...G....G...",
+    "...G..GG....G.G.",
+    "..GG..G.....G.G.",
+    "..G...G....GG.G.",
+    ".GG..GG...GG..G.",
+    ".G...G...GG..GG.",
+    ".G..GG..GG...G..",
+    "..G.G..GG...GG..",
+    "..GGG.GG..GGG...",
+    "...GGGGGGGGG....",
+};
+
 /// The mask of a plant's icon and the color of its flower's center ('C' in the mask).
 pub fn plantIcon(tile: Tile) struct { *const Mask, u32 } {
     return switch (tile) {
@@ -627,7 +777,18 @@ pub fn plantIcon(tile: Tile) struct { *const Mask, u32 } {
         .buttercup => .{ &buttercup_mask, rgb(0xc8, 0x8c, 0x14) },
         .poppy => .{ &poppy_mask, rgb(0x2c, 0x1c, 0x1c) },
         .bluebell => .{ &bluebell_mask, rgb(0xe8, 0xe8, 0xf4) },
+        .dead_bush => .{ &dead_bush_mask, 0 },
+        .fern => .{ &fern_mask, 0 },
+        .reeds => .{ &reeds_mask, 0 },
         else => unreachable,
+    };
+}
+
+/// The tiles drawn as plants (`plantIcon`), on a clear background.
+pub fn isPlant(tile: Tile) bool {
+    return switch (tile) {
+        .tall_grass, .buttercup, .poppy, .bluebell, .dead_bush, .fern, .reeds => true,
+        else => false,
     };
 }
 
@@ -654,6 +815,10 @@ pub fn tileColor(tile: Tile) u32 {
         .buttercup => BlockId.buttercup.color(),
         .poppy => BlockId.poppy.color(),
         .bluebell => BlockId.bluebell.color(),
+        .dead_bush => BlockId.dead_bush.color(),
+        .fern => BlockId.fern.color(),
+        // the cattails' heads
+        .reeds => rgb(0x6e, 0x4a, 0x2c),
         else => BlockId.tall_grass.color(),
     };
 }
@@ -774,6 +939,17 @@ fn grassTop(x: i32, y: i32, seed: u32) Rgba {
         4,
     ) + @as(f32, if (blade > 0.9) 0.15 else if (blade < 0.08) -0.15 else 0);
     return shade(BlockId.grass.color(), f);
+}
+
+/// The orange heartwood of acacia.
+pub const acacia_wood = rgb(0xc0, 0x6c, 0x3a);
+
+fn dryGrassTop(x: i32, y: i32, seed: u32) Rgba {
+    // straw-colored, with paler and greener blades
+    const blade = hash(seed, x, y);
+    const f = 0.82 + 0.28 * fbm(seed, x, y, 4) +
+        @as(f32, if (blade > 0.9) 0.14 else if (blade < 0.08) -0.16 else 0);
+    return shade(BlockId.dry_grass.color(), f);
 }
 
 fn dirt(x: i32, y: i32, seed: u32) Rgba {

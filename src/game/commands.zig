@@ -199,9 +199,9 @@ test "locate finds a biome by any name that fits it" {
     try testing.expect(std.mem.startsWith(u8, r.text(), "Nearest tropical coast: "));
     try testing.expectEqual(@as(?[3]f64, null), r.teleport);
 
-    const unknown = run(&terrain, .{ 0, 40, 0 }, true, "/locate biome desert");
+    const unknown = run(&terrain, .{ 0, 40, 0 }, true, "/locate biome volcano");
     try testing.expectEqual(@as(?[3]f64, null), unknown.found);
-    try testing.expect(std.mem.indexOf(u8, unknown.text(), "plains tropical_coast mountains") != null);
+    try testing.expect(std.mem.indexOf(u8, unknown.text(), "plains tropical_coast desert taiga swamp savanna mountains") != null);
     const no_name = run(&terrain, .{ 0, 40, 0 }, true, "/locate");
     try testing.expect(std.mem.startsWith(u8, no_name.text(), "Usage"));
     const unknown_command = run(&terrain, .{ 0, 40, 0 }, true, "/fly");
