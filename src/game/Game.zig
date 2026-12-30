@@ -24,6 +24,7 @@ const Inventory = @import("Inventory.zig");
 const Items = @import("Items.zig");
 const Mobs = @import("Mobs.zig");
 const Villagers = @import("Villagers.zig");
+const Settlements = @import("Settlements.zig");
 const input = @import("input.zig");
 const systems = @import("../game.zig").systems;
 const entities = @import("entities.zig");
@@ -202,6 +203,8 @@ mobs: Mobs = .{},
 /// finds the ways for every `Route` (Route.zig), the players' and the shades'
 finder: Finder = .{},
 containers: Containers = .{},
+/// the settlements and their beds, by the blocks they are
+settlements: Settlements = .{},
 /// what is planned to be built; planning and building it only makes orders (Orders.zig)
 blueprint: Blueprint = .{},
 /// where players come back after dying
@@ -288,16 +291,18 @@ pub fn deinit(self: *Game) void {
     self.registry.deinit();
     self.finder.deinit(self.allocator);
     self.containers.deinit(self.allocator);
+    self.settlements.deinit(self.allocator);
     self.blueprint.deinit(self.allocator);
 }
 
-/// Takes away the shades, villagers, dropped items, chests and furnaces, leaving the player and the
+/// Takes away the shades, villagers, settlements, dropped items, chests and furnaces, leaving the player and the
 /// blueprint.
 pub fn clearEntities(self: *Game) void {
     Mobs.clear(&self.registry);
     Villagers.clear(&self.registry);
     Items.clear(&self.registry);
     self.containers.clear(&self.registry);
+    self.settlements.clear(&self.registry);
 }
 
 /// The player's body. Like any component pointer it only stays good until a body is
@@ -970,8 +975,9 @@ fn dropAt(self: *Game, b: [3]i32, stack: Stack) !void {
 }
 
 /// The chest or furnace that was at the broken block `b`, if any, goes away and drops
-/// everything it held.
+/// everything it held. So does the settlement or the bed that it was.
 fn spillContainer(self: *Game, b: [3]i32) !void {
+    self.settlements.remove(&self.registry, b);
     const entity = self.containers.take(b) orelse return;
     defer self.registry.destroy(entity);
     if (self.seat().container) |open| {
@@ -1077,6 +1083,7 @@ fn anyoneIn(self: *const Game, p: [3]i32) bool {
 fn putBlock(self: *Game, world: anytype, p: [3]i32, id: BlockId) !void {
     try world.setBlock(p[0], p[1], p[2], id);
     if (Containers.Kind.of(id) != null) try self.containers.create(&self.registry, p, id);
+    try self.settlements.placed(&self.registry, p, id);
 }
 
 /// Plants only grow on soil.

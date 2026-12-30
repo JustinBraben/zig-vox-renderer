@@ -270,6 +270,50 @@ pub const PlanColumn = struct {
     }
 };
 
+/// the most lines `settlementPanel` has over what is stored
+pub const panel_lines = 12;
+/// the most kinds of item it shows, in two columns
+const panel_kinds = 24;
+
+/// Settlement mode's panel on the right: `lines` about the settlement, and under them
+/// what is `stored` in it.
+pub fn settlementPanel(
+    batch: *Batch,
+    ui: *widgets.Ui,
+    width: f32,
+    height: f32,
+    lines: []const HelpLine,
+    stored: []const game.Blueprint.Need,
+) void {
+    const u = unit(height);
+    const margin = 4 * u;
+    const row = slot * u;
+    const kinds = stored[0..@min(stored.len, panel_kinds)];
+    const rows = (kinds.len + 1) / 2;
+    const size = helpBoxSize(ui, lines);
+    const w = @max(size[0], 100 * u);
+    const list_h = if (rows == 0) 0 else @as(f32, @floatFromInt(rows)) * row + 4 * u;
+    const x = width - margin - w;
+    const y = @max(margin, @floor((messagesBottom(height) - size[1] - list_h) / 2));
+    helpBox(batch, ui, .{
+        .x = x,
+        .y = y,
+        .w = w,
+        .h = size[1],
+    }, lines);
+    if (rows == 0) return;
+    const top = y + size[1] + margin;
+    batch.rect(x, top, w, list_h, no_texture, plan_box);
+    for (kinds, 0..) |kind, i| {
+        const cx = x + @as(f32, if (i % 2 == 0) 0 else 0.5) * w;
+        const cy = top + 2 * u + (@as(f32, @floatFromInt(i / 2)) + 0.5) * row;
+        itemIcon(batch, kind.item, cx + 12 * u, cy, 7 * u);
+        var buf: [16]u8 = undefined;
+        const text = std.fmt.bufPrint(&buf, "{d}", .{kind.count}) catch continue;
+        shadowText(ui, cx + 24 * u, cy, widgets.theme.text, text);
+    }
+}
+
 /// The size of the box `helpBox` draws.
 pub fn helpBoxSize(ui: *const widgets.Ui, lines: []const HelpLine) [2]f32 {
     const size = ui.px(widgets.theme.body_size);

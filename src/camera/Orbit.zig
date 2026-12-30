@@ -58,6 +58,8 @@ pub const Mode = enum {
     build,
     /// plans blocks for the player to place later (game/Blueprint.zig)
     blueprint,
+    /// shows a settlement, and picks what its villagers do (game/Settlements.zig)
+    settlement,
 };
 
 /// what the camera looks at
@@ -346,7 +348,7 @@ pub fn leftClick(self: *const Orbit) ?Command {
     return switch (self.mode) {
         .normal => .break_start,
         .build => .place,
-        .blueprint => null,
+        .blueprint, .settlement => null,
     };
 }
 

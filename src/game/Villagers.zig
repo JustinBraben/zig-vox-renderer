@@ -53,6 +53,8 @@ pub const Villager = struct {
     who: u8,
     /// the block they stay around
     anchor: [3]i32,
+    /// the hearth of the settlement they live in, or are on their way to
+    home: ?[3]i32 = null,
     /// degrees, as the camera's
     yaw: f32 = 0,
     pitch: f32 = 0,
@@ -62,6 +64,16 @@ pub const Villager = struct {
 
     pub fn name(self: Villager) []const u8 {
         return names[self.who % names.len];
+    }
+
+    /// Whether they live at the hearth at `cell`.
+    pub fn livesAt(self: Villager, cell: [3]i32) bool {
+        return if (self.home) |home| std.meta.eql(home, cell) else false;
+    }
+
+    /// What they are doing, to show.
+    pub fn doing(_: Villager) []const u8 {
+        return "Idle";
     }
 };
 

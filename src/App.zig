@@ -78,7 +78,10 @@ const Inventory = @import("game.zig").Inventory;
 const Orders = @import("game.zig").Orders;
 const pathfind = @import("game.zig").pathfind;
 const Blueprint = @import("game.zig").Blueprint;
+const Settlements = @import("game.zig").Settlements;
 const ItemId = @import("game.zig").ItemId;
+const Entity = @import("game.zig").entities.Entity;
+const Villager = @import("game.zig").entities.Villager;
 const game_input = @import("game.zig").input;
 const net = @import("net.zig");
 const math = @import("math.zig");
@@ -1204,6 +1207,7 @@ fn outlinedCell(self: *const App) ?[3]i32 {
         },
         // `drawOrders` marks it
         .normal => if (modHeld(c.SDL_KMOD_SHIFT)) return null,
+        .settlement => return null,
     };
     const hit = self.target orelse return null;
     return if (self.orbiting() and self.orbit.mode == .build) self.game.useCell(hit) else hit.block;
@@ -1247,6 +1251,7 @@ fn orbitWalk(self: *App) void {
 fn orbitUse(self: *App) void {
     const shift = modHeld(c.SDL_KMOD_SHIFT);
     if (self.orbit.mode == .blueprint) return self.startDrag();
+    if (self.orbit.mode == .settlement) return;
     if (shift) switch (self.orbit.mode) {
         .normal => if (self.pointed().hit) |hit| self.order(.{ .dig = hit.block }),
         .build => {
@@ -1254,7 +1259,7 @@ fn orbitUse(self: *App) void {
             const spot = self.queuedSpot() orelse return;
             self.order(.{ .place = .{ .cell = spot.cell, .item = item } });
         },
-        .blueprint => unreachable,
+        .blueprint, .settlement => unreachable,
     } else {
         self.clearOrders();
         if (self.orbit.leftClick()) |command| self.queue(command);
@@ -1641,6 +1646,37 @@ fn drawBox(self: *const App, batch: *sprites.Batch, drag: Blueprint.Drag, color:
         @splat(sprites.no_texture),
         @splat(color),
     );
+}
+
+/// The settlement that settlement mode shows: the one that what the camera looks at is
+/// in, or else the nearest.
+fn shownSettlement(self: *const App) ?Entity {
+    const at = pathfind.cellAt(self.orbit.focus);
+    return Settlements.around(&self.game.registry, at) orelse
+        Settlements.nearest(&self.game.registry, at);
+}
+
+/// Posts on the ground around the settlement shown, where its land ends.
+fn drawBorder(self: *const App, batch: *sprites.Batch) void {
+    const e = self.shownSettlement() orelse return;
+    const hearth = self.game.registry.storageConst(Settlements.Settlement).getConst(e).?.cell;
+    const posts = 72;
+    for (0..posts) |i| {
+        const angle = @as(f32, @floatFromInt(i)) / posts * 2 * std.math.pi;
+        const cell = Orders.groundUnder(&self.world, .{
+            hearth[0] + @as(i32, @intFromFloat(@round(@cos(angle) * Settlements.radius))),
+            hearth[1] + Settlements.height,
+            hearth[2] + @as(i32, @intFromFloat(@round(@sin(angle) * Settlements.radius))),
+        });
+        const at = pathfind.spot(.walk, cell) + @Vector(3, f64){ 0, 0.4, 0 };
+        batch.box(
+            @as(math.Vec3, @floatCast(at - self.view.position)),
+            .{ 0.08, 0.4, 0.08 },
+            -angle,
+            @splat(sprites.no_texture),
+            @splat(sprites.rgba(255, 176, 72, 220)),
+        );
+    }
 }
 
 fn drawGhost(
@@ -2515,6 +2551,7 @@ pub fn iterate(self: *App) !bool {
         null;
     const ghosts_first = batch.len;
     if (in_orbit) self.drawBlueprint(&batch);
+    if (in_orbit and self.orbit.mode == .settlement) self.drawBorder(&batch);
     const ghosts_range = batch.since(ghosts_first);
     const route_first = batch.len;
     if (in_orbit) self.drawRoute(&batch, now_ns);
@@ -2584,6 +2621,8 @@ pub fn iterate(self: *App) !bool {
             };
         } else if (names and in_orbit and self.orbit.mode == .blueprint) {
             self.drawPlanHud(&batch, &ui, width, height);
+        } else if (names and in_orbit and self.orbit.mode == .settlement) {
+            self.drawSettlementHud(&batch, &ui, width, height);
         } else if (names) if (self.target) |hit| {
             _ = hud.targetBanner(&batch, &ui, width, height, hit.id);
         };
@@ -3593,6 +3632,10 @@ fn actionPressed(self: *App, action: controls.Action) void {
             self.drag = null;
             self.orbit.toggleMode(.blueprint);
         },
+        .settlement_mode => if (orbit) {
+            self.drag = null;
+            self.orbit.toggleMode(.settlement);
+        },
         .build_blueprint => if (orbit) {
             if (self.game.blueprint.count() == 0) {
                 self.command_line.say("Nothing is planned to build", self.backend.nanoTime());
@@ -3667,7 +3710,8 @@ fn orbitPressed(self: *App, button: c.SDL_MouseButtonEvent) void {
 /// Says what the third-person camera is set to, with the keys for it, and how much the
 /// player has left to do.
 fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
-    var keys: [3][16]u8 = undefined;
+    var keys: [4][16]u8 = undefined;
+    const settle = self.bindings.get(.settlement_mode).name(&keys[3]);
     const build = self.bindings.get(.build_mode).name(&keys[0]);
     const lock = self.bindings.get(.camera_lock).name(&keys[1]);
     const start = self.bindings.get(.build_blueprint).name(&keys[2]);
@@ -3693,6 +3737,10 @@ fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
         .normal => {},
         .build => {
             out.print("Build mode ({s} to leave)", .{build}) catch {};
+            gap = next_gap;
+        },
+        .settlement => {
+            out.print("Settlement mode ({s} to leave)", .{settle}) catch {};
             gap = next_gap;
         },
         .blueprint => {
@@ -3769,6 +3817,7 @@ fn drawControls(self: *App, batch: *sprites.Batch, ui: *widgets.Ui, height: f32)
     list.build(&self.bindings, .{
         .orbit = orbit,
         .build = self.orbit.mode == .build,
+        .settlement = self.orbit.mode == .settlement,
         .locked = self.orbit.locked,
         .creative = self.game.seat().mode == .creative,
         .flying = self.game.bodyConst().flying,
@@ -3890,6 +3939,51 @@ fn drawPlanHud(
         inventory,
         self.game.seat().mode == .creative,
     );
+}
+
+/// Settlement mode's panel on the right: who lives in the settlement shown, and what is
+/// in its chests.
+fn drawSettlementHud(
+    self: *App,
+    batch: *sprites.Batch,
+    ui: *widgets.Ui,
+    width: f32,
+    height: f32,
+) void {
+    const registry = &self.game.registry;
+    var text_buf: [1024]u8 = undefined;
+    var text: std.heap.FixedBufferAllocator = .init(&text_buf);
+    var lines: [hud.panel_lines]hud.HelpLine = undefined;
+    var n: usize = 0;
+    var stock_buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
+    var stock: []Blueprint.Need = stock_buf[0..0];
+    if (self.shownSettlement()) |e| {
+        const about = Settlements.about(registry, e);
+        lines[n] = .{ .keys = "Settlement", .does = std.fmt.allocPrint(
+            text.allocator(),
+            "{d} villager{s}, {d} bed{s}",
+            .{
+                about.villagers,
+                if (about.villagers == 1) "" else "s",
+                about.beds,
+                if (about.beds == 1) "" else "s",
+            },
+        ) catch "" };
+        n += 1;
+        var it = registry.viewConst(.{Villager});
+        while (it.next()) |who| {
+            const own = it.get(Villager, who);
+            if (n == lines.len) break;
+            if (!own.livesAt(registry.storageConst(Settlements.Settlement).getConst(e).?.cell)) continue;
+            lines[n] = .{ .keys = own.name(), .does = own.doing() };
+            n += 1;
+        }
+        stock = Settlements.stored(registry, &self.game.containers, e, &stock_buf);
+    } else {
+        lines[0] = .{ .keys = "No settlement", .does = "Place a hearth to found one" };
+        n = 1;
+    }
+    hud.settlementPanel(batch, ui, width, height, lines[0..n], stock);
 }
 
 /// Outlines a block of the world.
