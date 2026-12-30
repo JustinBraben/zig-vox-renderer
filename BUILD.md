@@ -253,7 +253,7 @@ The benchmarks live in `src/benchmarks/` (`Bench.zig` is `--bench`); add new one
 
 ### CPU benchmark and CI
 
-`zig build bench-cpu -Doptimize=ReleaseFast [-- --runs=N --json=path]` measures the world's loading work without a window or a GPU (`src/benchmarks/cpu.zig`): the real `World` and `Lod` load fixed scenarios (render distance 4 on one thread, render distance 8 and a 600-block flight on two workers, the distant terrain) into a headless `MeshArena`, and time the longest path searches there are (`src/game/pathfind.zig`); then the median and range of each measurement are printed. It also prints the mesh and chunk memory at render distances 4, 8 and 12, which the figures in `src/world/ViewLimit.zig` come from. `zig build test-bench` runs its tests.
+`zig build bench-cpu -Doptimize=ReleaseFast [-- --runs=N --json=path]` measures the world's loading work without a window or a GPU (`src/benchmarks/cpu.zig`): the real `World` and `Lod` load fixed scenarios (render distance 4 on one thread, render distance 8 and a 600-block flight on two workers, the distant terrain) into a headless `MeshArena`, and time the longest path searches there are (`src/game/pathfind.zig`) and the steps of a settlement's villagers (`src/game/Villagers.zig`); then the median and range of each measurement are printed. It also prints the mesh and chunk memory at render distances 4, 8 and 12, which the figures in `src/world/ViewLimit.zig` come from. `zig build test-bench` runs its tests.
 
 CI runs it on pushes and pull requests that change code, assets or the build (the `CPU benchmark` job). On a pull request it also builds the base branch and runs both on the same runner, alternating, and `tools/bench_compare.py` puts a table in the job's summary. A measurement more than 15% slower whose runs don't overlap the base's gets a warning, but the job never fails on it: shared runners are noisy, the measurements with workers most of all (±25% between runs even on a quiet machine), while the single-thread ones stay within a few percent. Pushes to main keep their results as an artifact.
 
@@ -268,6 +268,8 @@ On macOS with VSync off, the GPU times include waiting for the display to take t
 The game only changes through `Game.tick`, once per physics step (1/60 s). Each step gets a `TickInput`: the keys held, where the player looks, and the presses (`Command`s) queued since the last step (`src/game/input.zig`). So the same world and steps give the same game, whatever the frame rate.
 
 `zig build run -- --record-input=<file>` plays a fresh world that isn't saved, like the benchmark, and writes every step's input to `<file>` on exit. It also logs where the player ended up and a digest of the inventory, the randomness and the entities. `zig build replay -- <file>` plays the steps again without a window or a GPU, twice, prints the same, and fails if the two runs differ. `--record-input` works with `--bench` too, for a recording that flies fast.
+
+Two things are left out of recordings, since a replay couldn't know of them: wanderers in their homes, and giving villagers jobs, as the blueprint they would build isn't recorded.
 
 Everything that changes the game goes through the queue: keys and buttons while playing, clicks in the inventory and other screens and closing them, where `/tp` (or Travel) takes the player, and the pause menu's and the debug window's game settings. While a menu is open the game is paused and no physics step runs, so the commands queued then are applied on their own (`Game.applyCommands`) and recorded as commands-only steps.
 

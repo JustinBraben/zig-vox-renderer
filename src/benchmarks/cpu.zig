@@ -14,6 +14,10 @@ const Lod = @import("../world.zig").Lod;
 const Chunk = @import("../world.zig").Chunk;
 const MeshArena = @import("../gfx.zig").MeshArena;
 const pathfind = @import("../game.zig").pathfind;
+const Game = @import("../game.zig").Game;
+const Villager = @import("../game.zig").entities.Villager;
+const Villagers = @import("../game.zig").Villagers;
+const Settlements = @import("../game.zig").Settlements;
 const time = @import("../time.zig");
 const file_system = @import("../file_system.zig");
 
@@ -202,6 +206,28 @@ fn loadSingleThread(gpa: std.mem.Allocator, io: std.Io, metrics: *Metrics) !void
     );
     try addMemory(metrics, &world, &arena, 4);
     try findWays(gpa, io, &world, metrics);
+    try stepVillagers(gpa, io, &world, metrics);
+}
+
+/// The villagers of a full settlement wandering about in the middle of the settled
+/// `world`, for a minute of the game: what they add to each physics step.
+fn stepVillagers(gpa: std.mem.Allocator, io: std.Io, world: *World, metrics: *Metrics) !void {
+    const count = 60 * 60;
+    var start: pathfind.Cell = .{ 0, 200, 0 };
+    while (start[1] > 0 and !pathfind.standable(world, start)) start[1] -= 1;
+    var game: Game = .initAlone(gpa, pathfind.spot(.walk, start));
+    defer game.deinit();
+    game.seedRandom(seed);
+    for (0..Settlements.max_villagers) |_| {
+        _ = try Villagers.spawn(&game, pathfind.spot(.walk, start));
+    }
+    const watch: time.Stopwatch = .start(io);
+    for (0..count) |_| try Villagers.step(&game, world, 1.0 / 60.0);
+    const ms = watch.ms();
+    var walked: f64 = 0;
+    for (game.registry.storage(Villager).values.items) |own| walked += own.walk.stride;
+    if (walked == 0) return error.NobodyWalked;
+    try metrics.add("step 8 villagers", "us", ms * 1000 / count);
 }
 
 /// The longest searches there are: for a way to a place that can't be reached, from the
