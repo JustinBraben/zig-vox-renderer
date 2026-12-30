@@ -82,6 +82,7 @@ const Settlements = @import("game.zig").Settlements;
 const ItemId = @import("game.zig").ItemId;
 const Entity = @import("game.zig").entities.Entity;
 const Villager = @import("game.zig").entities.Villager;
+const Mirrored = @import("game.zig").entities.Mirrored;
 const game_input = @import("game.zig").input;
 const net = @import("net.zig");
 const math = @import("math.zig");
@@ -1298,7 +1299,9 @@ fn switchJob(self: *App) void {
     self.command_line.say(text catch return, self.backend.nanoTime());
     // replays know nothing of the plan they would build
     if (self.input_log != null or own.home == null or own.following) return;
-    self.queue(.{ .set_job = .{ .villager = who, .job = own.job.next() } });
+    // in a joined game, the host knows them by its own entity
+    const known_as = if (self.game.registry.tryGet(Mirrored, who)) |mirrored| mirrored.id else who;
+    self.queue(.{ .set_job = .{ .villager = known_as, .job = own.job.next() } });
 }
 
 /// The left button (or the break key) is up again in the third-person camera.

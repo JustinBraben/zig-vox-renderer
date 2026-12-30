@@ -39,6 +39,18 @@ pub const Settlement = struct { cell: [3]i32 };
 
 pub const Bed = struct { cell: [3]i32 };
 
+/// In a joined game, what the host says of a settlement, whose beds, chests and faraway
+/// villagers only it has.
+pub const Told = struct {
+    villagers: u16,
+    beds: u16,
+    kinds: [max_kinds]Blueprint.Need = undefined,
+    kind_count: usize = 0,
+
+    /// the kinds of item it says are stored, those there are the most of
+    pub const max_kinds = 24;
+};
+
 /// the entity of each settlement and bed, by its block
 map: std.AutoHashMapUnmanaged([3]i32, Entity) = .empty,
 /// the homes whose wanderer lives in a settlement now, or did (`Terrain.Home.cell`)
@@ -72,6 +84,13 @@ fn add(self: *Settlements, registry: *Registry, comptime Kind: type, cell: [3]i3
     errdefer registry.destroy(e);
     _ = try registry.emplace(Kind, e, .{ .cell = cell });
     self.map.putAssumeCapacityNoClobber(cell, e);
+}
+
+/// The host says there is a settlement at `cell`, in a joined game.
+pub fn hear(self: *Settlements, registry: *Registry, cell: [3]i32, told: Told) !void {
+    if (self.map.contains(cell)) return;
+    try self.add(registry, Settlement, cell);
+    _ = try registry.emplace(Told, self.map.get(cell).?, told);
 }
 
 /// The block at `cell` is gone, and the settlement or bed it was.
@@ -146,6 +165,10 @@ pub const About = struct {
 /// Who lives in the settlement `e`, those on their way there too, and how many could.
 pub fn about(registry: *const Registry, e: Entity) About {
     const hearth = registry.storageConst(Settlement).getConst(e).?.cell;
+    if (registry.storageConst(Told).getConst(e)) |told| return .{
+        .villagers = told.villagers,
+        .beds = told.beds,
+    };
     var out: About = .{};
     for (registry.storageConst(Villager).values.items) |v| out.villagers += @intFromBool(v.livesAt(hearth));
     for (registry.storageConst(Bed).values.items) |bed| out.beds += @intFromBool(owns(registry, e, bed.cell));
@@ -175,6 +198,11 @@ pub fn stored(
     e: Entity,
     buf: []Blueprint.Need,
 ) []Blueprint.Need {
+    if (registry.storageConst(Told).getConst(e)) |told| {
+        const n = @min(told.kind_count, buf.len);
+        @memcpy(buf[0..n], told.kinds[0..n]);
+        return buf[0..n];
+    }
     var n: usize = 0;
     const chests = registry.storageConst(Containers.Chest);
     var it = containers.map.iterator();

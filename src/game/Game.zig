@@ -529,7 +529,11 @@ pub fn removePlayer(self: *Game, e: Entity) void {
 
 /// How many players there are.
 pub fn playerCount(self: *const Game) usize {
-    return self.registry.len(Seat) - Villagers.count(&self.registry);
+    // in a joined game, villagers have no `Seat`
+    var n: usize = 0;
+    var it = self.registry.viewConst(.{Seat});
+    while (it.next()) |e| n += @intFromBool(!self.registry.has(entities.Villager, e));
+    return n;
 }
 
 /// What happened in a `tick`, for the sounds.

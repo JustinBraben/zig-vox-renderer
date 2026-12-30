@@ -14,6 +14,8 @@
 //! the host's: `Plan` tells what changed in it, both ways. The chest or furnace a player has open comes in `You`.
 
 const std = @import("std");
+const ItemId = @import("../game.zig").ItemId;
+const Job = @import("../game.zig").Villagers.Job;
 const cs = @import("client_server");
 const BlockId = @import("../world.zig").block.BlockId;
 const skin = @import("../gfx/skin.zig");
@@ -175,7 +177,7 @@ pub const You = struct {
     events: Game.TickEvents,
 };
 
-/// A shade or a dropped item a player is near, as the host has it.
+/// A shade, a villager or a dropped item a player is near, as the host has it.
 pub const Seen = struct {
     /// its entity in the host's game
     id: entities.Entity,
@@ -186,8 +188,34 @@ pub const Seen = struct {
             hurting: bool,
         },
         item: Stack,
+        villager: Villager,
     },
+
+    pub const Villager = struct {
+        yaw: f32,
+        pitch: f32,
+        who: u8,
+        home: ?[3]i32,
+        following: bool,
+        job: Job,
+        lacks: ?ItemId,
+    };
 };
+
+/// What a player can't see of a settlement for themselves: they have no other word of the
+/// hearths and beds, nor of what is in the chests.
+pub const Settlement = struct {
+    hearth: [3]i32,
+    villagers: u16,
+    beds: u16,
+    /// at most `Settlements.Told.max_kinds` of them
+    stored: []const Kind,
+
+    pub const Kind = struct { item: ItemId, count: u32 };
+};
+
+/// the most settlements players are told of
+pub const max_settlements = 64;
 
 /// Part of what a player is near: all the parts of one `seq` together are all of it, so
 /// what isn't in any of them is gone.
@@ -202,8 +230,8 @@ pub const Entities = struct {
 };
 
 /// as many `Seen` as fit one packet, and the most parts of one look round
-pub const seen_per_part = 30;
-pub const max_parts = 16;
+pub const seen_per_part = 18;
+pub const max_parts = 26;
 
 pub const ServerMsg = union(enum(u8)) {
     /// first, to a player just accepted
@@ -226,17 +254,19 @@ pub const ServerMsg = union(enum(u8)) {
     command_result: CommandResult = 8,
     /// the player as the host has them; sequenced, after their steps run
     you: You = 9,
-    /// shades and dropped items near the player; unreliable, a few parts each time
+    /// shades, villagers and dropped items near the player; unreliable, a few parts each time
     entities: Entities = 10,
     /// what is planned in the blueprint at some blocks; all of it before `ready`
     plan: Plan = 11,
     /// someone said something
     chat: Chat = 12,
+    /// all the settlements, when something about them changed
+    settlements: []const Settlement = 13,
 };
 
 pub const Net = cs.Protocol(.{
     .id = "VOX1".*,
-    .version = 10,
+    .version = 11,
     .Join = Join,
     .ClientMsg = ClientMsg,
     .ServerMsg = ServerMsg,
@@ -449,7 +479,15 @@ test "a part of what's seen fits one packet" {
     for (&seen) |*one| one.* = .{
         .id = .{ .index = 1, .version = 2 },
         .pos = .{ 1e300, 1e300, 1e300 },
-        .what = .{ .item = .of(.iron_pickaxe, 1) },
+        .what = .{ .villager = .{
+            .yaw = 1,
+            .pitch = 2,
+            .who = 255,
+            .home = @splat(std.math.maxInt(i32)),
+            .following = true,
+            .job = .builder,
+            .lacks = .iron_pickaxe,
+        } },
     };
     const msg: Net.ToClient = .{ .game = .{ .entities = .{
         .time = std.math.maxInt(i64),
@@ -462,6 +500,14 @@ test "a part of what's seen fits one packet" {
     defer testing.allocator.free(bytes);
     try testing.expect(bytes.len <= cs.packet.max_entry_data);
     _ = try roundTrip(ServerMsg, msg.game);
+}
+
+test "settlements read back the same" {
+    const stored = [_]Settlement.Kind{ .{ .item = .planks, .count = 1728 }, .{ .item = .glass, .count = 1 } };
+    _ = try roundTrip(ServerMsg, .{ .settlements = &.{
+        .{ .hearth = .{ 1, -2, 3 }, .villagers = 2, .beds = 3, .stored = &stored },
+        .{ .hearth = .{ 9, 9, 9 }, .villagers = 0, .beds = 0, .stored = &.{} },
+    } });
 }
 
 test "names" {

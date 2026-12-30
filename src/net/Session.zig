@@ -30,6 +30,8 @@ const Game = @import("../game/Game.zig");
 const entities = @import("../game/entities.zig");
 const Entity = entities.Entity;
 const Player = @import("../Player.zig");
+const Settlements = @import("../game.zig").Settlements;
+const Blueprint = @import("../game.zig").Blueprint;
 const Mobs = @import("../game/Mobs.zig");
 const Items = @import("../game/Items.zig");
 const Containers = @import("../game/Containers.zig");
@@ -71,6 +73,7 @@ role: union(enum) {
 /// the other players, as last heard
 players: std.ArrayList(Remote) = .empty,
 last_pose_ns: i64 = 0,
+last_settlements_ns: i64 = 0,
 /// the player's own skin (a PNG, empty for the built-in one), and whether the others
 /// are still to be sent it
 own_skin: std.ArrayList(u8) = .empty,
@@ -153,6 +156,8 @@ pub const Remote = struct {
     sent_health: u8 = 0,
     /// the look rounds of what's near them sent so far (`protocol.Entities.seq`)
     seen_seq: u32 = 0,
+    /// what they were last told of the settlements (`sendSettlements`)
+    told: u64 = 0,
 
     pub const Poses = history.History(Pose, 16, lerp);
 
@@ -662,7 +667,72 @@ fn updateHost(self: *Session, h: *Host, arena: Allocator, ctx: anytype) !void {
             .poses = poses.items,
         } }) catch |err| log.warn("sending poses failed: {t}", .{err});
     }
+    if (now - self.last_settlements_ns >= settlements_interval) {
+        self.last_settlements_ns = now;
+        try self.sendSettlements(server, ctx.game, arena);
+    }
     server.flush();
+}
+
+/// Tells the joined players about the settlements, those who know something else of them.
+fn sendSettlements(self: *Session, server: *Net.Server, game: *Game, arena: Allocator) !void {
+    if (self.players.items.len == 0) return;
+    const reg = &game.registry;
+    var all: std.ArrayList(protocol.Settlement) = .empty;
+    var hash: std.hash.Wyhash = .init(0);
+    const them = reg.storageConst(entities.Settlement);
+    for (them.entities.items, them.values.items) |e, settlement| {
+        if (all.items.len == protocol.max_settlements) break;
+        const about = Settlements.about(reg, e);
+        var buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
+        const stock = Settlements.stored(reg, &game.containers, e, &buf);
+        const kinds = try arena.alloc(
+            protocol.Settlement.Kind,
+            @min(stock.len, Settlements.Told.max_kinds),
+        );
+        for (kinds, stock[0..kinds.len]) |*to, kind| {
+            to.* = .{ .item = kind.item, .count = kind.count };
+            std.hash.autoHash(&hash, to.*);
+        }
+        const one: protocol.Settlement = .{
+            .hearth = settlement.cell,
+            .villagers = @intCast(@min(about.villagers, std.math.maxInt(u16))),
+            .beds = @intCast(@min(about.beds, std.math.maxInt(u16))),
+            .stored = kinds,
+        };
+        std.hash.autoHash(&hash, .{ one.hearth, one.villagers, one.beds });
+        try all.append(arena, one);
+    }
+    // 0 is for nothing told, and with no settlements there is nothing to tell
+    const now_told = if (all.items.len == 0) 0 else hash.final() | 1;
+    for (self.players.items) |*r| {
+        if (r.entity == null or r.told == now_told) continue;
+        server.send(r.id, .reliable, .{ .settlements = all.items }) catch |err| {
+            log.warn("telling a player of the settlements failed: {t}", .{err});
+            continue;
+        };
+        r.told = now_told;
+    }
+}
+
+/// The host's settlements, in place of those heard of before.
+fn heardSettlements(all: []const protocol.Settlement, game: *Game) !void {
+    game.settlements.clear(&game.registry);
+    for (all[0..@min(all.len, protocol.max_settlements)]) |one| {
+        // coordinates around it must not overflow
+        for (one.hearth) |v| {
+            if (@abs(v) > 1 << 30) break;
+        } else {
+            var told: Settlements.Told = .{ .villagers = one.villagers, .beds = one.beds };
+            for (one.stored) |kind| {
+                if (told.kind_count == told.kinds.len) break;
+                if (!kind.item.isNamed()) continue;
+                told.kinds[told.kind_count] = .{ .item = kind.item, .count = kind.count };
+                told.kind_count += 1;
+            }
+            try game.settlements.hear(&game.registry, one.hearth, told);
+        }
+    }
 }
 
 /// Starts sending the world to a player just accepted: its seed and every saved chunk,
@@ -761,10 +831,13 @@ fn continueSync(self: *Session, h: *Host, peer: *Peer, ctx: anytype) !void {
     peer.sync = null;
 }
 
+/// how often what players are told of the settlements is looked at, in nanoseconds
+const settlements_interval = std.time.ns_per_s / 2;
+
 /// how far from a player (blocks, any way) the shades and dropped items they're sent are
 pub const seen_distance = 64;
 
-/// Sends a joined player the shades and dropped items near them, in parts.
+/// Sends a joined player the shades, villagers and dropped items near them, in parts.
 fn sendSeen(server: *Net.Server, r: *Remote, game: *Game, arena: Allocator, now: i64) !void {
     const reg = &game.registry;
     const center = reg.get(entities.Body, r.entity.?).motion.position;
@@ -781,6 +854,27 @@ fn sendSeen(server: *Net.Server, r: *Remote, game: *Game, arena: Allocator, now:
                 .what = .{ .shade = .{
                     .yaw = it.get(entities.Shade, e).yaw,
                     .hurting = if (reg.tryGet(entities.Health, e)) |hp| hp.hurting() else false,
+                } },
+            });
+        }
+    }
+    {
+        var it = reg.view(.{ entities.Body, entities.Villager });
+        while (it.next()) |e| {
+            const body = it.get(entities.Body, e);
+            if (!within(center, body.motion.position) or seen.items.len == most) continue;
+            const own = it.get(entities.Villager, e);
+            try seen.append(arena, .{
+                .id = e,
+                .pos = body.motion.position,
+                .what = .{ .villager = .{
+                    .yaw = own.yaw,
+                    .pitch = own.pitch,
+                    .who = own.who,
+                    .home = own.home,
+                    .following = own.following,
+                    .job = own.job,
+                    .lacks = own.lacks,
                 } },
             });
         }
@@ -831,21 +925,30 @@ fn heardSeen(self: *Session, c: *Client, msg: protocol.Entities, game: *Game) !v
     const reg = &game.registry;
     for (msg.seen) |one| {
         const local = c.mirrors.get(one.id) orelse try self.mirror(c, one, game);
-        // a shade can't turn into an item, but a handle can be reused once it's gone
+        // a shade can't turn into something else, but a handle can be reused once it's gone
         const mirrored = reg.tryGet(entities.Mirrored, local) orelse continue;
-        const is_shade = one.what == .shade;
-        if (is_shade != reg.has(entities.Shade, local)) {
+        const same = switch (one.what) {
+            .shade => reg.has(entities.Shade, local),
+            .villager => reg.has(entities.Villager, local),
+            .item => reg.has(entities.Item, local),
+        };
+        if (!same) {
             self.unmirror(c, one.id, game);
             continue;
         }
         mirrored.seq = msg.seq;
         mirrored.poses.push(msg.time, .{
             .pos = one.pos,
-            .yaw = if (is_shade) one.what.shade.yaw else 0,
+            .yaw = switch (one.what) {
+                .shade => |shade| shade.yaw,
+                .villager => |villager| villager.yaw,
+                .item => 0,
+            },
         });
         switch (one.what) {
             .shade => |shade| reg.get(entities.Health, local).hurt_timer = if (shade.hurting) 1 else 0,
             .item => |stack| reg.get(entities.Item, local).stack = stack,
+            .villager => |villager| tellVillager(reg.get(entities.Villager, local), villager),
         }
     }
     const all = if (msg.parts == 32) std.math.maxInt(u32) else (@as(u32, 1) << @intCast(msg.parts)) - 1;
@@ -860,7 +963,17 @@ fn heardSeen(self: *Session, c: *Client, msg: protocol.Entities, game: *Game) !v
     }
 }
 
-/// Our own entity for one of the host's shades or dropped items.
+/// What the host says of a villager, but for how they turn, which is smoothed.
+fn tellVillager(own: *entities.Villager, said: protocol.Seen.Villager) void {
+    own.pitch = said.pitch;
+    own.who = said.who;
+    own.home = said.home;
+    own.following = said.following;
+    own.job = said.job;
+    own.lacks = if (said.lacks) |item| if (item.isNamed()) item else null else null;
+}
+
+/// Our own entity for one of the host's shades, villagers or dropped items.
 fn mirror(self: *Session, c: *Client, one: protocol.Seen, game: *Game) !Entity {
     const reg = &game.registry;
     const e = try reg.create();
@@ -871,6 +984,14 @@ fn mirror(self: *Session, c: *Client, one: protocol.Seen, game: *Game) !Entity {
             _ = try reg.emplace(entities.Body, e, .init(one.pos));
             _ = try reg.emplace(entities.Shade, e, .{ .yaw = shade.yaw });
             _ = try reg.emplace(entities.Health, e, .full(1));
+        },
+        .villager => |villager| {
+            _ = try reg.emplace(entities.Body, e, .init(one.pos));
+            _ = try reg.emplace(entities.Villager, e, .{
+                .who = villager.who,
+                .anchor = .{ 0, 0, 0 },
+                .yaw = villager.yaw,
+            });
         },
         .item => |stack| {
             _ = try reg.emplace(entities.Item, e, .{
@@ -891,7 +1012,7 @@ fn unmirror(_: *Session, c: *Client, id: Entity, game: *Game) void {
     game.registry.destroy(e);
 }
 
-/// In a joined game, puts the host's shades and dropped items where they were a moment
+/// In a joined game, puts the host's shades, villagers and dropped items where they were a moment
 /// ago (as other players are drawn), `seconds` after the last frame.
 pub fn placeMirrors(self: *Session, game: *Game, seconds: f32) void {
     const time = self.drawTime() orelse return;
@@ -907,6 +1028,13 @@ pub fn placeMirrors(self: *Session, game: *Game, seconds: f32) void {
             if (reg.tryGet(entities.Shade, e)) |shade| {
                 shade.yaw = glimpse.yaw;
                 shade.stride += @floatCast(@sqrt(moved[0] * moved[0] + moved[2] * moved[2]));
+            }
+            if (reg.tryGet(entities.Villager, e)) |villager| {
+                villager.yaw = glimpse.yaw;
+                villager.walk.update(
+                    @floatCast(@sqrt(moved[0] * moved[0] + moved[2] * moved[2])),
+                    seconds,
+                );
             }
         }
         if (reg.tryGet(entities.Item, e)) |item| {
@@ -1022,6 +1150,7 @@ fn updateClient(self: *Session, c: *Client, arena: Allocator, ctx: anytype) !Out
             .command_result => |result| ctx.commandResult(result),
             .you => |you| try reconcile(c, you, ctx),
             .entities => |part| try self.heardSeen(c, part, ctx.game),
+            .settlements => |all| try heardSettlements(all, ctx.game),
             .players => |players| {
                 ctx.setTimeOfDay(players.time_of_day);
                 ctx.game.peaceful = players.peaceful;
@@ -1738,6 +1867,88 @@ test "a shade on the host chases and hurts a joined player, who sees it" {
     const shade = it.next().?;
     const there = t.client_side.game.registry.get(entities.Body, shade).motion.position;
     try testing.expect(@abs(there[1] - 200) < 2);
+}
+
+test "a joined player sees the host's villagers and settlements, and gives them jobs" {
+    var t: TestGame = undefined;
+    try t.start(false);
+    defer t.deinit();
+    try t.floor();
+    const Villagers = @import("../game.zig").Villagers;
+    const Villager = entities.Villager;
+    const host_game = t.host_side.game;
+    const e = try Villagers.spawn(host_game, .{ 3.5, 200, 0.5 });
+    t.host_side.step_world = true;
+    t.client_side.keep_stepping = true;
+    const seen_game = t.client_side.game;
+    const Sees = struct {
+        game: *Game,
+        want: enum { villager, hungry, joins, home, builder },
+        side: *TestSide,
+        fn check(d: @This()) bool {
+            const reg = &d.game.registry;
+            const all = reg.storageConst(Villager).values.items;
+            if (all.len == 0) return false;
+            return switch (d.want) {
+                .villager => true,
+                .hungry => d.side.events.talk == .hungry,
+                .joins => d.side.events.talk == .joins,
+                .home => blk: {
+                    const town = Settlements.nearest(reg, .{ 0, 200, 0 }) orelse break :blk false;
+                    const about = Settlements.about(reg, town);
+                    break :blk all[0].home != null and !all[0].following and
+                        about.villagers == 1 and about.beds == 1;
+                },
+                .builder => all[0].job == .builder,
+            };
+        }
+    };
+    try t.run(Sees{ .game = seen_game, .want = .villager, .side = &t.client_side });
+    try testing.expectEqual(1, seen_game.playerCount());
+    t.client.placeMirrors(seen_game, 0.016);
+    const mirrored = seen_game.registry.storageConst(Villager).entities.items[0];
+    try testing.expectEqual(e, seen_game.registry.get(entities.Mirrored, mirrored).id);
+    try testing.expectEqual(host_game.registry.get(Villager, e).who, seen_game.registry.get(Villager, mirrored).who);
+
+    // a settlement on the host, with a chest
+    try host_game.settlements.placed(&host_game.registry, .{ -4, 200, 0 }, .hearth);
+    try host_game.settlements.placed(&host_game.registry, .{ -4, 200, 2 }, .bed);
+    const chest = try host_game.containers.getOrCreate(&host_game.registry, .{ -4, 200, 4 }, .chest);
+    host_game.registry.get(entities.Chest, chest).slots[0] = .of(.planks, 30);
+    // the joined player talks to them, with food: the host decides
+    t.hostsSeat().inventory.slots[t.hostsSeat().inventory.selected] = .of(.apple, 1);
+    host_game.registry.get(entities.Body, e).* = .init(.{ 0.5, 200, -1.5 });
+    host_game.registry.get(Villager, e).rest = 100;
+    t.hostsBody().* = .init(.{ 0.5, 200, 0.5 });
+    var use: game_input.TickInput = .{ .yaw = 0, .pitch = -10 };
+    _ = use.add(.place);
+    t.client.addStep(.tick, use);
+    try t.run(Sees{ .game = seen_game, .want = .joins, .side = &t.client_side });
+    try testing.expectEqual(0, t.hostsSeat().inventory.countOf(.apple));
+    try t.run(Sees{ .game = seen_game, .want = .home, .side = &t.client_side });
+    var buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
+    const town = Settlements.nearest(&seen_game.registry, .{ 0, 200, 0 }).?;
+    try testing.expectEqualSlices(
+        Blueprint.Need,
+        &.{.{ .item = .planks, .count = 30 }},
+        Settlements.stored(&seen_game.registry, &seen_game.containers, town, &buf),
+    );
+
+    // a job, by the host's name for them
+    var job: game_input.TickInput = .{};
+    _ = job.add(.{ .set_job = .{ .villager = e, .job = .builder } });
+    try t.client_side.step(t.client, job);
+    try t.run(Sees{ .game = seen_game, .want = .builder, .side = &t.client_side });
+    try testing.expectEqual(.builder, host_game.registry.get(Villager, e).job);
+
+    // the hearth goes, and the players hear of it
+    host_game.settlements.remove(&host_game.registry, .{ -4, 200, 0 });
+    try t.run(struct {
+        game: *Game,
+        fn check(d: @This()) bool {
+            return d.game.registry.len(entities.Settlement) == 0;
+        }
+    }{ .game = seen_game });
 }
 
 test "a joined player picks up the host's items, and sees what they throw" {

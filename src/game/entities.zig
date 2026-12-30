@@ -13,7 +13,8 @@
 //! - planned blocks: `Planned` + `Clear`, `Place` or both, and a `Blocked` when that
 //!   failed or a `Climbed` when the player climbed for it; and the scaffolds they
 //!   climb: `Planned` + `Scaffold`. Found by position (Blueprint.zig)
-//! - in a joined game, the host's shades and dropped items, each with a `Mirrored`
+//! - in a joined game, the host's shades, villagers (`Body` + `Villager`) and dropped
+//!   items, each with a `Mirrored`; and its settlements: `Settlement` + `Told`
 //!
 //! A view of `Body` alone walks the players, the villagers and the shades; a shade is
 //! told apart by its `Shade`, and a villager from a player by its `Villager`.
@@ -37,6 +38,7 @@ pub const Villager = @import("Villagers.zig").Villager;
 pub const Claimed = @import("Builder.zig").Claimed;
 pub const Skipped = @import("Builder.zig").Skipped;
 pub const Settlement = @import("Settlements.zig").Settlement;
+pub const Told = @import("Settlements.zig").Told;
 pub const Bed = @import("Settlements.zig").Bed;
 pub const Item = @import("Items.zig").Item;
 pub const Chest = Containers.Chest;
@@ -50,7 +52,7 @@ pub const Climbed = Blueprint.Climbed;
 /// A player's mode, inventory and open screen (Game.zig).
 pub const Seat = @import("Game.zig").Seat;
 
-/// In a joined game, a shade or dropped item the host has: where it was heard to be, to
+/// In a joined game, a shade, villager or dropped item the host has: where it was heard to be, to
 /// put it where it was a moment ago each frame (net/Session.zig). Nothing else moves it.
 pub const Mirrored = struct {
     /// its entity in the host's game
@@ -140,6 +142,7 @@ pub const Registry = ecs.Registry(.{
     Shade,
     Villager,
     Settlement,
+    Told,
     Bed,
     Health,
     Hunger,
