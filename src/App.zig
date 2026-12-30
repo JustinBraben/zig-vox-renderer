@@ -236,9 +236,6 @@ game: Game,
 camera: Camera,
 /// the third-person camera with the free mouse
 orbit: Orbit,
-/// what the player was told to do in it
-orders: Orders,
-/// the structure planned in it, saved with the world
 /// what is being dragged in blueprint mode
 drag: ?Blueprint.Drag,
 /// the shape drags fill
@@ -643,7 +640,7 @@ pub fn init(
     self.in_world = self.worldOnly();
     self.autostart = .none;
     self.orbit = .{};
-    self.orders = .{};
+    self.game.orders().* = .{};
     self.drag = null;
     self.plan_item = null;
     self.plan_shape = .rectangle;
@@ -1146,7 +1143,7 @@ fn pointedSpot(self: *const App, world: anytype) ?Spot {
 }
 
 fn queuedSpot(self: *const App) ?Spot {
-    const overlay: Orders.Overlay(Seen) = .{ .world = self.seenWorld(), .orders = &self.orders };
+    const overlay: Orders.Overlay(Seen) = .{ .world = self.seenWorld(), .orders = self.game.ordersConst() };
     return self.pointedSpot(overlay);
 }
 
@@ -1218,18 +1215,18 @@ fn modHeld(mod: c.SDL_Keymod) bool {
 
 /// Adds an order for the player, or says there is no room.
 fn order(self: *App, new: Orders.Order) void {
-    if (self.orders.len == Orders.capacity) {
+    if (self.game.ordersConst().len == Orders.capacity) {
         self.command_line.say("The player has enough to do", self.backend.nanoTime());
         return;
     }
     // one that is there already is left out
-    _ = self.orders.add(new);
+    _ = self.game.orders().add(new);
 }
 
 /// The player stops what they were told to do, and building the blueprint.
 fn clearOrders(self: *App) void {
-    if (self.orders.digging() and self.game.seat().break_held) self.queue(.break_stop);
-    self.orders.clear(&self.game);
+    if (self.game.ordersConst().digging() and self.game.seat().break_held) self.queue(.break_stop);
+    self.game.orders().clear(&self.game);
     self.game.blueprint.building = false;
 }
 
@@ -1378,7 +1375,7 @@ fn escapeOrbit(self: *App) bool {
         self.drag = null;
     } else if (self.orbit.mode == .blueprint and self.plan_tool != .place) {
         self.plan_tool = .place;
-    } else if (self.orders.len > 0 or self.game.blueprint.building) {
+    } else if (self.game.ordersConst().len > 0 or self.game.blueprint.building) {
         self.clearOrders();
     } else if (self.orbit.mode != .normal) {
         self.orbit.mode = .normal;
@@ -1481,18 +1478,18 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
             move.up = 0;
         }
         if (math.length(wish) > 0 or self.actions.has(.teleport)) {
-            if (self.orders.len > 0 or self.game.blueprint.building) self.clearOrders();
+            if (self.game.ordersConst().len > 0 or self.game.blueprint.building) self.clearOrders();
         } else {
             // with a screen open the player only walks; the rest waits
             const waits = self.screenFloats();
-            if (self.orders.len == 0 and self.game.blueprint.building and !waits) {
+            if (self.game.ordersConst().len == 0 and self.game.blueprint.building and !waits) {
                 self.game.blueprint.knows_chests = !self.joined();
                 if (try self.game.blueprint.next(&self.world, &self.game)) |next| {
                     self.order(next);
                 } else self.sayBuilt();
             }
-            if (self.orders.len > 0 and (!waits or self.orders.items()[0] == .walk)) {
-                const next = try self.orders.step(&self.world, &self.game, physics_dt);
+            if (self.game.ordersConst().len > 0 and (!waits or self.game.ordersConst().items()[0] == .walk)) {
+                const next = try self.game.orders().step(&self.world, &self.game, physics_dt);
                 wish = next.heading;
                 look_at = next.look;
                 move.jump = move.jump or next.jump;
@@ -1511,7 +1508,7 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
     }
     const camera = &self.camera;
     const aiming = self.breaking or self.actions.has(.place) or self.actions.has(.pick) or
-        (self.actions.has(.break_start) and self.orders.len == 0);
+        (self.actions.has(.break_start) and self.game.ordersConst().len == 0);
     if (look_at == null and aiming) look_at = self.pointed().point;
     if (look_at) |point| {
         // from where the eye will be once the step has moved it
@@ -1691,19 +1688,19 @@ const OrderMarks = struct {
 /// click would add. The blueprint shows its own blocks.
 fn drawOrders(self: *const App, batch: *sprites.Batch, now_ns: i128) OrderMarks {
     const tint = self.settings.order_tint;
-    const orders = self.orders.items();
+    const orders = self.game.ordersConst().items();
     const adding: ?[3]i32 = blk: {
         if (self.orbit.mode != .normal or !modHeld(c.SDL_KMOD_SHIFT)) break :blk null;
         if (self.controls_rect.contains(self.mouse)) break :blk null;
         const hit = self.pointed().hit orelse break :blk null;
-        break :blk if (self.orders.digs(hit.block)) null else hit.block;
+        break :blk if (self.game.ordersConst().digs(hit.block)) null else hit.block;
     };
 
     const first = batch.len;
     for (orders, 0..) |next, i| switch (next) {
         .walk, .take, .rise => {},
         .dig => |cell| {
-            const strength = markers.strength(self.orders.digsBefore(i));
+            const strength = markers.strength(self.game.ordersConst().digsBefore(i));
             self.markDig(batch, cell, strength);
         },
         .place => |p| if (!p.planned) {
@@ -1725,7 +1722,7 @@ fn drawOrders(self: *const App, batch: *sprites.Batch, now_ns: i128) OrderMarks 
         const to = cellCenter(next.target());
         // from walk to walk, the line on the ground is enough
         if (!(walked and next == .walk)) {
-            const alpha = @max(0.8, markers.strength(self.orders.digsBefore(i)));
+            const alpha = @max(0.8, markers.strength(self.game.ordersConst().digsBefore(i)));
             markers.dottedLine(batch, camera, from, to, tint, alpha, seconds);
         }
         walked = next == .walk;
@@ -1786,7 +1783,7 @@ fn drawRoute(self: *const App, batch: *sprites.Batch, now_ns: i128) void {
     // wide enough to see from further away
     const half_width = 0.04 + self.orbit.shown * 0.003;
     var from = self.own_feet;
-    for (self.orders.items(), 0..) |next, i| {
+    for (self.game.ordersConst().items(), 0..) |next, i| {
         const target = next.target();
         const stop = pathfind.spot(
             .walk,
@@ -3669,7 +3666,7 @@ fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
     const planned = self.game.blueprint.count();
     // the blueprint's own orders are counted with it
     var told: usize = 0;
-    for (self.orders.items()) |next| {
+    for (self.game.ordersConst().items()) |next| {
         const planned_too = switch (next) {
             .place => |p| p.planned,
             .dig => |cell| self.game.blueprint.building and

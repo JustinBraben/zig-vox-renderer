@@ -31,6 +31,7 @@ const Registry = entities.Registry;
 const Body = entities.Body;
 const Health = entities.Health;
 const Route = entities.Route;
+const Orders = entities.Orders;
 const Hunger = entities.Hunger;
 const Finder = @import("pathfind.zig").Finder;
 const crafting = @import("crafting.zig");
@@ -191,7 +192,7 @@ difficulty: Difficulty = .medium,
 registry: Registry,
 /// the player acted for: the local player's entity, or while `tickPlayer` runs for
 /// another player, theirs. `body`, `health`, `seat` and the rest are this player's.
-/// A `Body`, a `Health`, a `Hunger` and a `Seat`
+/// A `Body`, a `Health`, a `Hunger`, a `Seat` and `Orders`
 player: Entity,
 /// the player at this game's window, which is never destroyed; null on a dedicated
 /// server
@@ -217,6 +218,7 @@ pub fn init(allocator: Allocator, spawn: Pos) !Game {
     _ = try registry.emplace(Health, player, .full(max_health));
     _ = try registry.emplace(Hunger, player, .{ .points = max_hunger });
     _ = try registry.emplace(Seat, player, .{});
+    _ = try registry.emplace(Orders, player, .{});
     return .{
         .allocator = allocator,
         .registry = registry,
@@ -319,6 +321,16 @@ pub fn seat(self: *Game) *Seat {
 
 pub fn seatConst(self: *const Game) *const Seat {
     return self.registry.storageConst(Seat).getConst(self.player).?;
+}
+
+/// What the player was told to do. Good until orders are next added or removed (a
+/// player joining or leaving).
+pub fn orders(self: *Game) *Orders {
+    return self.registry.get(Orders, self.player);
+}
+
+pub fn ordersConst(self: *const Game) *const Orders {
+    return self.registry.storageConst(Orders).getConst(self.player).?;
 }
 
 pub fn health(self: *Game) *Health {
@@ -489,6 +501,7 @@ pub fn addPlayer(self: *Game, at: Pos, mode: Mode) !Entity {
     _ = try self.registry.emplace(Health, e, .full(max_health));
     _ = try self.registry.emplace(Hunger, e, .{ .points = max_hunger });
     _ = try self.registry.emplace(Seat, e, .{ .mode = mode });
+    _ = try self.registry.emplace(Orders, e, .{});
     if (mode == .creative) self.registry.get(Seat, e).inventory.fillEmpty();
     return e;
 }

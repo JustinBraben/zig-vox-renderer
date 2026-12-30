@@ -1,8 +1,8 @@
 //! The game's entities, all in one registry (ecs.zig) that `Game` owns:
 //!
-//! - players: `Body` + `Health` + `Hunger` + `Seat`, the local one's handle kept by
-//!   `Game` (Game.zig), and
-//!   a `Route` while they go somewhere they were told to (Orders.zig)
+//! - players: `Body` + `Health` + `Hunger` + `Seat` + `Orders`, the local one's handle
+//!   kept by `Game` (Game.zig), and a `Route` while they go somewhere they were told
+//!   to (Orders.zig)
 //! - shades: `Body` + `Shade` + `Health` + `Lifetime`, and a `Route` while they go
 //!   around something (Mobs.zig)
 //! - dropped items: `Item` + `Lifetime` (Items.zig)
@@ -27,6 +27,8 @@ pub const Entity = ecs.Entity;
 pub const Body = Player;
 /// The way a `Body` is going.
 pub const Route = @import("Route.zig");
+/// What a player was told to do.
+pub const Orders = @import("Orders.zig");
 pub const Shade = @import("Mobs.zig").Shade;
 pub const Item = @import("Items.zig").Item;
 pub const Chest = Containers.Chest;
@@ -141,5 +143,6 @@ pub const Registry = ecs.Registry(.{
     Scaffold,
     Climbed,
     Seat,
+    Orders,
     Mirrored,
 });
