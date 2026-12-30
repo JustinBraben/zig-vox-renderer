@@ -5,6 +5,7 @@
 //!   to (Orders.zig)
 //! - shades: `Body` + `Shade` + `Health` + `Lifetime`, and a `Route` while they go
 //!   around something (Mobs.zig)
+//! - villagers: what a player has, and a `Villager` (Villagers.zig)
 //! - dropped items: `Item` + `Lifetime` (Items.zig)
 //! - chests: `Chest`, and furnaces: `Furnace`, found by block position (Containers.zig)
 //! - planned blocks: `Planned` + `Clear`, `Place` or both, and a `Blocked` when that
@@ -12,8 +13,8 @@
 //!   climb: `Planned` + `Scaffold`. Found by position (Blueprint.zig)
 //! - in a joined game, the host's shades and dropped items, each with a `Mirrored`
 //!
-//! A view of `Body` alone walks the player and the shades; a shade is told apart by
-//! its `Shade`.
+//! A view of `Body` alone walks the players, the villagers and the shades; a shade is
+//! told apart by its `Shade`, and a villager from a player by its `Villager`.
 
 const ecs = @import("../ecs.zig");
 const Player = @import("../Player.zig");
@@ -30,6 +31,7 @@ pub const Route = @import("Route.zig");
 /// What a player was told to do.
 pub const Orders = @import("Orders.zig");
 pub const Shade = @import("Mobs.zig").Shade;
+pub const Villager = @import("Villagers.zig").Villager;
 pub const Item = @import("Items.zig").Item;
 pub const Chest = Containers.Chest;
 pub const Furnace = Containers.Furnace;
@@ -130,6 +132,7 @@ pub const Registry = ecs.Registry(.{
     Body,
     Route,
     Shade,
+    Villager,
     Health,
     Hunger,
     Lifetime,

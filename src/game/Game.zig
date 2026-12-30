@@ -23,6 +23,7 @@ const Player = @import("../Player.zig");
 const Inventory = @import("Inventory.zig");
 const Items = @import("Items.zig");
 const Mobs = @import("Mobs.zig");
+const Villagers = @import("Villagers.zig");
 const input = @import("input.zig");
 const systems = @import("../game.zig").systems;
 const entities = @import("entities.zig");
@@ -290,10 +291,11 @@ pub fn deinit(self: *Game) void {
     self.blueprint.deinit(self.allocator);
 }
 
-/// Takes away the shades, dropped items, chests and furnaces, leaving the player and the
+/// Takes away the shades, villagers, dropped items, chests and furnaces, leaving the player and the
 /// blueprint.
 pub fn clearEntities(self: *Game) void {
     Mobs.clear(&self.registry);
+    Villagers.clear(&self.registry);
     Items.clear(&self.registry);
     self.containers.clear(&self.registry);
 }
@@ -448,6 +450,7 @@ pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
         var it = self.registry.view(.{ Seat, Body });
         while (it.next()) |e| {
             if (n == max_players) break;
+            if (self.registry.has(entities.Villager, e)) continue;
             targets[n] = .{
                 .body = it.get(Body, e).*,
                 .hostile = it.get(Seat, e).mode == .survival and !self.peaceful,
@@ -484,10 +487,11 @@ pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
 }
 
 /// One fixed step of the world without a player of its own (a dedicated server), or
-/// between the players' steps: `stepEntities`, then `stepMobs`.
+/// between the players' steps: `stepEntities`, `stepMobs`, then the villagers.
 pub fn stepWorld(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
     self.stepEntities(world, dt);
     try self.stepMobs(world, daylight, dt);
+    try Villagers.step(self, world, dt);
 }
 
 /// Adds a player at `at`, in `mode`, with a full health and stomach and nothing
@@ -515,7 +519,7 @@ pub fn removePlayer(self: *Game, e: Entity) void {
 
 /// How many players there are.
 pub fn playerCount(self: *const Game) usize {
-    return self.registry.len(Seat);
+    return self.registry.len(Seat) - Villagers.count(&self.registry);
 }
 
 /// What happened in a `tick`, for the sounds.
@@ -622,6 +626,9 @@ pub fn applyCommands(self: *Game, in: input.TickInput) !Presses {
             player.setFlying(flying);
             self.seat().mining = null;
         },
+        .spawn_villager => if (self.seat().mode == .creative and !self.predicting) {
+            _ = try Villagers.spawn(self, self.body().motion.position);
+        },
     };
     return presses;
 }
@@ -647,6 +654,7 @@ pub fn tick(
     events.picked = stepped.picked > 0;
     events.died = stepped.died;
     try self.stepMobs(world, daylight, dt);
+    try Villagers.step(self, world, dt);
     events.hurt = events.died or self.health().points < health_before;
     try self.act(world, in, presses, dt, &events);
     return events;
@@ -674,6 +682,29 @@ pub fn tickPlayer(
     events.picked = stepped.picked > 0;
     events.died = stepped.died;
     events.hurt = events.died or self.health().points < health_before;
+    try self.act(world, in, presses, dt, &events);
+    return events;
+}
+
+/// One fixed step of the villager `who` with the `in`put made for them (Villagers.zig):
+/// like a player's, but falls don't hurt them, they never hunger, and what lies on the
+/// ground stays there.
+pub fn tickVillager(
+    self: *Game,
+    world: anytype,
+    who: Entity,
+    in: input.TickInput,
+    dt: f64,
+) !TickEvents {
+    const acting = self.player;
+    self.player = who;
+    defer self.player = acting;
+    var events: TickEvents = .{};
+    const presses = try self.applyCommands(in);
+    self.moveBy(world, in, dt);
+    _ = self.body().takeLanding();
+    self.hunger().* = .{ .points = max_hunger };
+    self.health().tick(@floatCast(dt));
     try self.act(world, in, presses, dt, &events);
     return events;
 }

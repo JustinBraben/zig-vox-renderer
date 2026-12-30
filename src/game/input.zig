@@ -63,6 +63,8 @@ pub const Command = union(enum) {
     /// moves up to `count` of `item` from the chest at `cell` into the inventory
     /// (`Game.take`)
     take: Take,
+    /// creative only: a villager where the player stands (`/villager`)
+    spawn_villager,
 
     pub const Tag = std.meta.Tag(Command);
 
@@ -90,6 +92,7 @@ pub const Command = union(enum) {
             .open_inventory,
             .toggle_fly,
             .close_screen,
+            .spawn_villager,
             => {},
             .select_slot => |slot| try out.writeByte(slot),
             .scroll => |dir| try out.writeByte(@bitCast(dir)),
@@ -135,6 +138,7 @@ pub const Command = union(enum) {
             .open_inventory => .open_inventory,
             .toggle_fly => .toggle_fly,
             .close_screen => .close_screen,
+            .spawn_villager => .spawn_villager,
             .select_slot => .{ .select_slot = try in.takeByte() },
             .scroll => .{ .scroll = @bitCast(try in.takeByte()) },
             .set_mode => .{ .set_mode = try readEnum(Mode, try in.takeByte()) },

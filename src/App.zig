@@ -2470,6 +2470,14 @@ pub fn iterate(self: *App) !bool {
         self.physics_time / physics_dt,
         item_light,
     );
+    systems.draw.villagers(
+        &game.registry,
+        &batch,
+        view.position,
+        self.physics_time / physics_dt,
+        item_light,
+        self.skins,
+    );
     if (self.session) |session| session.drawPlayers(&batch, view.position, self.skins, item_light);
     if (self.settings.camera_view != .first and self.in_world and menu.screen != .title) {
         figures.draw(
@@ -3959,6 +3967,7 @@ fn sayFmt(self: *App, comptime fmt: []const u8, args: anytype) void {
 fn submitCommand(self: *App, line: []const u8, travel: bool) void {
     const creative = self.game.seat().mode == .creative;
     self.travel_pending = travel;
+    if (creative and commands.isVillager(line)) return self.queue(.spawn_villager);
     if (self.session) |session| if (!session.isHost()) {
         session.sendCommand(line, creative);
         return;

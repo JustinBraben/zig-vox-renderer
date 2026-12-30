@@ -45,7 +45,7 @@ const skin = @import("../gfx/skin.zig");
 
 comptime {
     // a skin slot for everyone else: every client, and the host
-    std.debug.assert(skin.slot_count >= skin.own_slot + 1 + protocol.max_clients + 1);
+    std.debug.assert(skin.villager_slot >= skin.own_slot + 1 + protocol.max_clients + 1);
 }
 
 const log = std.log.scoped(.net);

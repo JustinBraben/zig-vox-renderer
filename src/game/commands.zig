@@ -4,6 +4,8 @@
 //! - `/locate biome <name>`: the nearest dry land well inside a biome.
 //! - `/tp <x> <z>` lands on the surface there; `/tp <x> <y> <z>` goes exactly there.
 //!   A coordinate of `~` is where you are, `~5` five blocks on from it.
+//! - `/villager`: someone to live where you stand. The player's own game asks for them
+//!   with a `Command`, so this only checks it (`isVillager`).
 //! - `/help`: the commands and the biome names.
 
 const std = @import("std");
@@ -39,6 +41,12 @@ pub const Result = struct {
     }
 };
 
+/// Whether `line` asks for a villager.
+pub fn isVillager(line: []const u8) bool {
+    const word = std.mem.trim(u8, line, " /");
+    return std.ascii.eqlIgnoreCase(word, "villager");
+}
+
 /// Runs `line` for a player whose feet are at `from`.
 pub fn run(terrain: *const Terrain, from: [3]f64, creative: bool, line: []const u8) Result {
     var words = std.mem.tokenizeScalar(u8, std.mem.trim(u8, line, " "), ' ');
@@ -53,7 +61,7 @@ pub fn run(terrain: *const Terrain, from: [3]f64, creative: bool, line: []const 
 }
 
 fn help() Result {
-    var r: Result = .say("Commands: /locate biome <name>, /tp <x> [y] <z>. Biomes:", .{});
+    var r: Result = .say("Commands: /locate biome <name>, /tp <x> [y] <z>, /villager. Biomes:", .{});
     appendBiomeNames(&r);
     return r;
 }

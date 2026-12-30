@@ -105,6 +105,12 @@ last: ?Pos = null,
 pause: f64 = 0,
 /// how the first order is going
 current: Current = .{},
+/// most blocks one search for a way looks at
+search_limit: usize = pathfind.default_limit,
+/// whether `step` may search for a way; if not, whoever needs one waits. And whether the
+/// last one did
+may_search: bool = true,
+searched: bool = false,
 
 const Current = struct {
     /// once the player is as close as they get, whether that is where they were going
@@ -258,7 +264,9 @@ fn approach(
     if ((route.mode == .fly) != player.flying) route.* = .init(player, goal);
     var next = route.follow(world, player, dt);
     if (next == .search) {
-        try route.search(&game.finder, game.allocator, world, player, pathfind.default_limit);
+        if (!self.may_search) return true;
+        self.searched = true;
+        try route.search(&game.finder, game.allocator, world, player, self.search_limit);
         next = route.follow(world, player, dt);
     }
     switch (next) {
@@ -450,7 +458,7 @@ fn isStill(player: *const Player) bool {
 }
 
 /// Where the eye will be once a step of `dt` has moved it, for looking from there.
-fn eyeAfter(player: *const Player, dt: f64) Pos {
+pub fn eyeAfter(player: *const Player, dt: f64) Pos {
     return player.eye(1) + player.motion.velocity * @as(Pos, @splat(dt));
 }
 
