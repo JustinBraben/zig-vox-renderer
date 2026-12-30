@@ -25,6 +25,8 @@ const Difficulty = @import("Game.zig").Difficulty;
 const SlotRef = @import("Game.zig").SlotRef;
 const Inventory = @import("Inventory.zig");
 const ItemId = @import("item.zig").ItemId;
+const Entity = @import("entities.zig").Entity;
+const Job = @import("Villagers.zig").Job;
 
 /// A one-off action, done on the step it lands on.
 pub const Command = union(enum) {
@@ -65,12 +67,20 @@ pub const Command = union(enum) {
     take: Take,
     /// creative only: a villager where the player stands (`/villager`)
     spawn_villager,
+    /// moves all of `item` from the inventory into the chest at `cell` (`Game.store`)
+    store: Store,
+    /// what a villager of a settlement does from now on
+    set_job: SetJob,
 
     pub const Tag = std.meta.Tag(Command);
 
     pub const Build = struct { cell: [3]i32, item: ItemId };
 
     pub const Take = struct { cell: [3]i32, item: ItemId, count: u16 };
+
+    pub const Store = struct { cell: [3]i32, item: ItemId };
+
+    pub const SetJob = struct { villager: Entity, job: Job };
 
     pub const Click = struct {
         slot: SlotRef,
@@ -123,6 +133,14 @@ pub const Command = union(enum) {
                 for (take.cell) |v| try out.writeInt(i32, v, .little);
                 try out.writeInt(u16, @backingInt(take.item), .little);
                 try out.writeInt(u16, take.count, .little);
+            },
+            .store => |store| {
+                for (store.cell) |v| try out.writeInt(i32, v, .little);
+                try out.writeInt(u16, @backingInt(store.item), .little);
+            },
+            .set_job => |set| {
+                try out.writeInt(u32, @bitCast(set.villager), .little);
+                try out.writeByte(@backingInt(set.job));
             },
         }
     }
@@ -204,6 +222,22 @@ pub const Command = union(enum) {
                     .count = try in.takeInt(u16, .little),
                 } };
             },
+            .store => blk: {
+                var cell: [3]i32 = undefined;
+                for (&cell) |*v| {
+                    v.* = try in.takeInt(i32, .little);
+                    // blocks next to it are looked at too, which must not overflow
+                    if (@abs(v.*) > 1 << 30) return error.BadCommand;
+                }
+                break :blk .{ .store = .{
+                    .cell = cell,
+                    .item = try readEnum(ItemId, try in.takeInt(u16, .little)),
+                } };
+            },
+            .set_job => .{ .set_job = .{
+                .villager = @bitCast(try in.takeInt(u32, .little)),
+                .job = try readEnum(Job, try in.takeByte()),
+            } },
         };
     }
 
@@ -351,8 +385,8 @@ pub const Recording = struct {
     /// version 1 had a byte for every command's payload, and no step kinds; version 2 no
     /// step areas; version 3 no `build` command; before version 5, shades went straight
     /// at the player; version 5 no `take` command; before version 7, a chest stayed open
-    /// however far the player went
-    pub const version = 7;
+    /// however far the player went; before version 8, no homes stood in the terrain
+    pub const version = 8;
 
     /// the world the input was played in
     seed: u64,
@@ -523,6 +557,8 @@ test "recorded steps read back the same" {
     _ = b.add(.{ .set_slot = .{ .slot = 8, .item = .coal } });
     _ = b.add(.{ .click_slot = .{ .slot = .{ .armor = 3 }, .button = .left, .shift = false } });
     _ = b.add(.{ .build = .{ .cell = .{ -70000, 12, 9 }, .item = .planks } });
+    _ = a.add(.{ .store = .{ .cell = .{ 5, -12, 9 }, .item = .glass } });
+    _ = a.add(.{ .set_job = .{ .villager = .{ .index = 77, .version = 3 }, .job = .builder } });
     var buf: [4 * TickInput.max_size]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buf);
     try header.writeHeader(&out);

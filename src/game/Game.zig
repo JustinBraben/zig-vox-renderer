@@ -584,6 +584,9 @@ pub const Presses = struct {
     /// what to take out of chests (`take`)
     takes: [input.TickInput.max_commands]input.Command.Take = undefined,
     take_count: usize = 0,
+    /// what to put into chests (`store`)
+    stores: [input.TickInput.max_commands]input.Command.Store = undefined,
+    store_count: usize = 0,
     /// the open screen was closed
     closed_screen: bool = false,
 };
@@ -610,6 +613,10 @@ pub fn applyCommands(self: *Game, in: input.TickInput) !Presses {
         .take => |what| {
             presses.takes[presses.take_count] = what;
             presses.take_count += 1;
+        },
+        .store => |what| {
+            presses.stores[presses.store_count] = what;
+            presses.store_count += 1;
         },
         .select_slot => |slot| if (slot < Inventory.hotbar) {
             self.seat().inventory.selected = slot;
@@ -642,6 +649,7 @@ pub fn applyCommands(self: *Game, in: input.TickInput) !Presses {
         .spawn_villager => if (self.seat().mode == .creative and !self.predicting) {
             _ = try Villagers.spawn(self, self.body().motion.position);
         },
+        .set_job => |set| if (!self.predicting) Villagers.setJob(self, set.villager, set.job),
     };
     return presses;
 }
@@ -818,6 +826,7 @@ fn act(
     for (presses.takes[0..presses.take_count]) |t| {
         if (self.take(world, t.cell, t.item, t.count) > 0) events.picked = true;
     }
+    for (presses.stores[0..presses.store_count]) |s| _ = self.store(world, s.cell, s.item);
     if (pick_target) if (target) |hit| self.pick(hit);
     if (throw_held) try self.throwHeld(forward);
 }
@@ -1136,6 +1145,19 @@ pub const BuildCheck = enum {
 pub fn checkBuild(self: *const Game, world: anytype, cell: [3]i32, what: ItemId) BuildCheck {
     const id = what.block() orelse return .no_item;
     if (self.seatConst().inventory.countOf(what) == 0) return .no_item;
+    switch (roomFor(world, cell, id)) {
+        .ok => {},
+        else => |no| return no,
+    }
+    const player = self.bodyConst();
+    if (cellDistance(player.eye(1), cell) > block_reach) return .too_far;
+    if (id.isSolid() and self.anyoneIn(cell)) return .in_player;
+    return .ok;
+}
+
+/// The part of `checkBuild` that is about the world: whether the block `id` could go at
+/// `cell` whoever placed it, `.too_far` where the world isn't loaded.
+pub fn roomFor(world: anytype, cell: [3]i32, id: BlockId) BuildCheck {
     const there = world.getBlock(cell[0], cell[1], cell[2]) orelse return .too_far;
     // like air, water, grass and flowers make way
     if (there != .air and there != .water and !there.isPlant()) return .occupied;
@@ -1152,9 +1174,6 @@ pub fn checkBuild(self: *const Game, world: anytype, cell: [3]i32, what: ItemId)
         const next = world.getBlock(cell[0] + d[0], cell[1] + d[1], cell[2] + d[2]) orelse continue;
         if (next.isSolid()) break;
     } else return .no_support;
-    const player = self.bodyConst();
-    if (cellDistance(player.eye(1), cell) > block_reach) return .too_far;
-    if (id.isSolid() and self.anyoneIn(cell)) return .in_player;
     return .ok;
 }
 
@@ -1200,6 +1219,25 @@ pub fn take(self: *Game, world: anytype, cell: [3]i32, what: ItemId, count: u32)
         if (moved < stack.count or left == 0) break;
     }
     return count - left;
+}
+
+/// Moves all of `what` that the player carries into the chest at `cell`, as many as fit,
+/// if they reach it. Returns how many.
+pub fn store(self: *Game, world: anytype, cell: [3]i32, what: ItemId) u32 {
+    if (world.getBlock(cell[0], cell[1], cell[2]) != .chest) return 0;
+    if (cellDistance(self.bodyConst().eye(1), cell) > block_reach) return 0;
+    const entity = self.containers.get(cell) orelse return 0;
+    const chest = self.registry.tryGet(Containers.Chest, entity) orelse return 0;
+    var moved: u32 = 0;
+    for (&self.seat().inventory.slots) |*slot| {
+        if (slot.count == 0 or slot.item != what) continue;
+        const left = Inventory.addTo(chest.slots[0..], slot.*);
+        moved += slot.count - left;
+        slot.count = left;
+        if (left > 0) break;
+        slot.* = .{};
+    }
+    return moved;
 }
 
 /// The block to outline for `use` at `hit`: where the held block would go, or `hit`'s

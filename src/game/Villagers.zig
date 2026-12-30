@@ -31,6 +31,8 @@ const Hunger = entities.Hunger;
 const Seat = entities.Seat;
 const Orders = entities.Orders;
 const Settlements = @import("Settlements.zig");
+const Builder = @import("Builder.zig");
+const ItemId = @import("item.zig").ItemId;
 const Terrain = @import("../world.zig").Terrain;
 const Inventory = @import("Inventory.zig");
 const Containers = @import("Containers.zig");
@@ -68,7 +70,18 @@ const names = [_][]const u8{
 };
 
 /// What a villager does for their settlement.
-pub const Job = enum(u8) { idle };
+pub const Job = enum(u8) {
+    idle,
+    /// builds what is planned on its land (Builder.zig)
+    builder,
+
+    pub fn next(self: Job) Job {
+        return switch (self) {
+            .idle => .builder,
+            .builder => .idle,
+        };
+    }
+};
 
 /// What came of a player talking to a villager, to say on screen.
 pub const Talk = enum(u8) {
@@ -107,6 +120,8 @@ pub const Villager = struct {
     following: bool = false,
     leader: ?Entity = null,
     job: Job = .idle,
+    /// what they can't go on without, when storage has none
+    lacks: ?ItemId = null,
     /// degrees, as the camera's
     yaw: f32 = 0,
     pitch: f32 = 0,
@@ -128,6 +143,7 @@ pub const Villager = struct {
         if (self.following) return "On the way";
         return switch (self.job) {
             .idle => "Idle",
+            .builder => "Builder",
         };
     }
 };
@@ -175,6 +191,19 @@ pub fn talk(game: *Game, e: Entity) !Talk {
     own.leader = game.player;
     registry.get(Orders, e).clearFor(registry, e);
     return .joins;
+}
+
+/// Gives the villager `e` another job, if they live in a settlement and are there.
+pub fn setJob(game: *Game, e: Entity, job: Job) void {
+    const registry = &game.registry;
+    // a joined player may ask for one who is gone
+    if (!registry.valid(e)) return;
+    const own = registry.tryGet(Villager, e) orelse return;
+    if (own.home == null or own.following or own.job == job) return;
+    own.job = job;
+    own.lacks = null;
+    own.rest = 0;
+    registry.get(Orders, e).clearFor(registry, e);
 }
 
 /// Brings wanderers to the homes of `terrain` that players are near, and takes away those
@@ -258,6 +287,7 @@ pub fn step(game: *Game, world: anytype, dt: f64) !void {
             try stepWilds(game, world, terrain);
         }
     }
+    Builder.tickSkipped(&game.registry, @floatCast(dt));
     var searched = false;
     var it = game.registry.view(.{ Villager, Body });
     while (it.next()) |e| {
@@ -303,6 +333,7 @@ fn checkHome(game: *Game, e: Entity) void {
     if (game.settlements.at(registry, home) == null) {
         own.home = null;
         own.job = .idle;
+        own.lacks = null;
         own.anchor = feet;
     } else if (!own.following or !Settlements.covers(home, feet)) {
         return;
@@ -354,7 +385,10 @@ fn stepOne(game: *Game, world: anytype, e: Entity, searched: *bool, dt: f64) !vo
         follow(game, world, e);
     } else if (orders.len == 0) {
         own.rest -= seconds;
-        if (own.rest <= 0) {
+        const work = if (own.rest <= 0 and own.job == .builder) try Builder.next(game, world, own.home.?) else null;
+        if (work) |order| {
+            _ = orders.add(order);
+        } else if (own.rest <= 0) {
             const random = game.rng.random();
             own.rest = rest_min + random.float(f32) * (rest_max - rest_min);
             if (wanderTo(game, world, own.anchor)) |cell| _ = orders.add(.{ .walk = cell });
@@ -365,6 +399,7 @@ fn stepOne(game: *Game, world: anytype, e: Entity, searched: *bool, dt: f64) !vo
     orders.searched = false;
     const next = try orders.step(world, game, dt);
     if (orders.searched) searched.* = true;
+    if (next.ended) |was| if (own.job == .builder) try Builder.ended(game, world, was);
 
     const body = game.bodyConst();
     const level: math.Vec3 = .{ next.heading[0], 0, next.heading[2] };

@@ -1256,7 +1256,7 @@ fn orbitWalk(self: *App) void {
 fn orbitUse(self: *App) void {
     const shift = modHeld(c.SDL_KMOD_SHIFT);
     if (self.orbit.mode == .blueprint) return self.startDrag();
-    if (self.orbit.mode == .settlement) return;
+    if (self.orbit.mode == .settlement) return self.switchJob();
     if (shift) switch (self.orbit.mode) {
         .normal => if (self.pointed().hit) |hit| self.order(.{ .dig = hit.block }),
         .build => {
@@ -1270,6 +1270,35 @@ fn orbitUse(self: *App) void {
         if (self.orbit.leftClick()) |command| self.queue(command);
         self.breaking = self.orbit.mode == .normal;
     }
+}
+
+/// The villager the mouse points at.
+fn pointedVillager(self: *const App) ?Entity {
+    const from = self.view.position;
+    const dir = self.mouseRay();
+    const hit = raycast.cast(self.seenWorld(), from, dir, Orbit.pick_reach);
+    const who = self.game.villagerAt(from, dir, if (hit) |found| found.distance else Orbit.pick_reach) orelse
+        return null;
+    return who.entity;
+}
+
+/// A press in settlement mode: the villager pointed at goes on to the next job.
+fn switchJob(self: *App) void {
+    const who = self.pointedVillager() orelse return;
+    const own = self.game.registry.get(Villager, who);
+    var buf: [96]u8 = undefined;
+    const text = if (own.home == null)
+        std.fmt.bufPrint(&buf, "{s} lives in no settlement: give them food to come along", .{own.name()})
+    else if (own.following)
+        std.fmt.bufPrint(&buf, "{s} isn't home yet", .{own.name()})
+    else switch (own.job.next()) {
+        .idle => std.fmt.bufPrint(&buf, "{s} takes a break", .{own.name()}),
+        .builder => std.fmt.bufPrint(&buf, "{s} builds what's planned in the settlement", .{own.name()}),
+    };
+    self.command_line.say(text catch return, self.backend.nanoTime());
+    // replays know nothing of the plan they would build
+    if (self.input_log != null or own.home == null or own.following) return;
+    self.queue(.{ .set_job = .{ .villager = who, .job = own.job.next() } });
 }
 
 /// The left button (or the break key) is up again in the third-person camera.
@@ -1739,7 +1768,7 @@ fn drawOrders(self: *const App, batch: *sprites.Batch, now_ns: i128) OrderMarks 
 
     const first = batch.len;
     for (orders, 0..) |next, i| switch (next) {
-        .walk, .take, .rise => {},
+        .walk, .take, .store, .rise => {},
         .dig => |cell| {
             const strength = markers.strength(self.game.ordersConst().digsBefore(i));
             self.markDig(batch, cell, strength);
@@ -3751,7 +3780,7 @@ fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
             .place => |p| p.planned,
             .dig => |cell| self.game.blueprint.building and
                 self.game.blueprint.clears(&self.game.registry, cell),
-            .take, .rise => true,
+            .take, .store, .rise => true,
             .walk => false,
         };
         if (!planned_too) told += 1;
@@ -4003,7 +4032,14 @@ fn drawSettlementHud(
             const own = it.get(Villager, who);
             if (n == lines.len) break;
             if (!own.livesAt(registry.storageConst(Settlements.Settlement).getConst(e).?.cell)) continue;
-            lines[n] = .{ .keys = own.name(), .does = own.doing() };
+            lines[n] = .{ .keys = own.name(), .does = if (own.lacks) |item|
+                std.fmt.allocPrint(
+                    text.allocator(),
+                    "{s}, needs {s}",
+                    .{ own.doing(), item.displayName() },
+                ) catch own.doing()
+            else
+                own.doing() };
             n += 1;
         }
         stock = Settlements.stored(registry, &self.game.containers, e, &stock_buf);

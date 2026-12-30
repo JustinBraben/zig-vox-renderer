@@ -34,6 +34,8 @@ pub const Route = @import("Route.zig");
 pub const Orders = @import("Orders.zig");
 pub const Shade = @import("Mobs.zig").Shade;
 pub const Villager = @import("Villagers.zig").Villager;
+pub const Claimed = @import("Builder.zig").Claimed;
+pub const Skipped = @import("Builder.zig").Skipped;
 pub const Settlement = @import("Settlements.zig").Settlement;
 pub const Bed = @import("Settlements.zig").Bed;
 pub const Item = @import("Items.zig").Item;
@@ -151,6 +153,8 @@ pub const Registry = ecs.Registry(.{
     Blocked,
     Scaffold,
     Climbed,
+    Claimed,
+    Skipped,
     Seat,
     Orders,
     Mirrored,
