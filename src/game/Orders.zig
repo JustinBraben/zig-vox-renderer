@@ -15,6 +15,7 @@ const Player = @import("../Player.zig");
 const BlockId = @import("../world.zig").BlockId;
 const Game = @import("Game.zig");
 const Route = @import("Route.zig");
+const entities = @import("entities.zig");
 const pathfind = @import("pathfind.zig");
 const ItemId = @import("item.zig").ItemId;
 const Command = @import("input.zig").Command;
@@ -148,6 +149,19 @@ pub fn clear(self: *Orders, game: *Game) void {
     self.last = null;
     self.pause = 0;
     self.current = .{};
+}
+
+/// `clear`, for the orders of `e`, who isn't the player acted for: they let go of the
+/// break button at once.
+pub fn clearFor(self: *Orders, registry: *entities.Registry, e: entities.Entity) void {
+    _ = registry.remove(Route, e);
+    self.len = 0;
+    self.last = null;
+    self.pause = 0;
+    self.current = .{};
+    const seat = registry.get(Game.Seat, e);
+    seat.break_held = false;
+    seat.mining = null;
 }
 
 /// Whether the break button is held for these orders now.

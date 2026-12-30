@@ -18,6 +18,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const BlockId = @import("../world.zig").BlockId;
 const raycast = @import("../world.zig").raycast;
+const Terrain = @import("../world.zig").Terrain;
 const math = @import("../math.zig");
 const Player = @import("../Player.zig");
 const Inventory = @import("Inventory.zig");
@@ -205,6 +206,10 @@ finder: Finder = .{},
 containers: Containers = .{},
 /// the settlements and their beds, by the blocks they are
 settlements: Settlements = .{},
+/// the world's terrain, whose homes wanderers live in (Villagers.zig); null for none
+terrain: ?Terrain = null,
+/// seconds before homes are looked for again
+home_timer: f64 = 0,
 /// what is planned to be built; planning and building it only makes orders (Orders.zig)
 blueprint: Blueprint = .{},
 /// where players come back after dying
@@ -544,10 +549,13 @@ pub const TickEvents = struct {
     ate: bool = false,
     /// the open screen was closed (`close_screen`)
     closed_screen: bool = false,
+    /// what a villager said
+    talk: Villagers.Talk = .none,
 
     /// Adds what also happened in `other`, for the steps of one frame.
     pub fn add(self: *TickEvents, other: TickEvents) void {
         self.picked = self.picked or other.picked;
+        if (other.talk != .none) self.talk = other.talk;
         self.hurt = self.hurt or other.hurt;
         self.died = self.died or other.died;
         self.hit = self.hit or other.hit;
@@ -793,7 +801,13 @@ fn act(
         }
     }
     events.dug = try self.dig(world, target, self.seat().break_held, clicked, @floatCast(dt));
-    if (use_held and !events.dug) {
+    const villager = if (use_held)
+        self.villagerAt(eye, forward, if (target) |hit| hit.distance else block_reach)
+    else
+        null;
+    if (villager) |who| {
+        events.talk = try Villagers.talk(self, who.entity);
+    } else if (use_held and !events.dug) {
         const fed = .{ self.hunger().points, self.health().points };
         events.placed = try self.use(world, target);
         events.ate = self.hunger().points > fed[0] or self.health().points > fed[1];
@@ -811,6 +825,11 @@ fn act(
 /// The shade the player looks at from `origin` along `dir` (unit length), within `reach`.
 pub fn mobAt(self: *const Game, origin: Pos, dir: math.Vec3, reach: f32) ?Mobs.Hit {
     return Mobs.raycast(&self.registry, origin, dir, reach);
+}
+
+/// The villager the player looks at, as `mobAt`.
+pub fn villagerAt(self: *const Game, origin: Pos, dir: math.Vec3, reach: f32) ?Mobs.Hit {
+    return Mobs.raycastKind(&self.registry, entities.Villager, origin, dir, reach);
 }
 
 /// The player hits `shade` with the held item, the way it looks (`forward`):
@@ -1058,6 +1077,11 @@ pub fn place(self: *Game, world: anytype, hit: raycast.Hit) !bool {
         });
         self.seat().opened_at = hit.block;
         return false;
+    }
+    // one that did nothing so far: lost with a damaged save, on another settlement's land
+    // when it was placed, or a bed that came with a wanderer's home
+    if ((hit.id == .hearth or hit.id == .bed) and !self.settlements.map.contains(hit.block)) {
+        try self.settlements.placed(&self.registry, hit.block, hit.id);
     }
     if (std.meta.eql(hit.normal, .{ 0, 0, 0 })) return false;
     const id = (self.seat().inventory.held() orelse return false).block() orelse return false;

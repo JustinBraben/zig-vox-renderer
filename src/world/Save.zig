@@ -22,6 +22,7 @@
 //! entities.dat holds the chests and furnaces, as game/Containers.zig encodes them,
 //! then the dropped items, as game/Items.zig does.
 //! blueprint.dat holds the planned structure, as game/Blueprint.zig encodes it.
+//! settlements.dat holds the settlements and villagers, as game/Settlements.zig does.
 
 const std = @import("std");
 const Io = std.Io;
@@ -415,11 +416,14 @@ pub const Extra = enum {
     entities,
     /// the planned structure (game/Blueprint.zig)
     blueprint,
+    /// the settlements and villagers (game/Settlements.zig)
+    settlements,
 
     fn fileName(self: Extra) []const u8 {
         return switch (self) {
             .entities => "entities.dat",
             .blueprint => "blueprint.dat",
+            .settlements => "settlements.dat",
         };
     }
 
@@ -427,6 +431,7 @@ pub const Extra = enum {
         return switch (self) {
             .entities => "chests, furnaces and dropped items are",
             .blueprint => "the blueprint is",
+            .settlements => "the settlements are",
         };
     }
 };

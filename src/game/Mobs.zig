@@ -451,8 +451,19 @@ pub const Hit = struct {
 /// The nearest shade whose box the ray from `origin` along `dir` (unit length) meets
 /// within `reach`, if any.
 pub fn raycast(registry: *const Registry, origin: Pos, dir: math.Vec3, reach: f32) ?Hit {
+    return raycastKind(registry, Shade, origin, dir, reach);
+}
+
+/// `raycast`, for the bodies with a `Kind`, such as a `Villager`.
+pub fn raycastKind(
+    registry: *const Registry,
+    comptime Kind: type,
+    origin: Pos,
+    dir: math.Vec3,
+    reach: f32,
+) ?Hit {
     var best: ?Hit = null;
-    var it = registry.viewConst(.{ Body, Shade });
+    var it = registry.viewConst(.{ Body, Kind });
     while (it.next()) |e| {
         const p = it.get(Body, e).motion.position;
         const lo = Pos{ p[0] - Player.half_width, p[1], p[2] - Player.half_width };

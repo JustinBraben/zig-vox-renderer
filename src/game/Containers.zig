@@ -257,23 +257,23 @@ pub fn decode(self: *Containers, registry: *Registry, data: []const u8) !usize {
     return r.at;
 }
 
-fn appendInt(allocator: Allocator, out: *std.ArrayList(u8), comptime T: type, value: T) !void {
+pub fn appendInt(allocator: Allocator, out: *std.ArrayList(u8), comptime T: type, value: T) !void {
     var buf: [@sizeOf(T)]u8 = undefined;
     std.mem.writeInt(T, &buf, value, .little);
     try out.appendSlice(allocator, &buf);
 }
 
-const Reader = struct {
+pub const Reader = struct {
     data: []const u8,
     at: usize = 0,
 
-    fn bytes(r: *Reader, n: usize) ![]const u8 {
+    pub fn bytes(r: *Reader, n: usize) ![]const u8 {
         if (r.data.len - r.at < n) return error.EndOfData;
         defer r.at += n;
         return r.data[r.at..][0..n];
     }
 
-    fn int(r: *Reader, comptime T: type) !T {
+    pub fn int(r: *Reader, comptime T: type) !T {
         return std.mem.readInt(T, (try r.bytes(@sizeOf(T)))[0..@sizeOf(T)], .little);
     }
 };

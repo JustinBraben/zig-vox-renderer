@@ -312,6 +312,16 @@ pub fn saveBlueprint(self: *World, data: []const u8) !void {
     try self.save.writeExtra(.blueprint, data);
 }
 
+/// The settlements and villagers as saved with the world (game/Settlements.zig), if they
+/// were. Free the result with `allocator`.
+pub fn savedSettlements(self: *World, allocator: Allocator) ?[]u8 {
+    return self.save.readExtra(allocator, .settlements);
+}
+
+pub fn saveSettlements(self: *World, data: []const u8) !void {
+    try self.save.writeExtra(.settlements, data);
+}
+
 pub fn startWorkers(self: *World, count: usize) void {
     self.pool.start(count);
     self.stats.workers = @intCast(self.pool.workers);

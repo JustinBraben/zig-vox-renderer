@@ -1117,6 +1117,11 @@ fn pointed(self: *const App) Pointed {
         .point = from + @as(@Vector(3, f64), @floatCast(math.scale(dir, mob.distance))),
         .hit = null,
     };
+    // breaking goes past villagers; anything else is with them
+    if (self.orbit.mode != .normal) if (self.game.villagerAt(from, dir, block_distance)) |who| return .{
+        .point = from + @as(@Vector(3, f64), @floatCast(math.scale(dir, who.distance + 0.2))),
+        .hit = null,
+    };
     var point = from + @as(@Vector(3, f64), @floatCast(math.scale(dir, block_distance)));
     // a little inside, so looking at it from elsewhere hits the block
     if (hit) |found| inline for (0..3) |i| {
@@ -2262,6 +2267,8 @@ pub fn iterate(self: *App) !bool {
         };
         self.actions.drainInto(&tick);
         const daylight = settings.daylight();
+        // replays know nothing of the wanderers that live in the terrain
+        if (self.input_log != null) game.terrain = null;
         // the step sees only the area around the player, and waits (applying only the
         // commands) until all of it is loaded; but the benchmark flies on regardless,
         // unless its input is recorded
@@ -2300,6 +2307,8 @@ pub fn iterate(self: *App) !bool {
     if (events.dug) self.sounds.playDig();
     if (events.placed) self.sounds.play(.place);
     if (events.ate) self.sounds.play(.eat);
+    if (events.talk.text()) |text| self.command_line.say(text, self.backend.nanoTime());
+    if (events.talk == .joins) self.sounds.play(.eat);
     // while paused, no step runs, but what the menus and the debug window queued still
     // happens now (recorded as a step of commands only)
     if (!running and self.actions.len > 0) {
@@ -3383,6 +3392,7 @@ fn saveGame(
         .random = game.randomState(),
     }) catch |err| log.err("saving the player failed: {t}", .{err});
     saveBlueprint(world, game) catch |err| log.err("saving the blueprint failed: {t}", .{err});
+    saveSettlements(world, game) catch |err| log.err("saving the settlements failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
     defer entities.deinit(game.allocator);
     game.encodeEntities(&entities) catch |err| {
@@ -3400,6 +3410,23 @@ fn saveBlueprint(world: *World, game: *const Game) !void {
     defer data.deinit(game.allocator);
     try game.blueprint.encode(&game.registry, &data);
     try world.saveBlueprint(data.items);
+}
+
+fn saveSettlements(world: *World, game: *const Game) !void {
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(game.allocator);
+    try game.settlements.encode(&game.registry, game.allocator, &data);
+    try world.saveSettlements(data.items);
+}
+
+/// The world's saved settlements and villagers, or none.
+fn restoreSettlements(world: *World, game: *Game) void {
+    game.terrain = world.terrain;
+    const data = world.savedSettlements(game.allocator) orelse return;
+    defer game.allocator.free(data);
+    game.settlements.decode(&game.registry, data) catch |err| {
+        log.err("settlements.dat is damaged ({t}); some settlements or villagers are lost", .{err});
+    };
 }
 
 /// The world's saved blueprint, or an empty one.
@@ -3444,6 +3471,7 @@ fn restorePlayer(
     game.seat().container = null;
     game.health().hurt_timer = 0;
     restoreEntities(world, game);
+    restoreSettlements(world, game);
     // shades are gone, so the player's body stays put from here on
     const player = game.body();
     const saved = world.savedPlayer() orelse {

@@ -6,6 +6,11 @@
 //! A settlement and a bed are entities (entities.zig), found by the block they are. A
 //! hearth placed on another settlement's land founds nothing, but the land of two may
 //! overlap; what's on both belongs to the nearer hearth.
+//!
+//! Kept with the world in settlements.dat, little endian: "VOXT", u32 version, u32 count
+//! of hearths, then i32 x, y, z of each; the beds the same; u32 count of homes left empty,
+//! then i32 x, z of each in the home grid; and u32 count of villagers, each as
+//! Villagers.zig encodes them. Wanderers still in their homes aren't saved.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -17,6 +22,9 @@ const entities = @import("entities.zig");
 const Entity = entities.Entity;
 const Registry = entities.Registry;
 const Villager = entities.Villager;
+const Villagers = @import("Villagers.zig");
+const appendInt = Containers.appendInt;
+const Reader = Containers.Reader;
 
 const Settlements = @This();
 
@@ -33,15 +41,19 @@ pub const Bed = struct { cell: [3]i32 };
 
 /// the entity of each settlement and bed, by its block
 map: std.AutoHashMapUnmanaged([3]i32, Entity) = .empty,
+/// the homes whose wanderer lives in a settlement now, or did (`Terrain.Home.cell`)
+left: std.AutoHashMapUnmanaged([2]i32, void) = .empty,
 
 pub fn deinit(self: *Settlements, allocator: Allocator) void {
     self.map.deinit(allocator);
+    self.left.deinit(allocator);
 }
 
 pub fn clear(self: *Settlements, registry: *Registry) void {
     var it = self.map.valueIterator();
     while (it.next()) |e| registry.destroy(e.*);
     self.map.clearRetainingCapacity();
+    self.left.clearRetainingCapacity();
 }
 
 /// The block `id` was placed at `cell`: founds a settlement or adds a bed, if it's one.
@@ -189,6 +201,48 @@ pub fn stored(
         }
     }.more);
     return buf[0..n];
+}
+
+const magic = "VOXT";
+const version = 1;
+
+pub fn encode(
+    self: *const Settlements,
+    registry: *const Registry,
+    allocator: Allocator,
+    out: *std.ArrayList(u8),
+) !void {
+    try out.appendSlice(allocator, magic);
+    try appendInt(allocator, out, u32, version);
+    inline for (.{ Settlement, Bed }) |Kind| {
+        const all = registry.storageConst(Kind).values.items;
+        try appendInt(allocator, out, u32, @intCast(all.len));
+        for (all) |one| for (one.cell) |v| try appendInt(allocator, out, i32, v);
+    }
+    try appendInt(allocator, out, u32, self.left.count());
+    var it = self.left.keyIterator();
+    while (it.next()) |home| for (home) |v| try appendInt(allocator, out, i32, v);
+    try Villagers.encode(registry, allocator, out);
+}
+
+/// Replaces the settlements and the villagers with those in `data` (from `encode`). On
+/// error, what was read so far is kept.
+pub fn decode(self: *Settlements, registry: *Registry, data: []const u8) !void {
+    self.clear(registry);
+    Villagers.clear(registry);
+    var r: Reader = .{ .data = data };
+    if (!std.mem.eql(u8, try r.bytes(magic.len), magic)) return error.BadMagic;
+    if (try r.int(u32) != version) return error.UnsupportedVersion;
+    inline for (.{ Settlement, Bed }) |Kind| {
+        for (0..try r.int(u32)) |_| {
+            const cell = [3]i32{ try r.int(i32), try r.int(i32), try r.int(i32) };
+            if (!self.map.contains(cell)) try self.add(registry, Kind, cell);
+        }
+    }
+    for (0..try r.int(u32)) |_| {
+        try self.left.put(registry.allocator, .{ try r.int(i32), try r.int(i32) }, {});
+    }
+    try Villagers.decode(registry, &r);
 }
 
 const testing = std.testing;
