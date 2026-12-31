@@ -2,8 +2,11 @@
 //! single-player or when hosting, the host for a player who joined it. Creative only.
 //!
 //! - `/locate biome <name>`: the nearest dry land well inside a biome.
+//! - `/locate home`: the nearest home of a wanderer (Villagers.zig).
 //! - `/tp <x> <z>` lands on the surface there; `/tp <x> <y> <z>` goes exactly there.
 //!   A coordinate of `~` is where you are, `~5` five blocks on from it.
+//! - `/villager`: someone to live where you stand. The player's own game asks for them
+//!   with a `Command`, so this only checks it (`isVillager`).
 //! - `/help`: the commands and the biome names.
 
 const std = @import("std");
@@ -39,6 +42,12 @@ pub const Result = struct {
     }
 };
 
+/// Whether `line` asks for a villager.
+pub fn isVillager(line: []const u8) bool {
+    const word = std.mem.trim(u8, line, " /");
+    return std.ascii.eqlIgnoreCase(word, "villager");
+}
+
 /// Runs `line` for a player whose feet are at `from`.
 pub fn run(terrain: *const Terrain, from: [3]f64, creative: bool, line: []const u8) Result {
     var words = std.mem.tokenizeScalar(u8, std.mem.trim(u8, line, " "), ' ');
@@ -53,7 +62,7 @@ pub fn run(terrain: *const Terrain, from: [3]f64, creative: bool, line: []const 
 }
 
 fn help() Result {
-    var r: Result = .say("Commands: /locate biome <name>, /tp <x> [y] <z>. Biomes:", .{});
+    var r: Result = .say("Commands: /locate biome <name>, /locate home, /tp <x> [y] <z>, /villager. Biomes:", .{});
     appendBiomeNames(&r);
     return r;
 }
@@ -73,8 +82,17 @@ fn appendBiomeNames(r: *Result) void {
 
 fn locate(terrain: *const Terrain, from: [3]f64, words: anytype) Result {
     const kind = words.next() orelse "";
-    if (!std.ascii.eqlIgnoreCase(kind, "biome")) return .say("Usage: /locate biome <name>", .{});
-    const typed = words.next() orelse return .say("Usage: /locate biome <name>", .{});
+    const usage: Result = .say("Usage: /locate biome <name> or /locate home", .{});
+    const fx: i32 = @intFromFloat(@floor(from[0]));
+    const fz: i32 = @intFromFloat(@floor(from[2]));
+    if (std.ascii.eqlIgnoreCase(kind, "home")) {
+        const home = terrain.findHome(fx, fz, locate_radius) orelse
+            return .say("No home within {d} blocks.", .{locate_radius});
+        const at = home.outside();
+        return found("home", fx, fz, at[0], at[1] - 1, at[2]);
+    }
+    if (!std.ascii.eqlIgnoreCase(kind, "biome")) return usage;
+    const typed = words.next() orelse return usage;
     const target = Terrain.biomeByName(typed) orelse {
         var r: Result = .say("No biome {s}. Biomes:", .{typed});
         appendBiomeNames(&r);
@@ -84,11 +102,14 @@ fn locate(terrain: *const Terrain, from: [3]f64, words: anytype) Result {
         .base => |id| Terrain.biome_names[@backingInt(id)],
         .relief => |i| Terrain.biome_names[Terrain.biome.base.len + i],
     };
-    const fx: i32 = @intFromFloat(@floor(from[0]));
-    const fz: i32 = @intFromFloat(@floor(from[2]));
     const at = terrain.findBiome(fx, fz, target, locate_radius) orelse
         return .say("No {s} within {d} blocks.", .{ name, locate_radius });
     const x, const h, const z = terrain.spawnColumn(at[0], at[1]);
+    return found(name, fx, fz, x, h, z);
+}
+
+/// Says that the nearest `name` to (fx, fz) is at (x, z), on ground `h` high.
+fn found(name: []const u8, fx: i32, fz: i32, x: i32, h: i32, z: i32) Result {
     const dx: f64 = @floatFromInt(x - fx);
     const dz: f64 = @floatFromInt(z - fz);
     var r: Result = .say("Nearest {s}: {d} {d} {d}, {d:.0} blocks away", .{
@@ -186,6 +207,25 @@ test "commands need creative mode" {
     // help is for everyone
     const help_text = run(&terrain, .{ 0, 40, 0 }, false, "/help").text();
     try testing.expect(std.mem.indexOf(u8, help_text, "tropical_coast") != null);
+}
+
+test "locate finds the nearest home" {
+    const terrain: Terrain = .{ .seed = 7 };
+    const r = run(&terrain, .{ 300, 40, -200 }, true, "/locate home");
+    const at = r.found.?;
+    const near = terrain.findHome(300, -200, locate_radius).?;
+    try testing.expectEqual(near.outside()[0], @as(i32, @intFromFloat(@floor(at[0]))));
+    // none of the cells around is nearer
+    var cz: i32 = -8;
+    while (cz < 8) : (cz += 1) {
+        var cx: i32 = -8;
+        while (cx < 8) : (cx += 1) {
+            const other = terrain.homeIn(.{ cx, cz }) orelse continue;
+            const a = [2]i64{ near.x - 300, near.z + 200 };
+            const b = [2]i64{ other.x - 300, other.z + 200 };
+            try testing.expect(a[0] * a[0] + a[1] * a[1] <= b[0] * b[0] + b[1] * b[1]);
+        }
+    }
 }
 
 test "locate finds a biome by any name that fits it" {

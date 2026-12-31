@@ -1,13 +1,16 @@
 //! Draws the entities (entities.zig) as boxes and icons in a sprite batch: the dropped
-//! items (Items.zig) and the shades (Mobs.zig). These only read the registry.
+//! items (Items.zig), the shades (Mobs.zig) and the villagers (Villagers.zig). These only read the registry.
 
 const std = @import("std");
 const math = @import("../../math.zig");
+const figures = @import("../../net/figures.zig");
+const skin = @import("../../gfx/skin.zig");
 const sprites = @import("../../gfx.zig").sprites;
 const entities = @import("../entities.zig");
 const Registry = entities.Registry;
 const Body = entities.Body;
 const Shade = entities.Shade;
+const Villager = entities.Villager;
 const Health = entities.Health;
 const Item = entities.Item;
 const Lifetime = entities.Lifetime;
@@ -125,6 +128,34 @@ pub fn shades(
                 @splat(eye_color),
             );
         }
+    }
+}
+
+/// Adds the villagers to `batch` as `shades` does, in the clothes `library` has for them.
+pub fn villagers(
+    registry: *const Registry,
+    batch: *sprites.Batch,
+    camera: Pos,
+    alpha: f64,
+    light: anytype,
+    library: *const skin.Library,
+) void {
+    var it = registry.viewConst(.{ Body, Villager });
+    while (it.next()) |e| {
+        const own = it.get(Villager, e);
+        const p = it.get(Body, e).motion.interpolated(alpha);
+        const slot = skin.villagerSlot(own.who);
+        figures.draw(
+            batch,
+            .world(@floatCast(p - camera), own.yaw),
+            .{ .pitch = own.pitch, .walk = own.walk },
+            .{
+                .slot = slot,
+                .model = library.skins[slot].model,
+                .shell = &library.shells[slot],
+            },
+            light.at(p + Pos{ 0, 1, 0 }),
+        );
     }
 }
 

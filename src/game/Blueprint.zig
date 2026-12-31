@@ -27,6 +27,7 @@ const BlockId = @import("../world.zig").BlockId;
 const Game = @import("Game.zig");
 const Orders = @import("Orders.zig");
 const Containers = @import("Containers.zig");
+const Builder = @import("Builder.zig");
 const pathfind = @import("pathfind.zig");
 const Player = @import("../Player.zig");
 const ItemId = @import("item.zig").ItemId;
@@ -326,7 +327,8 @@ pub fn toggleBuilding(self: *Blueprint, registry: *Registry) void {
 /// The next block for the player to dig or place. All the digging comes first, from the
 /// top down; then the lowest, then the nearest, of the blocks to place with something to
 /// attach to, or a chest to take it from when it isn't carried. Null when there is none,
-/// which ends the building; what's left is `Blocked`. What is done already is taken off
+/// which ends the building; what's left is `Blocked`, but for what builders are on
+/// (Builder.zig). What is done already is taken off
 /// the plan. On the way up or down on scaffolds, it's what can be done from there, and
 /// what scaffolds are left go last. The plan is that of `game`.
 pub fn next(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order {
@@ -357,7 +359,9 @@ pub fn next(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order {
     if (self.nextScaffold(world, game)) |cell| return .{ .dig = cell };
     self.building = false;
     var left = registry.view(.{Planned});
-    while (left.next()) |e| try block(registry, e);
+    while (left.next()) |e| {
+        if (!Builder.claimedByOther(registry, e, game.player)) try block(registry, e);
+    }
     return null;
 }
 
@@ -376,7 +380,7 @@ fn nextPlace(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order.Place
             _ = self.remove(registry, cell);
             continue;
         }
-        if (registry.has(Blocked, e)) continue;
+        if (registry.has(Blocked, e) or Builder.claimedByOther(registry, e, game.player)) continue;
         // once that is gone
         if (there == .scaffold and registry.has(Scaffold, e)) continue;
         switch (game.checkBuild(world, cell, item)) {
@@ -474,7 +478,7 @@ fn nextClear(self: *Blueprint, world: anytype, game: *Game) !?[3]i32 {
             self.drop(registry, e);
             continue;
         } else if (!clearable(id)) try block(registry, e);
-        if (registry.has(Blocked, e)) continue;
+        if (registry.has(Blocked, e) or Builder.claimedByOther(registry, e, game.player)) continue;
         const distance = levelDistance(pos, cell);
         if (best) |b| {
             if (cell[1] < b[1]) continue;
@@ -548,7 +552,7 @@ fn nextUpHere(
     var scaffold: ?[3]i32 = null;
     var it = registry.view(.{Planned});
     while (it.next()) |e| {
-        if (registry.has(Blocked, e)) continue;
+        if (registry.has(Blocked, e) or Builder.claimedByOther(registry, e, game.player)) continue;
         const cell = it.get(Planned, e).cell;
         if (pathfind.cellDistance(eye, cell) > reach) continue;
         const id = world.getBlock(cell[0], cell[1], cell[2]) orelse continue;
@@ -705,19 +709,19 @@ fn climbTop(
 }
 
 /// Whether a block may be marked to be dug: not what never breaks, nor what holds things.
-fn clearable(id: BlockId) bool {
+pub fn clearable(id: BlockId) bool {
     return id.isTargetable() and id != .bedrock and Containers.Kind.of(id) == null;
 }
 
 /// How far `cell` is from `pos` on the level, squared.
-fn levelDistance(pos: Pos, cell: [3]i32) f64 {
+pub fn levelDistance(pos: Pos, cell: [3]i32) f64 {
     const dx = @as(f64, @floatFromInt(cell[0])) + 0.5 - pos[0];
     const dz = @as(f64, @floatFromInt(cell[2])) + 0.5 - pos[2];
     return dx * dx + dz * dz;
 }
 
 /// Whether the block `a` is placed before `b`: the lower one, then the nearer.
-fn before(a: [3]i32, a_distance: f64, b: [3]i32, b_distance: f64) bool {
+pub fn before(a: [3]i32, a_distance: f64, b: [3]i32, b_distance: f64) bool {
     if (a[1] != b[1]) return a[1] < b[1];
     if (a_distance != b_distance) return a_distance < b_distance;
     return std.mem.lessThan(i32, &a, &b);
@@ -746,6 +750,7 @@ pub fn ended(self: *Blueprint, world: anytype, game: *Game, was: Orders.Step.End
             if (!was.done) return self.failed(world, game, e, was.short);
             self.unplan(registry, p.cell);
         },
+        .store => {},
         .take => |t| if (!was.done) {
             try self.empty.append(registry.allocator, .{ .cell = t.cell, .item = t.item });
         },
@@ -1542,7 +1547,7 @@ test "the ground is cleared from the top down before anything is placed" {
                 digs += 1;
             },
             .place => places += 1,
-            .walk, .take, .rise => unreachable,
+            .walk, .take, .store, .rise => unreachable,
         }
         try plan.ended(&world, &game, done);
     }

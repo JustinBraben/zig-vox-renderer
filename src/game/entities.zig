@@ -1,19 +1,23 @@
 //! The game's entities, all in one registry (ecs.zig) that `Game` owns:
 //!
-//! - players: `Body` + `Health` + `Hunger` + `Seat`, the local one's handle kept by
-//!   `Game` (Game.zig), and
-//!   a `Route` while they go somewhere they were told to (Orders.zig)
+//! - players: `Body` + `Health` + `Hunger` + `Seat` + `Orders`, the local one's handle
+//!   kept by `Game` (Game.zig), and a `Route` while they go somewhere they were told
+//!   to (Orders.zig)
 //! - shades: `Body` + `Shade` + `Health` + `Lifetime`, and a `Route` while they go
 //!   around something (Mobs.zig)
+//! - villagers: what a player has, and a `Villager` (Villagers.zig)
+//! - settlements: `Settlement`, and the beds in them: `Bed`, found by block position
+//!   (Settlements.zig)
 //! - dropped items: `Item` + `Lifetime` (Items.zig)
 //! - chests: `Chest`, and furnaces: `Furnace`, found by block position (Containers.zig)
 //! - planned blocks: `Planned` + `Clear`, `Place` or both, and a `Blocked` when that
 //!   failed or a `Climbed` when the player climbed for it; and the scaffolds they
 //!   climb: `Planned` + `Scaffold`. Found by position (Blueprint.zig)
-//! - in a joined game, the host's shades and dropped items, each with a `Mirrored`
+//! - in a joined game, the host's shades, villagers (`Body` + `Villager`) and dropped
+//!   items, each with a `Mirrored`; and its settlements: `Settlement` + `Told`
 //!
-//! A view of `Body` alone walks the player and the shades; a shade is told apart by
-//! its `Shade`.
+//! A view of `Body` alone walks the players, the villagers and the shades; a shade is
+//! told apart by its `Shade`, and a villager from a player by its `Villager`.
 
 const ecs = @import("../ecs.zig");
 const Player = @import("../Player.zig");
@@ -27,7 +31,15 @@ pub const Entity = ecs.Entity;
 pub const Body = Player;
 /// The way a `Body` is going.
 pub const Route = @import("Route.zig");
+/// What a player was told to do.
+pub const Orders = @import("Orders.zig");
 pub const Shade = @import("Mobs.zig").Shade;
+pub const Villager = @import("Villagers.zig").Villager;
+pub const Claimed = @import("Builder.zig").Claimed;
+pub const Skipped = @import("Builder.zig").Skipped;
+pub const Settlement = @import("Settlements.zig").Settlement;
+pub const Told = @import("Settlements.zig").Told;
+pub const Bed = @import("Settlements.zig").Bed;
 pub const Item = @import("Items.zig").Item;
 pub const Chest = Containers.Chest;
 pub const Furnace = Containers.Furnace;
@@ -40,7 +52,7 @@ pub const Climbed = Blueprint.Climbed;
 /// A player's mode, inventory and open screen (Game.zig).
 pub const Seat = @import("Game.zig").Seat;
 
-/// In a joined game, a shade or dropped item the host has: where it was heard to be, to
+/// In a joined game, a shade, villager or dropped item the host has: where it was heard to be, to
 /// put it where it was a moment ago each frame (net/Session.zig). Nothing else moves it.
 pub const Mirrored = struct {
     /// its entity in the host's game
@@ -128,6 +140,10 @@ pub const Registry = ecs.Registry(.{
     Body,
     Route,
     Shade,
+    Villager,
+    Settlement,
+    Told,
+    Bed,
     Health,
     Hunger,
     Lifetime,
@@ -140,6 +156,9 @@ pub const Registry = ecs.Registry(.{
     Blocked,
     Scaffold,
     Climbed,
+    Claimed,
+    Skipped,
     Seat,
+    Orders,
     Mirrored,
 });

@@ -655,6 +655,40 @@ fn paint(s: *const Style, tile: Tile, x: i32, y: i32) Px {
             if (y >= 8 and y <= 11 and x >= 5 and x <= 26) break :blk .{ .id = 952, .color = p.stone_dark };
             break :blk cobble(s, x, y, classic.tileSeed(.cobblestone));
         },
+        .hearth_side => blk: {
+            // a fire behind an arch of cobblestone
+            const from_middle: i32 = @intCast(@abs(2 * x - (T - 1)));
+            const arch = 9 + @divFloor(from_middle * from_middle, 90);
+            if (from_middle > 19 or y < arch or y > 27) {
+                break :blk cobble(s, x, y, classic.tileSeed(.cobblestone));
+            }
+            break :blk fire(s, x, y);
+        },
+        .hearth_top => blk: {
+            // embers in a ring of stones
+            if (@min(@min(x, T - 1 - x), @min(y, T - 1 - y)) < 7) {
+                break :blk cobble(s, x, y, classic.tileSeed(.cobblestone));
+            }
+            const c = worley(seed, x, y, 4);
+            const lit = hash(seed, c.id, 3) > 0.45;
+            break :blk .{ .id = 990 + cellId(c), .color = if (lit) p.ember else p.furnace_mouth, .bevel = false };
+        },
+        .bed_side => blk: {
+            // a blanket hanging over a wooden frame
+            if (y >= 19) {
+                if (x < 5 or x >= T - 5 or y < 23) break :blk .{ .id = 980, .color = p.bark };
+                break :blk planks(s, x, y);
+            }
+            const hem = y >= 15;
+            break :blk .{ .id = if (hem) 982 else 981, .color = if (hem) p.lamp_glow else blanket(p) };
+        },
+        .bed_top => blk: {
+            // the blanket, turned down below the pillow
+            if (x >= 4 and x < T - 4 and y >= 2 and y < 10) break :blk .{ .id = 984, .color = p.snow };
+            if (y < 12) break :blk .{ .id = 983, .color = p.snow_shade };
+            if (y < 15) break :blk .{ .id = 985, .color = p.lamp_glow };
+            break :blk .{ .id = 981, .color = blanket(p) };
+        },
         .sandstone_side => strata(s, x, y, seed),
         .sandstone_top => slabs(s, x, y, seed),
         .cactus_side => cactusRibs(s, x, y, seed),
@@ -844,6 +878,32 @@ fn extendStalk(out: *[tile_size * tile_size]Rgba, ends: bool) void {
         const at_y = if (ends) std.math.clamp(y, lo, hi) else y;
         out[y * tile_size + x] = from[at_y * tile_size + std.math.clamp(x, lo, hi)];
     };
+}
+
+/// Muted, as other things players make: embers in cloth.
+fn blanket(p: *const Palette) u24 {
+    return mix(p.ember, p.bark, 0.45);
+}
+
+/// Three tongues of flame with a bright heart, over a dark hearth.
+fn fire(s: *const Style, x: i32, y: i32) Px {
+    const p = &s.palette;
+    for ([_][3]i32{ .{ 15, 11, 5 }, .{ 9, 18, 2 }, .{ 22, 16, 2 } }, 0..) |tongue, i| {
+        const cx, const top, const half = tongue;
+        if (y < top) continue;
+        const down = @as(f32, @floatFromInt(y - top)) / @as(f32, @floatFromInt(27 - top));
+        // narrow at the top, widest two thirds down
+        const wide = @as(f32, @floatFromInt(half)) * @sin(@min(down * down * 0.8 + 0.05, 1) * std.math.pi);
+        const off = @abs(@as(f32, @floatFromInt(x - cx)));
+        if (off > @max(wide, 0.6)) continue;
+        const heart = i == 0 and down > 0.5 and off < wide * 0.55;
+        return .{
+            .id = if (heart) 995 else 994,
+            .color = if (heart) p.lamp_glow else p.ember,
+            .bevel = false,
+        };
+    }
+    return .{ .id = 993, .color = p.furnace_mouth, .bevel = false };
 }
 
 /// Poles at the edges, tied to two rails, and a brace across.

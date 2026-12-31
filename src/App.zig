@@ -78,7 +78,11 @@ const Inventory = @import("game.zig").Inventory;
 const Orders = @import("game.zig").Orders;
 const pathfind = @import("game.zig").pathfind;
 const Blueprint = @import("game.zig").Blueprint;
+const Settlements = @import("game.zig").Settlements;
 const ItemId = @import("game.zig").ItemId;
+const Entity = @import("game.zig").entities.Entity;
+const Villager = @import("game.zig").entities.Villager;
+const Mirrored = @import("game.zig").entities.Mirrored;
 const game_input = @import("game.zig").input;
 const net = @import("net.zig");
 const math = @import("math.zig");
@@ -236,9 +240,6 @@ game: Game,
 camera: Camera,
 /// the third-person camera with the free mouse
 orbit: Orbit,
-/// what the player was told to do in it
-orders: Orders,
-/// the structure planned in it, saved with the world
 /// what is being dragged in blueprint mode
 drag: ?Blueprint.Drag,
 /// the shape drags fill
@@ -643,7 +644,7 @@ pub fn init(
     self.in_world = self.worldOnly();
     self.autostart = .none;
     self.orbit = .{};
-    self.orders = .{};
+    self.game.orders().* = .{};
     self.drag = null;
     self.plan_item = null;
     self.plan_shape = .rectangle;
@@ -1117,6 +1118,11 @@ fn pointed(self: *const App) Pointed {
         .point = from + @as(@Vector(3, f64), @floatCast(math.scale(dir, mob.distance))),
         .hit = null,
     };
+    // breaking goes past villagers; anything else is with them
+    if (self.orbit.mode != .normal) if (self.game.villagerAt(from, dir, block_distance)) |who| return .{
+        .point = from + @as(@Vector(3, f64), @floatCast(math.scale(dir, who.distance + 0.2))),
+        .hit = null,
+    };
     var point = from + @as(@Vector(3, f64), @floatCast(math.scale(dir, block_distance)));
     // a little inside, so looking at it from elsewhere hits the block
     if (hit) |found| inline for (0..3) |i| {
@@ -1146,7 +1152,7 @@ fn pointedSpot(self: *const App, world: anytype) ?Spot {
 }
 
 fn queuedSpot(self: *const App) ?Spot {
-    const overlay: Orders.Overlay(Seen) = .{ .world = self.seenWorld(), .orders = &self.orders };
+    const overlay: Orders.Overlay(Seen) = .{ .world = self.seenWorld(), .orders = self.game.ordersConst() };
     return self.pointedSpot(overlay);
 }
 
@@ -1207,6 +1213,7 @@ fn outlinedCell(self: *const App) ?[3]i32 {
         },
         // `drawOrders` marks it
         .normal => if (modHeld(c.SDL_KMOD_SHIFT)) return null,
+        .settlement => return null,
     };
     const hit = self.target orelse return null;
     return if (self.orbiting() and self.orbit.mode == .build) self.game.useCell(hit) else hit.block;
@@ -1218,18 +1225,18 @@ fn modHeld(mod: c.SDL_Keymod) bool {
 
 /// Adds an order for the player, or says there is no room.
 fn order(self: *App, new: Orders.Order) void {
-    if (self.orders.len == Orders.capacity) {
+    if (self.game.ordersConst().len == Orders.capacity) {
         self.command_line.say("The player has enough to do", self.backend.nanoTime());
         return;
     }
     // one that is there already is left out
-    _ = self.orders.add(new);
+    _ = self.game.orders().add(new);
 }
 
 /// The player stops what they were told to do, and building the blueprint.
 fn clearOrders(self: *App) void {
-    if (self.orders.digging() and self.game.seat().break_held) self.queue(.break_stop);
-    self.orders.clear(&self.game);
+    if (self.game.ordersConst().digging() and self.game.seat().break_held) self.queue(.break_stop);
+    self.game.orders().clear(&self.game);
     self.game.blueprint.building = false;
 }
 
@@ -1250,6 +1257,7 @@ fn orbitWalk(self: *App) void {
 fn orbitUse(self: *App) void {
     const shift = modHeld(c.SDL_KMOD_SHIFT);
     if (self.orbit.mode == .blueprint) return self.startDrag();
+    if (self.orbit.mode == .settlement) return self.switchJob();
     if (shift) switch (self.orbit.mode) {
         .normal => if (self.pointed().hit) |hit| self.order(.{ .dig = hit.block }),
         .build => {
@@ -1257,12 +1265,43 @@ fn orbitUse(self: *App) void {
             const spot = self.queuedSpot() orelse return;
             self.order(.{ .place = .{ .cell = spot.cell, .item = item } });
         },
-        .blueprint => unreachable,
+        .blueprint, .settlement => unreachable,
     } else {
         self.clearOrders();
         if (self.orbit.leftClick()) |command| self.queue(command);
         self.breaking = self.orbit.mode == .normal;
     }
+}
+
+/// The villager the mouse points at.
+fn pointedVillager(self: *const App) ?Entity {
+    const from = self.view.position;
+    const dir = self.mouseRay();
+    const hit = raycast.cast(self.seenWorld(), from, dir, Orbit.pick_reach);
+    const who = self.game.villagerAt(from, dir, if (hit) |found| found.distance else Orbit.pick_reach) orelse
+        return null;
+    return who.entity;
+}
+
+/// A press in settlement mode: the villager pointed at goes on to the next job.
+fn switchJob(self: *App) void {
+    const who = self.pointedVillager() orelse return;
+    const own = self.game.registry.get(Villager, who);
+    var buf: [96]u8 = undefined;
+    const text = if (own.home == null)
+        std.fmt.bufPrint(&buf, "{s} lives in no settlement: give them food to come along", .{own.name()})
+    else if (own.following)
+        std.fmt.bufPrint(&buf, "{s} isn't home yet", .{own.name()})
+    else switch (own.job.next()) {
+        .idle => std.fmt.bufPrint(&buf, "{s} takes a break", .{own.name()}),
+        .builder => std.fmt.bufPrint(&buf, "{s} builds what's planned in the settlement", .{own.name()}),
+    };
+    self.command_line.say(text catch return, self.backend.nanoTime());
+    // replays know nothing of the plan they would build
+    if (self.input_log != null or own.home == null or own.following) return;
+    // in a joined game, the host knows them by its own entity
+    const known_as = if (self.game.registry.tryGet(Mirrored, who)) |mirrored| mirrored.id else who;
+    self.queue(.{ .set_job = .{ .villager = known_as, .job = own.job.next() } });
 }
 
 /// The left button (or the break key) is up again in the third-person camera.
@@ -1378,7 +1417,7 @@ fn escapeOrbit(self: *App) bool {
         self.drag = null;
     } else if (self.orbit.mode == .blueprint and self.plan_tool != .place) {
         self.plan_tool = .place;
-    } else if (self.orders.len > 0 or self.game.blueprint.building) {
+    } else if (self.game.ordersConst().len > 0 or self.game.blueprint.building) {
         self.clearOrders();
     } else if (self.orbit.mode != .normal) {
         self.orbit.mode = .normal;
@@ -1481,18 +1520,18 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
             move.up = 0;
         }
         if (math.length(wish) > 0 or self.actions.has(.teleport)) {
-            if (self.orders.len > 0 or self.game.blueprint.building) self.clearOrders();
+            if (self.game.ordersConst().len > 0 or self.game.blueprint.building) self.clearOrders();
         } else {
             // with a screen open the player only walks; the rest waits
             const waits = self.screenFloats();
-            if (self.orders.len == 0 and self.game.blueprint.building and !waits) {
+            if (self.game.ordersConst().len == 0 and self.game.blueprint.building and !waits) {
                 self.game.blueprint.knows_chests = !self.joined();
                 if (try self.game.blueprint.next(&self.world, &self.game)) |next| {
                     self.order(next);
                 } else self.sayBuilt();
             }
-            if (self.orders.len > 0 and (!waits or self.orders.items()[0] == .walk)) {
-                const next = try self.orders.step(&self.world, &self.game, physics_dt);
+            if (self.game.ordersConst().len > 0 and (!waits or self.game.ordersConst().items()[0] == .walk)) {
+                const next = try self.game.orders().step(&self.world, &self.game, physics_dt);
                 wish = next.heading;
                 look_at = next.look;
                 move.jump = move.jump or next.jump;
@@ -1511,7 +1550,7 @@ fn steerOrbit(self: *App, input: Player.Input) !Player.Input {
     }
     const camera = &self.camera;
     const aiming = self.breaking or self.actions.has(.place) or self.actions.has(.pick) or
-        (self.actions.has(.break_start) and self.orders.len == 0);
+        (self.actions.has(.break_start) and self.game.ordersConst().len == 0);
     if (look_at == null and aiming) look_at = self.pointed().point;
     if (look_at) |point| {
         // from where the eye will be once the step has moved it
@@ -1646,6 +1685,37 @@ fn drawBox(self: *const App, batch: *sprites.Batch, drag: Blueprint.Drag, color:
     );
 }
 
+/// The settlement that settlement mode shows: the one that what the camera looks at is
+/// in, or else the nearest.
+fn shownSettlement(self: *const App) ?Entity {
+    const at = pathfind.cellAt(self.orbit.focus);
+    return Settlements.around(&self.game.registry, at) orelse
+        Settlements.nearest(&self.game.registry, at);
+}
+
+/// Posts on the ground around the settlement shown, where its land ends.
+fn drawBorder(self: *const App, batch: *sprites.Batch) void {
+    const e = self.shownSettlement() orelse return;
+    const hearth = self.game.registry.storageConst(Settlements.Settlement).getConst(e).?.cell;
+    const posts = 72;
+    for (0..posts) |i| {
+        const angle = @as(f32, @floatFromInt(i)) / posts * 2 * std.math.pi;
+        const cell = Orders.groundUnder(&self.world, .{
+            hearth[0] + @as(i32, @intFromFloat(@round(@cos(angle) * Settlements.radius))),
+            hearth[1] + Settlements.height,
+            hearth[2] + @as(i32, @intFromFloat(@round(@sin(angle) * Settlements.radius))),
+        });
+        const at = pathfind.spot(.walk, cell) + @Vector(3, f64){ 0, 0.4, 0 };
+        batch.box(
+            @as(math.Vec3, @floatCast(at - self.view.position)),
+            .{ 0.08, 0.4, 0.08 },
+            -angle,
+            @splat(sprites.no_texture),
+            @splat(sprites.rgba(255, 176, 72, 220)),
+        );
+    }
+}
+
 fn drawGhost(
     self: *const App,
     batch: *sprites.Batch,
@@ -1691,19 +1761,19 @@ const OrderMarks = struct {
 /// click would add. The blueprint shows its own blocks.
 fn drawOrders(self: *const App, batch: *sprites.Batch, now_ns: i128) OrderMarks {
     const tint = self.settings.order_tint;
-    const orders = self.orders.items();
+    const orders = self.game.ordersConst().items();
     const adding: ?[3]i32 = blk: {
         if (self.orbit.mode != .normal or !modHeld(c.SDL_KMOD_SHIFT)) break :blk null;
         if (self.controls_rect.contains(self.mouse)) break :blk null;
         const hit = self.pointed().hit orelse break :blk null;
-        break :blk if (self.orders.digs(hit.block)) null else hit.block;
+        break :blk if (self.game.ordersConst().digs(hit.block)) null else hit.block;
     };
 
     const first = batch.len;
     for (orders, 0..) |next, i| switch (next) {
-        .walk, .take, .rise => {},
+        .walk, .take, .store, .rise => {},
         .dig => |cell| {
-            const strength = markers.strength(self.orders.digsBefore(i));
+            const strength = markers.strength(self.game.ordersConst().digsBefore(i));
             self.markDig(batch, cell, strength);
         },
         .place => |p| if (!p.planned) {
@@ -1725,7 +1795,7 @@ fn drawOrders(self: *const App, batch: *sprites.Batch, now_ns: i128) OrderMarks 
         const to = cellCenter(next.target());
         // from walk to walk, the line on the ground is enough
         if (!(walked and next == .walk)) {
-            const alpha = @max(0.8, markers.strength(self.orders.digsBefore(i)));
+            const alpha = @max(0.8, markers.strength(self.game.ordersConst().digsBefore(i)));
             markers.dottedLine(batch, camera, from, to, tint, alpha, seconds);
         }
         walked = next == .walk;
@@ -1786,7 +1856,7 @@ fn drawRoute(self: *const App, batch: *sprites.Batch, now_ns: i128) void {
     // wide enough to see from further away
     const half_width = 0.04 + self.orbit.shown * 0.003;
     var from = self.own_feet;
-    for (self.orders.items(), 0..) |next, i| {
+    for (self.game.ordersConst().items(), 0..) |next, i| {
         const target = next.target();
         const stop = pathfind.spot(
             .walk,
@@ -2229,6 +2299,8 @@ pub fn iterate(self: *App) !bool {
         };
         self.actions.drainInto(&tick);
         const daylight = settings.daylight();
+        // replays know nothing of the wanderers that live in the terrain
+        if (self.input_log != null) game.terrain = null;
         // the step sees only the area around the player, and waits (applying only the
         // commands) until all of it is loaded; but the benchmark flies on regardless,
         // unless its input is recorded
@@ -2267,6 +2339,8 @@ pub fn iterate(self: *App) !bool {
     if (events.dug) self.sounds.playDig();
     if (events.placed) self.sounds.play(.place);
     if (events.ate) self.sounds.play(.eat);
+    if (events.talk.text()) |text| self.command_line.say(text, self.backend.nanoTime());
+    if (events.talk == .joins) self.sounds.play(.eat);
     // while paused, no step runs, but what the menus and the debug window queued still
     // happens now (recorded as a step of commands only)
     if (!running and self.actions.len > 0) {
@@ -2473,6 +2547,14 @@ pub fn iterate(self: *App) !bool {
         self.physics_time / physics_dt,
         item_light,
     );
+    systems.draw.villagers(
+        &game.registry,
+        &batch,
+        view.position,
+        self.physics_time / physics_dt,
+        item_light,
+        self.skins,
+    );
     if (self.session) |session| session.drawPlayers(&batch, view.position, self.skins, item_light);
     if (self.settings.camera_view != .first and self.in_world and menu.screen != .title) {
         figures.draw(
@@ -2510,6 +2592,7 @@ pub fn iterate(self: *App) !bool {
         null;
     const ghosts_first = batch.len;
     if (in_orbit) self.drawBlueprint(&batch);
+    if (in_orbit and self.orbit.mode == .settlement) self.drawBorder(&batch);
     const ghosts_range = batch.since(ghosts_first);
     const route_first = batch.len;
     if (in_orbit) self.drawRoute(&batch, now_ns);
@@ -2579,6 +2662,8 @@ pub fn iterate(self: *App) !bool {
             };
         } else if (names and in_orbit and self.orbit.mode == .blueprint) {
             self.drawPlanHud(&batch, &ui, width, height);
+        } else if (names and in_orbit and self.orbit.mode == .settlement) {
+            self.drawSettlementHud(&batch, &ui, width, height);
         } else if (names) if (self.target) |hit| {
             _ = hud.targetBanner(&batch, &ui, width, height, hit.id);
         };
@@ -3339,6 +3424,7 @@ fn saveGame(
         .random = game.randomState(),
     }) catch |err| log.err("saving the player failed: {t}", .{err});
     saveBlueprint(world, game) catch |err| log.err("saving the blueprint failed: {t}", .{err});
+    saveSettlements(world, game) catch |err| log.err("saving the settlements failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
     defer entities.deinit(game.allocator);
     game.encodeEntities(&entities) catch |err| {
@@ -3356,6 +3442,23 @@ fn saveBlueprint(world: *World, game: *const Game) !void {
     defer data.deinit(game.allocator);
     try game.blueprint.encode(&game.registry, &data);
     try world.saveBlueprint(data.items);
+}
+
+fn saveSettlements(world: *World, game: *const Game) !void {
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(game.allocator);
+    try game.settlements.encode(&game.registry, game.allocator, &data);
+    try world.saveSettlements(data.items);
+}
+
+/// The world's saved settlements and villagers, or none.
+fn restoreSettlements(world: *World, game: *Game) void {
+    game.terrain = world.terrain;
+    const data = world.savedSettlements(game.allocator) orelse return;
+    defer game.allocator.free(data);
+    game.settlements.decode(&game.registry, data) catch |err| {
+        log.err("settlements.dat is damaged ({t}); some settlements or villagers are lost", .{err});
+    };
 }
 
 /// The world's saved blueprint, or an empty one.
@@ -3400,6 +3503,7 @@ fn restorePlayer(
     game.seat().container = null;
     game.health().hurt_timer = 0;
     restoreEntities(world, game);
+    restoreSettlements(world, game);
     // shades are gone, so the player's body stays put from here on
     const player = game.body();
     const saved = world.savedPlayer() orelse {
@@ -3588,6 +3692,10 @@ fn actionPressed(self: *App, action: controls.Action) void {
             self.drag = null;
             self.orbit.toggleMode(.blueprint);
         },
+        .settlement_mode => if (orbit) {
+            self.drag = null;
+            self.orbit.toggleMode(.settlement);
+        },
         .build_blueprint => if (orbit) {
             if (self.game.blueprint.count() == 0) {
                 self.command_line.say("Nothing is planned to build", self.backend.nanoTime());
@@ -3662,19 +3770,20 @@ fn orbitPressed(self: *App, button: c.SDL_MouseButtonEvent) void {
 /// Says what the third-person camera is set to, with the keys for it, and how much the
 /// player has left to do.
 fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
-    var keys: [3][16]u8 = undefined;
+    var keys: [4][16]u8 = undefined;
+    const settle = self.bindings.get(.settlement_mode).name(&keys[3]);
     const build = self.bindings.get(.build_mode).name(&keys[0]);
     const lock = self.bindings.get(.camera_lock).name(&keys[1]);
     const start = self.bindings.get(.build_blueprint).name(&keys[2]);
     const planned = self.game.blueprint.count();
     // the blueprint's own orders are counted with it
     var told: usize = 0;
-    for (self.orders.items()) |next| {
+    for (self.game.ordersConst().items()) |next| {
         const planned_too = switch (next) {
             .place => |p| p.planned,
             .dig => |cell| self.game.blueprint.building and
                 self.game.blueprint.clears(&self.game.registry, cell),
-            .take, .rise => true,
+            .take, .store, .rise => true,
             .walk => false,
         };
         if (!planned_too) told += 1;
@@ -3688,6 +3797,10 @@ fn orbitNote(self: *const App, ui: *widgets.Ui, width: f32, height: f32) void {
         .normal => {},
         .build => {
             out.print("Build mode ({s} to leave)", .{build}) catch {};
+            gap = next_gap;
+        },
+        .settlement => {
+            out.print("Settlement mode ({s} to leave)", .{settle}) catch {};
             gap = next_gap;
         },
         .blueprint => {
@@ -3764,6 +3877,7 @@ fn drawControls(self: *App, batch: *sprites.Batch, ui: *widgets.Ui, height: f32)
     list.build(&self.bindings, .{
         .orbit = orbit,
         .build = self.orbit.mode == .build,
+        .settlement = self.orbit.mode == .settlement,
         .locked = self.orbit.locked,
         .creative = self.game.seat().mode == .creative,
         .flying = self.game.bodyConst().flying,
@@ -3887,6 +4001,58 @@ fn drawPlanHud(
     );
 }
 
+/// Settlement mode's panel on the right: who lives in the settlement shown, and what is
+/// in its chests.
+fn drawSettlementHud(
+    self: *App,
+    batch: *sprites.Batch,
+    ui: *widgets.Ui,
+    width: f32,
+    height: f32,
+) void {
+    const registry = &self.game.registry;
+    var text_buf: [1024]u8 = undefined;
+    var text: std.heap.FixedBufferAllocator = .init(&text_buf);
+    var lines: [hud.panel_lines]hud.HelpLine = undefined;
+    var n: usize = 0;
+    var stock_buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
+    var stock: []Blueprint.Need = stock_buf[0..0];
+    if (self.shownSettlement()) |e| {
+        const about = Settlements.about(registry, e);
+        lines[n] = .{ .keys = "Settlement", .does = std.fmt.allocPrint(
+            text.allocator(),
+            "{d} villager{s}, {d} bed{s}",
+            .{
+                about.villagers,
+                if (about.villagers == 1) "" else "s",
+                about.beds,
+                if (about.beds == 1) "" else "s",
+            },
+        ) catch "" };
+        n += 1;
+        var it = registry.viewConst(.{Villager});
+        while (it.next()) |who| {
+            const own = it.get(Villager, who);
+            if (n == lines.len) break;
+            if (!own.livesAt(registry.storageConst(Settlements.Settlement).getConst(e).?.cell)) continue;
+            lines[n] = .{ .keys = own.name(), .does = if (own.lacks) |item|
+                std.fmt.allocPrint(
+                    text.allocator(),
+                    "{s}, needs {s}",
+                    .{ own.doing(), item.displayName() },
+                ) catch own.doing()
+            else
+                own.doing() };
+            n += 1;
+        }
+        stock = Settlements.stored(registry, &self.game.containers, e, &stock_buf);
+    } else {
+        lines[0] = .{ .keys = "No settlement", .does = "Place a hearth to found one" };
+        n = 1;
+    }
+    hud.settlementPanel(batch, ui, width, height, lines[0..n], stock);
+}
+
 /// Outlines a block of the world.
 fn outlineBlock(self: *const App, cmd: vk.CommandBuffer, block: [3]i32) void {
     const corner: @Vector(3, f64) = .{
@@ -3962,6 +4128,7 @@ fn sayFmt(self: *App, comptime fmt: []const u8, args: anytype) void {
 fn submitCommand(self: *App, line: []const u8, travel: bool) void {
     const creative = self.game.seat().mode == .creative;
     self.travel_pending = travel;
+    if (creative and commands.isVillager(line)) return self.queue(.spawn_villager);
     if (self.session) |session| if (!session.isHost()) {
         session.sendCommand(line, creative);
         return;

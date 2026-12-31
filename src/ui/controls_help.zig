@@ -10,6 +10,8 @@ pub const State = struct {
     orbit: bool,
     /// its build mode
     build: bool = false,
+    /// its settlement mode
+    settlement: bool = false,
     /// it follows the player
     locked: bool = true,
     creative: bool,
@@ -46,7 +48,9 @@ pub const List = struct {
         }
         self.bound(bindings, &.{.sprint}, "Sprint");
         if (state.orbit) {
-            self.add("Left click", if (state.build) "Place / use" else "Break / attack");
+            self.add("Left click", if (state.settlement)
+                "Give a villager a job"
+            else if (state.build) "Place / use" else "Break / attack");
             self.add("Right click", "Walk there");
             self.add("Shift + click", "Queue it for later");
             self.add("Middle drag", "Turn the camera");
@@ -64,7 +68,11 @@ pub const List = struct {
                 &.{.build_mode},
                 if (state.build) "Leave build mode" else "Build mode",
             );
-            self.bound(bindings, &.{.blueprint_mode}, "Blueprint mode");
+            self.bound(
+                bindings,
+                &.{ .blueprint_mode, .settlement_mode },
+                "Blueprint / settlement mode",
+            );
             if (!state.locked) self.bound(bindings, &.{.camera_lock}, "Lock the camera");
         } else {
             self.bound(bindings, &.{.camera_view}, "Change the camera");

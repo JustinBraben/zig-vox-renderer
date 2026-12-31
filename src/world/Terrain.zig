@@ -81,6 +81,9 @@ pub const Heightmap = struct {
     /// every tree with a block in the column, including ones rooted in a neighbor
     trees: [max_column_trees]Tree,
     tree_count: usize,
+    /// every wanderer's home with a block in the column
+    homes: [max_column_homes]Home,
+    home_count: usize,
     /// y of the highest block in the column, trees included
     top: i32,
     /// highest y caves may carve in each column (`ceilingOf`)
@@ -170,6 +173,14 @@ pub fn heightmap(self: Terrain, column_x: i32, column_z: i32, map: *Heightmap) v
     // plants stand one above the surface
     map.top = map.max + 1;
     for (map.trees[0..map.tree_count]) |t| map.top = @max(map.top, t.top());
+    map.home_count = self.homesNear(
+        map.x,
+        map.z,
+        map.x + Chunk.size - 1,
+        map.z + Chunk.size - 1,
+        &map.homes,
+    );
+    for (map.homes[0..map.home_count]) |h| map.top = @max(map.top, h.top());
 }
 
 pub const Content = union(enum) {
@@ -301,6 +312,28 @@ pub fn fill(
             if (on_ground) blocks[i] = plant;
         }
     }
+
+    // homes last: they are cleared of whatever grew there
+    for (map.homes[0..map.home_count]) |h| {
+        const h_lo = @max(lo, @Vector(3, i32){ h.x - home_reach, h.bottom(), h.z - home_reach });
+        const h_hi = @min(hi, @Vector(3, i32){ h.x + home_reach, h.top(), h.z + home_reach });
+        var wy = h_lo[1];
+        while (wy <= h_hi[1]) : (wy += 1) {
+            var wz = h_lo[2];
+            while (wz <= h_hi[2]) : (wz += 1) {
+                var wx = h_lo[0];
+                while (wx <= h_hi[0]) : (wx += 1) {
+                    blocks[
+                        Chunk.index(
+                            @intCast(wx - lo[0]),
+                            @intCast(wy - lo[1]),
+                            @intCast(wz - lo[2]),
+                        )
+                    ] = h.block(wx, wy, wz) orelse continue;
+                }
+            }
+        }
+    }
 }
 
 /// The generated block at (x, y, z), as `fill` makes it. Slow where caves may be: for
@@ -312,6 +345,10 @@ pub fn block(self: Terrain, x: i32, y: i32, z: i32) BlockId {
 /// `block`, with the tunnel spheres within `sphere_pad` of (x, z) (sideways) if the
 /// caller has them, or null to collect them when needed.
 fn blockWith(self: Terrain, x: i32, y: i32, z: i32, spheres: ?[]const Sphere) BlockId {
+    var homes: [1]Home = undefined;
+    if (self.homesNear(x, z, x, z, &homes) > 0) {
+        if (homes[0].block(x, y, z)) |home_block| return home_block;
+    }
     const surface = self.height(x, z);
     const b = self.biomeAt(x, z);
     const top = self.surfaceWith(x, z, surface, b);
@@ -538,6 +575,225 @@ pub const Tree = struct {
     }
 };
 
+/// A tiny home that a wanderer lives in (game/Villagers.zig): a room of 3×3 under a flat
+/// roof, with a door, windows, a bed and a lamp.
+pub const Home = struct {
+    /// the cell of the home grid it is in, which tells it from the others
+    cell: [2]i32,
+    /// the middle of the room
+    x: i32,
+    z: i32,
+    /// y of the floor's blocks; the ground around is as high, or one lower
+    floor: i32,
+    /// the side the door is on
+    door: [2]i32,
+    wall: BlockId,
+    post: BlockId,
+
+    /// The block the feet are in, in the middle of the room.
+    pub fn inside(self: Home) [3]i32 {
+        return .{ self.x, self.floor + 1, self.z };
+    }
+
+    /// The same some blocks out of the door.
+    pub fn outside(self: Home) [3]i32 {
+        return .{ self.x + 5 * self.door[0], self.floor + 1, self.z + 5 * self.door[1] };
+    }
+
+    /// Whether it is there in `world`: not in chunks saved before there were homes, nor
+    /// once someone took it down. Its corner posts tell; null blocks aren't loaded.
+    pub fn stands(self: Home, world: anytype) bool {
+        for ([_]i32{ -2, 2 }) |dz| for ([_]i32{ -2, 2 }) |dx| {
+            const id = world.getBlock(self.x + dx, self.floor + 1, self.z + dz) orelse continue;
+            if (id == self.post) return true;
+        };
+        return false;
+    }
+
+    fn top(self: Home) i32 {
+        return self.floor + 4;
+    }
+
+    fn bottom(self: Home) i32 {
+        return self.floor - 2;
+    }
+
+    /// The block it puts at (x, y, z), which may be air, or null where it has no say.
+    fn block(self: Home, x: i32, y: i32, z: i32) ?BlockId {
+        const dx = x - self.x;
+        const dz = z - self.z;
+        const out: i32 = @intCast(@max(@abs(dx), @abs(dz)));
+        if (out > home_reach or y < self.bottom() or y > self.top()) return null;
+        if (y == self.top()) return if (out == 0) .lamp else self.wall;
+        const up = y - self.floor;
+        // under the eaves
+        if (out == home_reach) return if (up > 0) .air else null;
+        if (up < 0) return .cobblestone;
+        if (up == 0) return self.wall;
+        if (out == 2) {
+            if (@abs(dx) == 2 and @abs(dz) == 2) return self.post;
+            if (dx != 0 and dz != 0) return self.wall;
+            const at_door = dx == 2 * self.door[0] and dz == 2 * self.door[1];
+            if (at_door) return if (up <= 2) .air else self.wall;
+            return if (up == 2) .glass else self.wall;
+        }
+        // in the corner across from the door
+        const bed = dx == self.door[1] - self.door[0] and dz == self.door[0] - self.door[1];
+        return if (up == 1 and bed) .bed else .air;
+    }
+};
+
+/// Homes sit on a grid with at most one per `home_cell`² cell, at the first of
+/// `home_tries` places in it that is flat and dry.
+pub const home_cell = 128;
+const home_tries = 6;
+/// how far a home goes from its middle, its eaves included
+const home_reach = 3;
+/// how far from its middle no tree is rooted
+const home_clearing = 5;
+/// homes keep this far from the edge of their cell, so only that cell's matters to what
+/// is around them
+const home_margin = 8;
+/// none this near the origin, where players start
+const home_free = 48;
+const home_salt = 90_001;
+/// Upper bound of homes overlapping one chunk column.
+const max_column_homes = 4;
+
+/// The places the home of a cell may be at, tried in order.
+fn homePlaces(self: Terrain, grid: [2]i32) [home_tries][2]i32 {
+    var out: [home_tries][2]i32 = undefined;
+    for (&out, 0..) |*place, i| {
+        const h = self.hash(grid[0], grid[1], home_salt + 1 + i);
+        const room = home_cell - 2 * home_margin;
+        place.* = .{
+            grid[0] * home_cell + home_margin + @as(i32, @intCast(h % room)),
+            grid[1] * home_cell + home_margin + @as(i32, @intCast((h >> 16) % room)),
+        };
+    }
+    return out;
+}
+
+/// The home of cell `grid` of the home grid, if it has one.
+pub fn homeIn(self: Terrain, grid: [2]i32) ?Home {
+    const h = self.hash(grid[0], grid[1], home_salt);
+    // one cell in four is empty
+    if (h & 3 == 0) return null;
+    for (self.homePlaces(grid)) |place| {
+        const x, const z = place;
+        if (@abs(x) < home_free and @abs(z) < home_free) continue;
+        const floor = self.flatAt(x, z) orelse continue;
+        const wood: [2]BlockId = switch (self.biomeAt(x, z)) {
+            .desert => .{ .sandstone, .palm_log },
+            .@"tropical coast" => .{ .planks, .palm_log },
+            .savanna => .{ .planks, .acacia_log },
+            else => .{ .planks, .log },
+        };
+        return .{
+            .cell = grid,
+            .x = x,
+            .z = z,
+            .floor = floor,
+            .door = lean_dirs[(h >> 8) % 4],
+            .wall = wood[0],
+            .post = wood[1],
+        };
+    }
+    return null;
+}
+
+/// The home nearest to (x, z), at most about `most` blocks away.
+pub fn findHome(self: Terrain, x: i32, z: i32, most: i32) ?Home {
+    const cx = @divFloor(x, home_cell);
+    const cz = @divFloor(z, home_cell);
+    var best: ?Home = null;
+    var best_distance: i64 = 0;
+    var ring: i32 = 0;
+    while (ring <= @divFloor(most, home_cell) + 1) : (ring += 1) {
+        // the nearest there could be in this ring
+        const least = @as(i64, @max(0, ring - 1)) * home_cell;
+        if (best != null and best_distance < least * least) break;
+        var dz = -ring;
+        while (dz <= ring) : (dz += 1) {
+            // only the edge of the square: the inside had its turn
+            const step = if (@abs(dz) == ring or ring == 0) 1 else 2 * ring;
+            var dx = -ring;
+            while (dx <= ring) : (dx += step) {
+                const home = self.homeIn(.{ cx + dx, cz + dz }) orelse continue;
+                const off = [2]i64{ home.x - x, home.z - z };
+                const distance = off[0] * off[0] + off[1] * off[1];
+                if (best != null and distance >= best_distance) continue;
+                best = home;
+                best_distance = distance;
+            }
+        }
+    }
+    return best;
+}
+
+/// The height of the ground at (x, z) if a home fits there: dry, and at most one block
+/// lower anywhere under it.
+fn flatAt(self: Terrain, x: i32, z: i32) ?i32 {
+    var lo: i32 = std.math.maxInt(i32);
+    var hi: i32 = std.math.minInt(i32);
+    // the corners first, which tell a slope soonest
+    for ([_]i32{ home_reach, 0 }) |least| {
+        var dz: i32 = -home_reach;
+        while (dz <= home_reach) : (dz += 1) {
+            var dx: i32 = -home_reach;
+            while (dx <= home_reach) : (dx += 1) {
+                const corner = @abs(dx) == home_reach and @abs(dz) == home_reach;
+                if (corner != (least == home_reach)) continue;
+                const h = self.height(x + dx, z + dz);
+                lo = @min(lo, h);
+                hi = @max(hi, h);
+                if (lo <= sea_level or hi - lo > 1) return null;
+            }
+        }
+    }
+    return hi;
+}
+
+/// The home whose middle is within `reach` (at most `home_margin`) of (x, z), either way.
+fn homeAround(self: Terrain, x: i32, z: i32, reach: i32) ?Home {
+    const grid = [2]i32{ @divFloor(x, home_cell), @divFloor(z, home_cell) };
+    // most places aren't near any, which takes no heights to tell
+    for (self.homePlaces(grid)) |place| {
+        if (@abs(place[0] - x) <= reach and @abs(place[1] - z) <= reach) break;
+    } else return null;
+    const home = self.homeIn(grid) orelse return null;
+    return if (@abs(home.x - x) <= reach and @abs(home.z - z) <= reach) home else null;
+}
+
+fn homeWithin(self: Terrain, x: i32, z: i32, reach: i32) bool {
+    return self.homeAround(x, z, reach) != null;
+}
+
+/// Collects the homes with a block in the rect [x0, x1] × [z0, z1], as many as fit
+/// `out`; returns how many.
+fn homesNear(self: Terrain, x0: i32, z0: i32, x1: i32, z1: i32, out: []Home) usize {
+    var count: usize = 0;
+    var cz = @divFloor(z0 - home_reach, home_cell);
+    while (cz <= @divFloor(z1 + home_reach, home_cell)) : (cz += 1) {
+        var cx = @divFloor(x0 - home_reach, home_cell);
+        while (cx <= @divFloor(x1 + home_reach, home_cell)) : (cx += 1) {
+            for (self.homePlaces(.{ cx, cz })) |place| {
+                if (overlaps(place, x0, z0, x1, z1)) break;
+            } else continue;
+            const home = self.homeIn(.{ cx, cz }) orelse continue;
+            if (!overlaps(.{ home.x, home.z }, x0, z0, x1, z1) or count == out.len) continue;
+            out[count] = home;
+            count += 1;
+        }
+    }
+    return count;
+}
+
+fn overlaps(middle: [2]i32, x0: i32, z0: i32, x1: i32, z1: i32) bool {
+    return middle[0] + home_reach >= x0 and middle[0] - home_reach <= x1 and
+        middle[1] + home_reach >= z0 and middle[1] - home_reach <= z1;
+}
+
 /// Trees sit on a jittered grid with at most one per `tree_cell`² cell.
 const tree_cell = 6;
 /// Largest horizontal reach of a tree from its trunk column: a palm's lean plus its
@@ -606,6 +862,7 @@ fn treeInCell(self: Terrain, cx: i32, cz: i32, spheres: ?[]const Sphere) ?Tree {
     if (!b.growsTreesOn(self.topBlock(x, z, surface, slope, b_id))) return null;
     // not over a cave entrance
     if (self.carved(x, surface, z, spheres)) return null;
+    if (self.homeWithin(x, z, home_clearing)) return null;
     const kind = b.tree_kind(self, .{ .x = x, .z = z, .surface = surface, .slope = slope }, h);
     const extra: i32 = @intCast((h >> 40) % 4);
     return .{
@@ -2279,4 +2536,75 @@ test "every biome is found on dry land inside it" {
     if (terrain.biomeAt(100, -50) == .plains and terrain.height(100, -50) > sea_level) {
         try std.testing.expectEqual([2]i32{ 100, -50 }, here);
     }
+}
+
+test "homes stand on flat dry ground in most biomes, and chunks have them whole" {
+    const terrain: Terrain = .{ .seed = 7 };
+    var found: usize = 0;
+    var seen: std.EnumSet(biome.Id) = .empty;
+    var first: ?Home = null;
+    var doors: [3][3]bool = @splat(@splat(false));
+    var cz: i32 = -12;
+    while (cz < 12) : (cz += 1) {
+        var cx: i32 = -12;
+        while (cx < 12) : (cx += 1) {
+            const home = terrain.homeIn(.{ cx, cz }) orelse continue;
+            found += 1;
+            seen.insert(terrain.biomeAt(home.x, home.z));
+            doors[@intCast(home.door[0] + 1)][@intCast(home.door[1] + 1)] = true;
+            if (first == null) first = home;
+            try std.testing.expectEqual(cx, @divFloor(home.x, home_cell));
+            const out = home.outside();
+            // the way out of the door is at most a step down
+            const ground_there = terrain.height(home.x + 3 * home.door[0], home.z + 3 * home.door[1]);
+            try std.testing.expect(home.floor - ground_there <= 1 and ground_there <= home.floor);
+            try std.testing.expect(@abs(out[0]) >= home_free - 5 or @abs(out[2]) >= home_free - 5);
+        }
+    }
+    try std.testing.expect(found > 100);
+    try std.testing.expect(seen.count() >= 4);
+    // doors on every side
+    try std.testing.expect(doors[0][1] and doors[2][1] and doors[1][0] and doors[1][2]);
+
+    // the chunks around it have the same blocks as `block`, which has the home's
+    const home = first.?;
+    var column_z = @divFloor(home.z - home_clearing, Chunk.size);
+    while (column_z <= @divFloor(home.z + home_clearing, Chunk.size)) : (column_z += 1) {
+        var column_x = @divFloor(home.x - home_clearing, Chunk.size);
+        while (column_x <= @divFloor(home.x + home_clearing, Chunk.size)) : (column_x += 1) {
+            const map = try std.testing.allocator.create(Heightmap);
+            defer std.testing.allocator.destroy(map);
+            terrain.heightmap(column_x, column_z, map);
+            const caves = try std.testing.allocator.create(Caves);
+            defer std.testing.allocator.destroy(caves);
+            const blocks = try std.testing.allocator.create(Chunk.Blocks);
+            defer std.testing.allocator.destroy(blocks);
+            var y = home.bottom() - 1;
+            while (y <= home.top() + 1) : (y += 1) {
+                const chunk_y = @divFloor(y, Chunk.size);
+                const content = terrain.classify(chunk_y, map, caves);
+                if (content == .mixed) terrain.fill(chunk_y, map, caves, blocks);
+                var dz: i32 = -home_clearing;
+                while (dz <= home_clearing) : (dz += 1) {
+                    var dx: i32 = -home_clearing;
+                    while (dx <= home_clearing) : (dx += 1) {
+                        const x = home.x + dx - map.x;
+                        const z = home.z + dz - map.z;
+                        if (x < 0 or z < 0 or x >= Chunk.size or z >= Chunk.size) continue;
+                        const here = switch (content) {
+                            .uniform => |id| id,
+                            .mixed => blocks[Chunk.index(@intCast(x), @intCast(y - chunk_y * Chunk.size), @intCast(z))],
+                        };
+                        try std.testing.expectEqual(terrain.block(home.x + dx, y, home.z + dz), here);
+                        if (home.block(home.x + dx, y, home.z + dz)) |own| {
+                            try std.testing.expectEqual(own, here);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    const feet = home.inside();
+    try std.testing.expectEqual(.air, terrain.block(feet[0], feet[1], feet[2]));
+    try std.testing.expectEqual(.air, terrain.block(feet[0], feet[1] + 1, feet[2]));
 }

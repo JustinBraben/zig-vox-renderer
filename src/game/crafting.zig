@@ -59,6 +59,17 @@ const shaped = [_]Shaped{
     },
     ring(.cobblestone, .furnace),
     ring(.planks, .chest),
+    // the middle of a settlement (Settlements.zig), and room in it for one villager
+    .{
+        .rows = &.{ "CCC", "CKC", "CCC" },
+        .key = &.{ .{ 'C', .cobblestone }, .{ 'K', .coal } },
+        .result = .hearth,
+    },
+    .{
+        .rows = &.{ "PPP", "S S" },
+        .key = &.{ .{ 'P', .planks }, .{ 'S', .stick } },
+        .result = .bed,
+    },
     .{
         .rows = &.{ "GGG", "GAG", "GGG" },
         .key = &.{ .{ 'G', .gold_ingot }, .{ 'A', .apple } },

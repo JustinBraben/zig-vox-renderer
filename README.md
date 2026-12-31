@@ -37,7 +37,7 @@ The sun, the sky and the light change with the time of day, with stars at night:
 | Ctrl | Fly down |
 | Shift | Sprint |
 | Left mouse | Break a block (hold in survival) or hit a shade |
-| Right mouse | Place a block, eat the food in hand, or open a crafting table, chest or furnace |
+| Right mouse | Place a block, eat the food in hand, open a crafting table, chest or furnace, or talk to a villager |
 | Middle mouse | Pick the targeted block (creative) |
 | Mouse wheel / 1-9 | Choose a hotbar slot |
 | Q | Throw the selected item |
@@ -70,6 +70,7 @@ In the third-person camera with the free mouse (the default view):
 | Shift + left mouse | Break the block, or in build mode place the block in hand, after what the player was told before; they walk within reach first |
 | E | Open the inventory, which floats over the game: walk, zoom and turn the camera around it, and right-click to go somewhere. Drag it by its title bar (it stays there from then on), or minimize it with the button at the bar's right end and click the bar to bring it back |
 | V | Blueprint mode, on or off (see below) |
+| M | Settlement mode, on or off (see Settlements and villagers): the left mouse button gives the villager under the mouse another job |
 | Enter | Build the blueprint, or pause building it |
 | R | In blueprint mode, the shape a drag fills: rectangle, ellipse or triangle |
 | X | In blueprint mode, copy: drag over what to copy, then click to plan it again elsewhere |
@@ -146,10 +147,24 @@ The inventory holds 36 slots: the hotbar and a 27-slot backpack, opened with E. 
 - coal over a stick → 4 lamps
 - two bamboo over two sticks → 4 scaffolds, for building higher than you reach (see Blueprint mode); they break quickly and always drop themselves
 - eight cobblestone around an empty middle → furnace; eight planks the same way → chest
+- eight cobblestone around a coal → hearth, which founds a settlement; three planks over two sticks at the sides → bed, for a villager (see Settlements and villagers)
 
 A chest holds 27 stacks. A furnace smelts what's in its top slot, burning the fuel below it, one item every 5 seconds: iron and gold ore into ingots, sand into glass, cobblestone into stone, logs into coal. Coal burns for 8 items, logs and planks for 1.5, a stick for half of one. Furnaces keep going while you're away, and breaking a chest or furnace drops everything in it.
 
 The right tool breaks blocks faster: a pickaxe for stone and ores, an axe for wood, a shovel for dirt, sand and gravel. Stone and ores need a pickaxe, or they take much longer and drop nothing: coal needs a wooden one, iron a stone one, gold and crystal an iron one. Coal ore drops coal, crystal ore drops crystal. Tools wear out, one use per block broken. Gold tools are the fastest but wear out sooner than wooden ones, and dig like stone ones; crystal tools are almost as fast, dig everything and last four times as long as iron.
+
+## Settlements and villagers
+
+Place a **hearth** to found a settlement. Its land goes 32 blocks out from the hearth and 24 up and down; a hearth on another settlement's land is just a warm block. Breaking the hearth ends the settlement, and whoever lived there stays around on their own.
+
+**Wanderers** live alone in tiny homes scattered over the land, one to every few hundred blocks, wherever it is flat and dry (`/locate home` finds one in creative). A world made before there were homes has them only where you haven't been yet. Right-click a wanderer with food in hand, while a settlement has a **bed** free, and they follow you home; get too far ahead and they catch up. Each bed on the settlement's land is room for one, up to 8. The home they leave stays empty.
+
+**Settlement mode** (M, in the third-person camera with the free mouse) shows the settlement you look at, or else the nearest: posts where its land ends, and on the right who lives there, what they do, and what is in its chests, which are its storage. Click a villager to give them the next job:
+
+- **Idle:** they wander about.
+- **Builder:** they dig and place what is planned (see Blueprint mode) on the settlement's land, digging first and then from the bottom up, with blocks from its chests, and put back what they have left. Each takes a block no one else is on, you included, and you can build the same plan alongside them. They don't put up scaffolds, so they leave what they can't reach from the ground or from what is built, and try it again later. The panel says when storage has none of what they need.
+
+Villagers don't get hungry or hurt, and shades leave them alone. They stand still while no one is near: a settlement out of sight waits for you.
 
 ## Biomes
 
@@ -166,6 +181,8 @@ Biomes fade into each other, so their borders never form cliffs. The Stats secti
 Press `/` to open the command line, type a command, and press Enter (Esc closes it; Up and Down bring back earlier lines). The answer shows above the hotbar for a few seconds. Commands work in creative mode only, except `/help`.
 
 - `/locate biome <name>`: where the nearest dry land well inside a biome is, and how far, up to 10,000 blocks away. Names are typed with underscores (`tropical_coast`), and any start of one will do (`/locate biome trop`).
+- `/locate home`: where the nearest wanderer's home is (see Settlements and villagers).
+- `/villager`: a villager where you stand, who lives nowhere yet.
 - `/tp <x> <z>`: teleport to the surface there. `/tp <x> <y> <z>`: teleport to exactly that spot. `~` means where you are, and `~10` ten blocks on from it.
 - `/help`: the commands and the biome names.
 
@@ -181,7 +198,7 @@ The world goes down to y = -64, where an unbreakable bedrock floor ends it; belo
 
 ## Saves
 
-Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`), and the blueprint (`blueprint.dat`) are saved in a `saves/` folder next to the executable (`zig-out/Debug/bin/saves`, or `zig-out/ReleaseFast/bin/saves` with `-Doptimize=ReleaseFast`: each build mode has its own), one `world-<seed>` folder per seed: when a world is picked, every 30 seconds, when chunks unload, when switching seeds, when quitting to the title screen and on exit. The title screen lists the folders with a saved player. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
+Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`), the blueprint (`blueprint.dat`), and the settlements, their villagers and the homes left empty (`settlements.dat`) are saved in a `saves/` folder next to the executable (`zig-out/Debug/bin/saves`, or `zig-out/ReleaseFast/bin/saves` with `-Doptimize=ReleaseFast`: each build mode has its own), one `world-<seed>` folder per seed: when a world is picked, every 30 seconds, when chunks unload, when switching seeds, when quitting to the title screen and on exit. The title screen lists the folders with a saved player. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
 
 ## Multiplayer (LAN)
 
@@ -197,7 +214,7 @@ Press `T`, type, and press Enter to say something to everyone in the game, in su
 
 ### How it works
 
-Everyone builds in the same world and sees each other. The host's game is the one that counts, and is saved: each joined player is a player in it, moved by the input of every physics step they send, so it's the host that digs, places, crafts and fills their inventory, and the others see them there, drawn smoothly a moment in the past. A joined player doesn't wait for that: they predict their own steps (movement, the hotbar and the inventory screens), and when the host says where they are after a step, they start again from there and run the steps it hasn't had yet, so a correction fades in instead of jumping. Peaceful and the difficulty are the host's. A host and a player on different versions of the game refuse each other. The time of day follows the host's. Shades, dropped items, chests and furnaces are the host's too, shared by everyone: the shades go after whichever player is nearest, anyone can pick up what another dropped, and two players at one chest see the same slots. Each player is sent the shades and items within 64 blocks of them, twenty times a second. The blueprint is one for everyone: anyone can plan and take off blocks, and anyone can press Enter to build it, several at once too. The host's counts, and is saved. What's red, and the scaffolds a player put up, are their own. The host keeps what each joined player carries, their health, hunger and where they were, under their name (`saves/world-<seed>/players/`): joining again under the same name, they're back as they left.
+Everyone builds in the same world and sees each other. The host's game is the one that counts, and is saved: each joined player is a player in it, moved by the input of every physics step they send, so it's the host that digs, places, crafts and fills their inventory, and the others see them there, drawn smoothly a moment in the past. A joined player doesn't wait for that: they predict their own steps (movement, the hotbar and the inventory screens), and when the host says where they are after a step, they start again from there and run the steps it hasn't had yet, so a correction fades in instead of jumping. Peaceful and the difficulty are the host's. A host and a player on different versions of the game refuse each other. The time of day follows the host's. Shades, dropped items, chests and furnaces are the host's too, shared by everyone: the shades go after whichever player is nearest, anyone can pick up what another dropped, and two players at one chest see the same slots. Each player is sent the shades, villagers and items within 64 blocks of them, twenty times a second. Villagers and settlements are the host's as well: anyone can recruit and give jobs. In a world opened to LAN, wanderers and villagers move only near the host's own player; on a dedicated server, near anyone. The blueprint is one for everyone: anyone can plan and take off blocks, and anyone can press Enter to build it, several at once too. The host's counts, and is saved. What's red, and the scaffolds a player put up, are their own. The host keeps what each joined player carries, their health, hunger and where they were, under their name (`saves/world-<seed>/players/`): joining again under the same name, they're back as they left.
 
 ### Dedicated server
 
@@ -243,7 +260,7 @@ The ink lines can be turned off with **Ink outlines** on the Graphics screen, wh
 
 ## Entities (ECS)
 
-Players, shades, dropped items, chests, furnaces and planned blocks live in a small entity component system, `src/ecs.zig`, modeled on EnTT. An entity is a 32-bit handle (20-bit index, 12-bit version), so a handle to a destroyed entity stays invalid after its index is reused. Each component type is kept in its own sparse set, packed for fast iteration. Unlike EnTT, the component types are fixed when the registry type is made, so storages are found at compile time, and asking for a type that isn't registered is a compile error:
+Players, villagers, settlements, shades, dropped items, chests, furnaces and planned blocks live in a small entity component system, `src/ecs.zig`, modeled on EnTT. An entity is a 32-bit handle (20-bit index, 12-bit version), so a handle to a destroyed entity stays invalid after its index is reused. Each component type is kept in its own sparse set, packed for fast iteration. Unlike EnTT, the component types are fixed when the registry type is made, so storages are found at compile time, and asking for a type that isn't registered is a compile error:
 
 ```zig
 pub const Registry = ecs.Registry(.{ Body, Shade, Item });
@@ -261,6 +278,8 @@ while (it.next()) |e| {
 Views walk from the back of the smallest storage among their components, so the current entity can be destroyed or lose components mid-walk. Zero-sized structs work as tags. The game's registry and its component list are in `src/game/entities.zig`; `Game` owns it. The systems that go over all the entities of a kind are in `src/game/systems`: `step.zig` runs lifetimes out, moves dropped items and burns furnaces, and `draw.zig` draws the dropped items and the shades. The shades step in `Mobs.zig`, which keeps their spawning state. Each player is a `Body`, `Health`, `Hunger` and `Seat` (their mode, inventory and open screen): `Game.tickPlayer` steps one of them by their input, and `Game.stepWorld` steps what is no one's, the shades going after whichever player is nearest.
 
 Each block of the blueprint is an entity too (`src/game/Blueprint.zig`): a `Planned` with its position, and a `Place` with the block to put there, a `Clear` when it's to be dug first, or both. A `Scaffold` marks one the player put up, and `Blocked` one that couldn't be done.
+
+What a player was told to do is an `Orders` of theirs. A villager (`src/game/Villagers.zig`) has the same components as a player and a `Villager`: `Orders` turns what they are up to into the same input a player gives, and `Game.tickVillager` steps them by it, so they dig, build and carry by the rules players do. A `Settlement` and a `Bed` are found by their block, as chests are (`src/game/Settlements.zig`). A builder (`src/game/Builder.zig`) marks the planned block they are on `Claimed`, and one they couldn't do `Skipped` for a while.
 
 Whoever is going somewhere has a `Route` next to their `Body`: the player on the way to what they were told to do, and shades going around something. It holds the blocks to go through (`src/game/Route.zig`), found with A* over the blocks (`src/game/pathfind.zig`), with one set of moves for walking and another for flying. `Route.follow` turns it into the direction for each physics step, and says when to search again. The player still moves only through their `TickInput`, so replays and multiplayer don't need to know about it. A search looks at a set number of blocks and never at the clock, so that replays come out the same.
 
@@ -311,11 +330,17 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [x] | Third-person camera: cut away roofs, trees and caves that hide the player | 0fb640d |
 | [x] | Third-person camera: keep moving around with the inventory open; it snaps to the top left or is dragged anywhere, and minimizes to look around until clicked | 3ba696c |
 | [x] | Third-person camera: load terrain around an unlocked camera, not only around the player | 0c12edb |
-| [x] | Blueprints: copy one, or reuse it elsewhere | b23b8bb |
-| [x] | Blueprints: clear the ground for one | cb3b76b |
-| [x] | Blueprints: scaffolding, to build higher than the player reaches | b2ffdad |
-| [x] | Blueprints: share them in multiplayer | 1f3e836 |
-| [x] | Blueprints: consider using blocks from chests within a nearby radius | 99dfb5b |
+| [x] | Orders are kept in the ECS | 3fa07f9 |
+| [x] | Villagers: they walk about | 158c7ad |
+| [x] | Settlements: a hearth founds one, and settlement mode shows it | 1e79e38 |
+| [x] | Wanderers in tiny homes, recruited for food and a free bed | 07fb1aa |
+| [x] | Villagers: builders build the blueprint from the settlement's chests | 42f519a |
+| [x] | Villagers and settlements in multiplayer | cd14c8d |
+| [ ] | Villagers: gatherers, who dig a marked area and store what drops | |
+| [ ] | Villagers: farmers, with soil, seeds and crops that grow; villagers then eat | |
+| [ ] | Villagers: guards, who fight the shades; warring cities after that | |
+| [ ] | Villagers: builders put up scaffolds | |
+| [ ] | Settlements: go on, or catch up, while no one is near; and near joined players in a world opened to LAN | |
 | [ ] | Save shades with the world | |
 | [ ] | Try hot reloading on Linux | |
 | [ ] | Texture packs: pick a cel-shaded default, and tune the ink lines in game | |
@@ -326,7 +351,7 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [ ] | Shades: dumb down their pathfinding, perhaps smarter the higher the difficulty | |
 | [ ] | Third-person camera: in caves, hide the parts the player hasn't reached yet, so the view from further away doesn't spoil them | |
 | [ ] | Make the inventory more see-through | |
-| [ ] | Use our ECS wherever it fits; look at moving orders onto it | |
+| [ ] | Use our ECS wherever it fits | |
 | [ ] | Outrunning chunk loading: decide whether play should still stop at the area's edge until it loads | |
 | [ ] | Review the pickup, hurt, eating and block-breaking sounds | |
 | [ ] | Menus: move the Controls screen and the pause menu onto the `Table` layout | |

@@ -15,6 +15,7 @@ const Player = @import("../Player.zig");
 const BlockId = @import("../world.zig").BlockId;
 const Game = @import("Game.zig");
 const Route = @import("Route.zig");
+const entities = @import("entities.zig");
 const pathfind = @import("pathfind.zig");
 const ItemId = @import("item.zig").ItemId;
 const Command = @import("input.zig").Command;
@@ -55,6 +56,8 @@ pub const Order = union(enum) {
     place: Place,
     /// for the blueprint
     take: Command.Take,
+    /// for a builder (Builder.zig): puts back what they didn't use
+    store: Command.Store,
     /// for the blueprint: puts a scaffold in this block and gets on top of it, by jumping
     /// up from it
     rise: [3]i32,
@@ -72,6 +75,7 @@ pub const Order = union(enum) {
             .walk, .dig, .rise => |cell| cell,
             .place => |p| p.cell,
             .take => |t| t.cell,
+            .store => |s| s.cell,
         };
     }
 };
@@ -105,6 +109,12 @@ last: ?Pos = null,
 pause: f64 = 0,
 /// how the first order is going
 current: Current = .{},
+/// most blocks one search for a way looks at
+search_limit: usize = pathfind.default_limit,
+/// whether `step` may search for a way; if not, whoever needs one waits. And whether the
+/// last one did
+may_search: bool = true,
+searched: bool = false,
 
 const Current = struct {
     /// once the player is as close as they get, whether that is where they were going
@@ -142,6 +152,19 @@ pub fn clear(self: *Orders, game: *Game) void {
     self.last = null;
     self.pause = 0;
     self.current = .{};
+}
+
+/// `clear`, for the orders of `e`, who isn't the player acted for: they let go of the
+/// break button at once.
+pub fn clearFor(self: *Orders, registry: *entities.Registry, e: entities.Entity) void {
+    _ = registry.remove(Route, e);
+    self.len = 0;
+    self.last = null;
+    self.pause = 0;
+    self.current = .{};
+    const seat = registry.get(Game.Seat, e);
+    seat.break_held = false;
+    seat.mining = null;
 }
 
 /// Whether the break button is held for these orders now.
@@ -222,6 +245,7 @@ pub fn step(self: *Orders, world: anytype, game: *Game, dt: f64) !Step {
         .dig => |cell| try self.dig(world, game, cell, dt, &out),
         .place => |p| try self.place(world, game, p, dt, &out),
         .take => |t| try self.take(world, game, t, dt, &out),
+        .store => |s| try self.store(world, game, s, dt, &out),
         .rise => |cell| try self.rise(world, game, cell, dt, &out),
     };
     if (outcome == .going) return out;
@@ -258,7 +282,9 @@ fn approach(
     if ((route.mode == .fly) != player.flying) route.* = .init(player, goal);
     var next = route.follow(world, player, dt);
     if (next == .search) {
-        try route.search(&game.finder, game.allocator, world, player, pathfind.default_limit);
+        if (!self.may_search) return true;
+        self.searched = true;
+        try route.search(&game.finder, game.allocator, world, player, self.search_limit);
         next = route.follow(world, player, dt);
     }
     switch (next) {
@@ -390,15 +416,59 @@ fn take(
         self.current.idle += dt;
         return if (self.current.idle > answer_seconds) .failed else .going;
     }
-    if (world.getBlock(t.cell[0], t.cell[1], t.cell[2])) |id| if (id != .chest) return .failed;
-    const eye = game.bodyConst().eye(1);
-    if (pathfind.visibleSpot(world, eye, t.cell, Game.block_reach - reach_slack) == null) {
-        return if (try self.approach(world, game, reachGoal(t.cell, true), dt, out)) .going else .failed;
+    if (!try self.reachChest(world, game, t.cell, dt, out)) {
+        return if (self.current.went == null) .going else .failed;
     }
-    out.look = pathfind.center(t.cell);
     out.command = .{ .take = t };
     self.current.carried = carried;
     return .going;
+}
+
+/// Goes to a chest and puts something in, done once there is less of it carried.
+fn store(
+    self: *Orders,
+    world: anytype,
+    game: *Game,
+    s: Command.Store,
+    dt: f64,
+    out: *Step,
+) !Outcome {
+    const carried = game.seat().inventory.countOf(s.item);
+    if (self.current.carried) |before| {
+        if (carried < before) return .done;
+        self.current.idle += dt;
+        return if (self.current.idle > answer_seconds) .failed else .going;
+    }
+    if (carried == 0) return .done;
+    if (!try self.reachChest(world, game, s.cell, dt, out)) {
+        return if (self.current.went == null) .going else .failed;
+    }
+    out.command = .{ .store = s };
+    self.current.carried = carried;
+    return .going;
+}
+
+/// Goes to the chest at `cell`; true once it can be reached, and is looked at. False with
+/// `current.went` set when there is no chest or no way.
+fn reachChest(
+    self: *Orders,
+    world: anytype,
+    game: *Game,
+    cell: [3]i32,
+    dt: f64,
+    out: *Step,
+) !bool {
+    if (world.getBlock(cell[0], cell[1], cell[2])) |id| if (id != .chest) {
+        self.current.went = false;
+        return false;
+    };
+    const eye = game.bodyConst().eye(1);
+    if (pathfind.visibleSpot(world, eye, cell, Game.block_reach - reach_slack) == null) {
+        _ = try self.approach(world, game, reachGoal(cell, true), dt, out);
+        return false;
+    }
+    out.look = pathfind.center(cell);
+    return true;
 }
 
 /// Stands in the middle of `cell`, jumps, and puts a scaffold under the feet.
@@ -450,7 +520,7 @@ fn isStill(player: *const Player) bool {
 }
 
 /// Where the eye will be once a step of `dt` has moved it, for looking from there.
-fn eyeAfter(player: *const Player, dt: f64) Pos {
+pub fn eyeAfter(player: *const Player, dt: f64) Pos {
     return player.eye(1) + player.motion.velocity * @as(Pos, @splat(dt));
 }
 

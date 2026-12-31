@@ -58,6 +58,8 @@ pub const ItemId = enum(u16) {
     dry_grass,
     acacia_log,
     acacia_leaves,
+    hearth,
+    bed,
 
     // items; each has a `Tile` of the same name for its icon
     stick = first_item,

@@ -5,6 +5,9 @@ pub const Game = @import("game/Game.zig");
 pub const Inventory = @import("game/Inventory.zig");
 pub const Items = @import("game/Items.zig");
 pub const Mobs = @import("game/Mobs.zig");
+pub const Villagers = @import("game/Villagers.zig");
+pub const Builder = @import("game/Builder.zig");
+pub const Settlements = @import("game/Settlements.zig");
 pub const entities = @import("game/entities.zig");
 /// Functions that go over all the entities with some components.
 pub const systems = struct {

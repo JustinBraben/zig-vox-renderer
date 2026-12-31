@@ -240,6 +240,42 @@ pub fn texel(tile: Tile, x: i32, y: i32) Rgba {
             ) else metal;
             break :blk p;
         },
+        .hearth_side => blk: {
+            // a fire behind an arch of cobblestone
+            const c = cobblestone(x, y, tileSeed(.cobblestone));
+            const from_middle = @abs(2 * x - 15);
+            const arch: i32 = if (from_middle > 7) 6 else 5;
+            if (from_middle > 9 or y < arch or y > 13) break :blk c;
+            if (from_middle == 9 or y == arch) break :blk scale(c, 0.45);
+            break :blk flame(x, y, 13, seed);
+        },
+        .hearth_top => blk: {
+            // embers in a ring of stones
+            const from_edge = @min(@min(x, tile_size - 1 - x), @min(y, tile_size - 1 - y));
+            const c = cobblestone(x, y, tileSeed(.cobblestone));
+            if (from_edge < 3) break :blk c;
+            if (from_edge == 3) break :blk scale(c, 0.45);
+            if (hash(seed, x, y) > 0.55) break :blk shade(ember, 0.8 + 0.45 * hash(seed +% 1, x, y));
+            break :blk .{ 0x30, 0x22, 0x1e, 0xff };
+        },
+        .bed_side => blk: {
+            // a blanket hanging over a wooden frame
+            const p = planks(x, y, tileSeed(.planks));
+            if (y >= 9 + fringe(x, seed, 0, 1)) break :blk scale(p, if (y == 15) 0.6 else 0.9);
+            const fold: f32 = if (@mod(x, 5) == 0) 0.82 else 1;
+            break :blk shade(blanket, fold * (0.94 + 0.12 * hash(seed, x, y)));
+        },
+        .bed_top => blk: {
+            // the blanket, turned down below the pillow
+            const cloth = 0.95 + 0.1 * hash(seed, x, y);
+            if (y < 5) {
+                const pillow = x >= 2 and x <= 13 and y >= 1;
+                break :blk shade(linen, cloth * @as(f32, if (pillow) 1 else 0.78));
+            }
+            if (y < 7) break :blk shade(linen, cloth * 0.9);
+            const quilt: f32 = if (@mod(x, 5) == 0 or @mod(y - 7, 5) == 0) 0.84 else 1;
+            break :blk shade(blanket, quilt * cloth);
+        },
         .sandstone_side => blk: {
             // layers laid down by the wind, each its own shade, with a thin dark seam
             // between them that wanders a little
@@ -339,6 +375,20 @@ pub fn texel(tile: Tile, x: i32, y: i32) Rgba {
             break :blk if (appears <= stage) .{ 0x1a, 0x18, 0x16, 0xd8 } else .{ 0, 0, 0, 0 };
         },
     };
+}
+
+const ember = rgb(0xe8, 0x70, 0x20);
+const blanket = rgb(0xb0, 0x44, 0x3c);
+const linen = rgb(0xe6, 0xde, 0xcc);
+
+/// A fire that stands on row `floor`: tongues of different heights, yellow at the bottom.
+fn flame(x: i32, y: i32, floor: i32, seed: u32) Rgba {
+    const up = floor - y;
+    const tongue: i32 = 3 + @as(i32, @intFromFloat(hash(seed, x, 7) * 5));
+    if (up > tongue) return .{ 0x24, 0x18, 0x16, 0xff };
+    if (up == 0) return .{ 0x4a, 0x2a, 0x1a, 0xff };
+    const color = if (up <= @divFloor(tongue, 2)) rgb(0xf8, 0xc4, 0x48) else ember;
+    return shade(color, 0.9 + 0.2 * hash(seed, x, y));
 }
 
 /// For each pixel, the crack stage it first shows up in (255 = never): a few wandering

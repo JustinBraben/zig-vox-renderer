@@ -15,8 +15,10 @@ pub const size = 64;
 /// Pixels from the feet to the top of the head.
 pub const height_px = 32;
 /// Most skins at once: the default, the player's own, and one per other player
-/// (`protocol.max_clients` plus the host).
-pub const slot_count = 19;
+/// (`protocol.max_clients` plus the host), then what the villagers wear.
+pub const slot_count = villager_slot + villager_clothes.len;
+/// The first of the villagers' skins.
+pub const villager_slot = 19;
 /// The built-in skin, and the player's own.
 pub const default_slot = 0;
 pub const own_slot = 1;
@@ -265,7 +267,7 @@ pub const Shell = struct {
 /// Every skin in use, by slot, as the GPU's skin textures are to hold them (`dirty`
 /// says which changed since they were uploaded), with their outer layers built.
 /// Slot `default_slot` is the built-in skin, `own_slot` the player's; the rest are
-/// lent to other players. Large: keep it on the heap.
+/// lent to other players, but for the villagers' at the end. Large: keep it on the heap.
 pub const Library = struct {
     skins: [slot_count]Skin,
     shells: [slot_count]Shell,
@@ -276,7 +278,8 @@ pub const Library = struct {
     pub fn init(self: *Library) void {
         self.owners = @splat(null);
         self.dirty = .empty;
-        for (0..slot_count) |slot| self.set(@intCast(slot), default());
+        for (0..villager_slot) |slot| self.set(@intCast(slot), default());
+        for (villager_clothes, villager_slot..) |clothes, slot| self.set(@intCast(slot), plain(clothes));
     }
 
     pub fn set(self: *Library, slot: u32, skin: Skin) void {
@@ -289,7 +292,7 @@ pub const Library = struct {
     /// are taken.
     pub fn slotFor(self: *Library, owner: u32) ?u32 {
         for (self.owners, 0..) |o, slot| if (o == owner) return @intCast(slot);
-        for (self.owners[own_slot + 1 ..], own_slot + 1..) |*o, slot| if (o.* == null) {
+        for (self.owners[own_slot + 1 .. villager_slot], own_slot + 1..) |*o, slot| if (o.* == null) {
             o.* = owner;
             return @intCast(slot);
         };
@@ -417,12 +420,62 @@ fn buildPart(skin: *const Skin, b: Box, out: *[max_part_voxels]Voxel) usize {
     return n;
 }
 
+/// The colors of a plain skin.
+const Clothes = struct {
+    skin_tone: u32,
+    shirt: u32,
+    trousers: u32,
+    hair: u32,
+};
+
+/// What villagers wear: earthy, so that players stand out among them.
+const villager_clothes = [_]Clothes{
+    .{
+        .skin_tone = rgba(226, 184, 150),
+        .shirt = rgba(150, 88, 52),
+        .trousers = rgba(84, 66, 50),
+        .hair = rgba(112, 62, 30),
+    },
+    .{
+        .skin_tone = rgba(150, 104, 74),
+        .shirt = rgba(104, 122, 66),
+        .trousers = rgba(70, 60, 52),
+        .hair = rgba(34, 26, 24),
+    },
+    .{
+        .skin_tone = rgba(204, 154, 116),
+        .shirt = rgba(182, 146, 78),
+        .trousers = rgba(66, 74, 84),
+        .hair = rgba(152, 146, 140),
+    },
+    .{
+        .skin_tone = rgba(106, 72, 52),
+        .shirt = rgba(140, 62, 58),
+        .trousers = rgba(92, 80, 60),
+        .hair = rgba(24, 20, 20),
+    },
+};
+
+/// The slot of the skin that the villager `who` wears.
+pub fn villagerSlot(who: u8) u32 {
+    return villager_slot + @as(u32, @intCast(who % villager_clothes.len));
+}
+
 /// The built-in skin: plain clothes in the colors players had before skins.
 pub fn default() Skin {
-    const skin_tone = rgba(222, 178, 140);
-    const shirt = rgba(52, 110, 190);
-    const trousers = rgba(48, 52, 82);
-    const hair = rgba(70, 48, 30);
+    return plain(.{
+        .skin_tone = rgba(222, 178, 140),
+        .shirt = rgba(52, 110, 190),
+        .trousers = rgba(48, 52, 82),
+        .hair = rgba(70, 48, 30),
+    });
+}
+
+fn plain(clothes: Clothes) Skin {
+    const skin_tone = clothes.skin_tone;
+    const shirt = clothes.shirt;
+    const trousers = clothes.trousers;
+    const hair = clothes.hair;
     const eyes = rgba(30, 30, 40);
     var skin: Skin = .{ .pixels = @splat(0), .model = .classic };
     const colors = [_]struct { Part, u32 }{
@@ -619,7 +672,7 @@ test "slots are lent to owners, kept, and taken back" {
     // two are lent; the rest past `own_slot` can be
     var more: u32 = 0;
     while (lib.slotFor(100 + more) != null) more += 1;
-    try testing.expectEqual(slot_count - own_slot - 1 - 2, more);
+    try testing.expectEqual(villager_slot - own_slot - 1 - 2, more);
 }
 
 test "a PNG header of a skin's size is recognized" {

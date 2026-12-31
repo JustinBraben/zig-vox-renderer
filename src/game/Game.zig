@@ -18,11 +18,14 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const BlockId = @import("../world.zig").BlockId;
 const raycast = @import("../world.zig").raycast;
+const Terrain = @import("../world.zig").Terrain;
 const math = @import("../math.zig");
 const Player = @import("../Player.zig");
 const Inventory = @import("Inventory.zig");
 const Items = @import("Items.zig");
 const Mobs = @import("Mobs.zig");
+const Villagers = @import("Villagers.zig");
+const Settlements = @import("Settlements.zig");
 const input = @import("input.zig");
 const systems = @import("../game.zig").systems;
 const entities = @import("entities.zig");
@@ -31,6 +34,7 @@ const Registry = entities.Registry;
 const Body = entities.Body;
 const Health = entities.Health;
 const Route = entities.Route;
+const Orders = entities.Orders;
 const Hunger = entities.Hunger;
 const Finder = @import("pathfind.zig").Finder;
 const crafting = @import("crafting.zig");
@@ -191,7 +195,7 @@ difficulty: Difficulty = .medium,
 registry: Registry,
 /// the player acted for: the local player's entity, or while `tickPlayer` runs for
 /// another player, theirs. `body`, `health`, `seat` and the rest are this player's.
-/// A `Body`, a `Health`, a `Hunger` and a `Seat`
+/// A `Body`, a `Health`, a `Hunger`, a `Seat` and `Orders`
 player: Entity,
 /// the player at this game's window, which is never destroyed; null on a dedicated
 /// server
@@ -200,6 +204,12 @@ mobs: Mobs = .{},
 /// finds the ways for every `Route` (Route.zig), the players' and the shades'
 finder: Finder = .{},
 containers: Containers = .{},
+/// the settlements and their beds, by the blocks they are
+settlements: Settlements = .{},
+/// the world's terrain, whose homes wanderers live in (Villagers.zig); null for none
+terrain: ?Terrain = null,
+/// seconds before homes are looked for again
+home_timer: f64 = 0,
 /// what is planned to be built; planning and building it only makes orders (Orders.zig)
 blueprint: Blueprint = .{},
 /// where players come back after dying
@@ -217,6 +227,7 @@ pub fn init(allocator: Allocator, spawn: Pos) !Game {
     _ = try registry.emplace(Health, player, .full(max_health));
     _ = try registry.emplace(Hunger, player, .{ .points = max_hunger });
     _ = try registry.emplace(Seat, player, .{});
+    _ = try registry.emplace(Orders, player, .{});
     return .{
         .allocator = allocator,
         .registry = registry,
@@ -285,15 +296,18 @@ pub fn deinit(self: *Game) void {
     self.registry.deinit();
     self.finder.deinit(self.allocator);
     self.containers.deinit(self.allocator);
+    self.settlements.deinit(self.allocator);
     self.blueprint.deinit(self.allocator);
 }
 
-/// Takes away the shades, dropped items, chests and furnaces, leaving the player and the
+/// Takes away the shades, villagers, settlements, dropped items, chests and furnaces, leaving the player and the
 /// blueprint.
 pub fn clearEntities(self: *Game) void {
     Mobs.clear(&self.registry);
+    Villagers.clear(&self.registry);
     Items.clear(&self.registry);
     self.containers.clear(&self.registry);
+    self.settlements.clear(&self.registry);
 }
 
 /// The player's body. Like any component pointer it only stays good until a body is
@@ -319,6 +333,16 @@ pub fn seat(self: *Game) *Seat {
 
 pub fn seatConst(self: *const Game) *const Seat {
     return self.registry.storageConst(Seat).getConst(self.player).?;
+}
+
+/// What the player was told to do. Good until orders are next added or removed (a
+/// player joining or leaving).
+pub fn orders(self: *Game) *Orders {
+    return self.registry.get(Orders, self.player);
+}
+
+pub fn ordersConst(self: *const Game) *const Orders {
+    return self.registry.storageConst(Orders).getConst(self.player).?;
 }
 
 pub fn health(self: *Game) *Health {
@@ -436,6 +460,7 @@ pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
         var it = self.registry.view(.{ Seat, Body });
         while (it.next()) |e| {
             if (n == max_players) break;
+            if (self.registry.has(entities.Villager, e)) continue;
             targets[n] = .{
                 .body = it.get(Body, e).*,
                 .hostile = it.get(Seat, e).mode == .survival and !self.peaceful,
@@ -472,10 +497,11 @@ pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
 }
 
 /// One fixed step of the world without a player of its own (a dedicated server), or
-/// between the players' steps: `stepEntities`, then `stepMobs`.
+/// between the players' steps: `stepEntities`, `stepMobs`, then the villagers.
 pub fn stepWorld(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
     self.stepEntities(world, dt);
     try self.stepMobs(world, daylight, dt);
+    try Villagers.step(self, world, dt);
 }
 
 /// Adds a player at `at`, in `mode`, with a full health and stomach and nothing
@@ -489,6 +515,7 @@ pub fn addPlayer(self: *Game, at: Pos, mode: Mode) !Entity {
     _ = try self.registry.emplace(Health, e, .full(max_health));
     _ = try self.registry.emplace(Hunger, e, .{ .points = max_hunger });
     _ = try self.registry.emplace(Seat, e, .{ .mode = mode });
+    _ = try self.registry.emplace(Orders, e, .{});
     if (mode == .creative) self.registry.get(Seat, e).inventory.fillEmpty();
     return e;
 }
@@ -502,7 +529,11 @@ pub fn removePlayer(self: *Game, e: Entity) void {
 
 /// How many players there are.
 pub fn playerCount(self: *const Game) usize {
-    return self.registry.len(Seat);
+    // in a joined game, villagers have no `Seat`
+    var n: usize = 0;
+    var it = self.registry.viewConst(.{Seat});
+    while (it.next()) |e| n += @intFromBool(!self.registry.has(entities.Villager, e));
+    return n;
 }
 
 /// What happened in a `tick`, for the sounds.
@@ -522,10 +553,13 @@ pub const TickEvents = struct {
     ate: bool = false,
     /// the open screen was closed (`close_screen`)
     closed_screen: bool = false,
+    /// what a villager said
+    talk: Villagers.Talk = .none,
 
     /// Adds what also happened in `other`, for the steps of one frame.
     pub fn add(self: *TickEvents, other: TickEvents) void {
         self.picked = self.picked or other.picked;
+        if (other.talk != .none) self.talk = other.talk;
         self.hurt = self.hurt or other.hurt;
         self.died = self.died or other.died;
         self.hit = self.hit or other.hit;
@@ -554,6 +588,9 @@ pub const Presses = struct {
     /// what to take out of chests (`take`)
     takes: [input.TickInput.max_commands]input.Command.Take = undefined,
     take_count: usize = 0,
+    /// what to put into chests (`store`)
+    stores: [input.TickInput.max_commands]input.Command.Store = undefined,
+    store_count: usize = 0,
     /// the open screen was closed
     closed_screen: bool = false,
 };
@@ -580,6 +617,10 @@ pub fn applyCommands(self: *Game, in: input.TickInput) !Presses {
         .take => |what| {
             presses.takes[presses.take_count] = what;
             presses.take_count += 1;
+        },
+        .store => |what| {
+            presses.stores[presses.store_count] = what;
+            presses.store_count += 1;
         },
         .select_slot => |slot| if (slot < Inventory.hotbar) {
             self.seat().inventory.selected = slot;
@@ -609,6 +650,10 @@ pub fn applyCommands(self: *Game, in: input.TickInput) !Presses {
             player.setFlying(flying);
             self.seat().mining = null;
         },
+        .spawn_villager => if (self.seat().mode == .creative and !self.predicting) {
+            _ = try Villagers.spawn(self, self.body().motion.position);
+        },
+        .set_job => |set| if (!self.predicting) Villagers.setJob(self, set.villager, set.job),
     };
     return presses;
 }
@@ -634,6 +679,7 @@ pub fn tick(
     events.picked = stepped.picked > 0;
     events.died = stepped.died;
     try self.stepMobs(world, daylight, dt);
+    try Villagers.step(self, world, dt);
     events.hurt = events.died or self.health().points < health_before;
     try self.act(world, in, presses, dt, &events);
     return events;
@@ -661,6 +707,29 @@ pub fn tickPlayer(
     events.picked = stepped.picked > 0;
     events.died = stepped.died;
     events.hurt = events.died or self.health().points < health_before;
+    try self.act(world, in, presses, dt, &events);
+    return events;
+}
+
+/// One fixed step of the villager `who` with the `in`put made for them (Villagers.zig):
+/// like a player's, but falls don't hurt them, they never hunger, and what lies on the
+/// ground stays there.
+pub fn tickVillager(
+    self: *Game,
+    world: anytype,
+    who: Entity,
+    in: input.TickInput,
+    dt: f64,
+) !TickEvents {
+    const acting = self.player;
+    self.player = who;
+    defer self.player = acting;
+    var events: TickEvents = .{};
+    const presses = try self.applyCommands(in);
+    self.moveBy(world, in, dt);
+    _ = self.body().takeLanding();
+    self.hunger().* = .{ .points = max_hunger };
+    self.health().tick(@floatCast(dt));
     try self.act(world, in, presses, dt, &events);
     return events;
 }
@@ -744,7 +813,13 @@ fn act(
         }
     }
     events.dug = try self.dig(world, target, self.seat().break_held, clicked, @floatCast(dt));
-    if (use_held and !events.dug) {
+    const villager = if (use_held)
+        self.villagerAt(eye, forward, if (target) |hit| hit.distance else block_reach)
+    else
+        null;
+    if (villager) |who| {
+        events.talk = try Villagers.talk(self, who.entity);
+    } else if (use_held and !events.dug) {
         const fed = .{ self.hunger().points, self.health().points };
         events.placed = try self.use(world, target);
         events.ate = self.hunger().points > fed[0] or self.health().points > fed[1];
@@ -755,6 +830,7 @@ fn act(
     for (presses.takes[0..presses.take_count]) |t| {
         if (self.take(world, t.cell, t.item, t.count) > 0) events.picked = true;
     }
+    for (presses.stores[0..presses.store_count]) |s| _ = self.store(world, s.cell, s.item);
     if (pick_target) if (target) |hit| self.pick(hit);
     if (throw_held) try self.throwHeld(forward);
 }
@@ -762,6 +838,11 @@ fn act(
 /// The shade the player looks at from `origin` along `dir` (unit length), within `reach`.
 pub fn mobAt(self: *const Game, origin: Pos, dir: math.Vec3, reach: f32) ?Mobs.Hit {
     return Mobs.raycast(&self.registry, origin, dir, reach);
+}
+
+/// The villager the player looks at, as `mobAt`.
+pub fn villagerAt(self: *const Game, origin: Pos, dir: math.Vec3, reach: f32) ?Mobs.Hit {
+    return Mobs.raycastKind(&self.registry, entities.Villager, origin, dir, reach);
 }
 
 /// The player hits `shade` with the held item, the way it looks (`forward`):
@@ -926,8 +1007,9 @@ fn dropAt(self: *Game, b: [3]i32, stack: Stack) !void {
 }
 
 /// The chest or furnace that was at the broken block `b`, if any, goes away and drops
-/// everything it held.
+/// everything it held. So does the settlement or the bed that it was.
 fn spillContainer(self: *Game, b: [3]i32) !void {
+    self.settlements.remove(&self.registry, b);
     const entity = self.containers.take(b) orelse return;
     defer self.registry.destroy(entity);
     if (self.seat().container) |open| {
@@ -1009,6 +1091,11 @@ pub fn place(self: *Game, world: anytype, hit: raycast.Hit) !bool {
         self.seat().opened_at = hit.block;
         return false;
     }
+    // one that did nothing so far: lost with a damaged save, on another settlement's land
+    // when it was placed, or a bed that came with a wanderer's home
+    if ((hit.id == .hearth or hit.id == .bed) and !self.settlements.map.contains(hit.block)) {
+        try self.settlements.placed(&self.registry, hit.block, hit.id);
+    }
     if (std.meta.eql(hit.normal, .{ 0, 0, 0 })) return false;
     const id = (self.seat().inventory.held() orelse return false).block() orelse return false;
     // grass and flowers make way, like air
@@ -1033,6 +1120,7 @@ fn anyoneIn(self: *const Game, p: [3]i32) bool {
 fn putBlock(self: *Game, world: anytype, p: [3]i32, id: BlockId) !void {
     try world.setBlock(p[0], p[1], p[2], id);
     if (Containers.Kind.of(id) != null) try self.containers.create(&self.registry, p, id);
+    try self.settlements.placed(&self.registry, p, id);
 }
 
 /// Plants only grow on soil.
@@ -1061,6 +1149,19 @@ pub const BuildCheck = enum {
 pub fn checkBuild(self: *const Game, world: anytype, cell: [3]i32, what: ItemId) BuildCheck {
     const id = what.block() orelse return .no_item;
     if (self.seatConst().inventory.countOf(what) == 0) return .no_item;
+    switch (roomFor(world, cell, id)) {
+        .ok => {},
+        else => |no| return no,
+    }
+    const player = self.bodyConst();
+    if (cellDistance(player.eye(1), cell) > block_reach) return .too_far;
+    if (id.isSolid() and self.anyoneIn(cell)) return .in_player;
+    return .ok;
+}
+
+/// The part of `checkBuild` that is about the world: whether the block `id` could go at
+/// `cell` whoever placed it, `.too_far` where the world isn't loaded.
+pub fn roomFor(world: anytype, cell: [3]i32, id: BlockId) BuildCheck {
     const there = world.getBlock(cell[0], cell[1], cell[2]) orelse return .too_far;
     // like air, water, grass and flowers make way
     if (there != .air and there != .water and !there.isPlant()) return .occupied;
@@ -1077,9 +1178,6 @@ pub fn checkBuild(self: *const Game, world: anytype, cell: [3]i32, what: ItemId)
         const next = world.getBlock(cell[0] + d[0], cell[1] + d[1], cell[2] + d[2]) orelse continue;
         if (next.isSolid()) break;
     } else return .no_support;
-    const player = self.bodyConst();
-    if (cellDistance(player.eye(1), cell) > block_reach) return .too_far;
-    if (id.isSolid() and self.anyoneIn(cell)) return .in_player;
     return .ok;
 }
 
@@ -1125,6 +1223,25 @@ pub fn take(self: *Game, world: anytype, cell: [3]i32, what: ItemId, count: u32)
         if (moved < stack.count or left == 0) break;
     }
     return count - left;
+}
+
+/// Moves all of `what` that the player carries into the chest at `cell`, as many as fit,
+/// if they reach it. Returns how many.
+pub fn store(self: *Game, world: anytype, cell: [3]i32, what: ItemId) u32 {
+    if (world.getBlock(cell[0], cell[1], cell[2]) != .chest) return 0;
+    if (cellDistance(self.bodyConst().eye(1), cell) > block_reach) return 0;
+    const entity = self.containers.get(cell) orelse return 0;
+    const chest = self.registry.tryGet(Containers.Chest, entity) orelse return 0;
+    var moved: u32 = 0;
+    for (&self.seat().inventory.slots) |*slot| {
+        if (slot.count == 0 or slot.item != what) continue;
+        const left = Inventory.addTo(chest.slots[0..], slot.*);
+        moved += slot.count - left;
+        slot.count = left;
+        if (left > 0) break;
+        slot.* = .{};
+    }
+    return moved;
 }
 
 /// The block to outline for `use` at `hit`: where the held block would go, or `hit`'s

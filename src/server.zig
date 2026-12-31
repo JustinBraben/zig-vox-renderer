@@ -117,6 +117,14 @@ pub fn main(init: std.process.Init) !void {
         };
     }
 
+    game.terrain = world.terrain;
+    if (world.savedSettlements(gpa)) |data| {
+        defer gpa.free(data);
+        game.settlements.decode(&game.registry, data) catch |err| {
+            log.err("settlements.dat is damaged ({t}); some settlements or villagers are lost", .{err});
+        };
+    }
+
     const session = try net.Session.hostAlone(gpa, io, options.port);
     defer session.destroy();
     defer session.release(&world, &game);
@@ -186,6 +194,7 @@ fn save(world: *World, game: *Game, session: *net.Session, saved: *Save.Player, 
     saved.random = game.randomState();
     world.savePlayer(saved.*) catch |err| log.err("saving the world's settings failed: {t}", .{err});
     saveBlueprint(world, game) catch |err| log.err("saving the blueprint failed: {t}", .{err});
+    saveSettlements(world, game) catch |err| log.err("saving the settlements failed: {t}", .{err});
     var entities: std.ArrayList(u8) = .empty;
     defer entities.deinit(game.allocator);
     game.encodeEntities(&entities) catch |err| {
@@ -200,6 +209,13 @@ fn saveBlueprint(world: *World, game: *const Game) !void {
     defer data.deinit(game.allocator);
     try game.blueprint.encode(&game.registry, &data);
     try world.saveBlueprint(data.items);
+}
+
+fn saveSettlements(world: *World, game: *const Game) !void {
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(game.allocator);
+    try game.settlements.encode(&game.registry, game.allocator, &data);
+    try world.saveSettlements(data.items);
 }
 
 /// What `net.Session.update` asks of a host without a player.

@@ -47,6 +47,10 @@ pub const BlockId = enum(u8) {
     dry_grass,
     acacia_log,
     acacia_leaves,
+    /// founds a settlement where it's placed (game/Settlements.zig)
+    hearth,
+    /// a villager's place in a settlement
+    bed,
     _,
 
     /// Every named block except air, in declaration order (the player's block palette).
@@ -155,10 +159,10 @@ pub const BlockId = enum(u8) {
             .dirt, .sand, .mud => 0.75,
             .grass, .snowy_grass, .dry_grass, .gravel, .clay => 0.9,
             .sandstone => 1.5,
-            .log, .palm_log, .acacia_log, .planks, .crafting_table => 2.0,
+            .log, .palm_log, .acacia_log, .planks, .crafting_table, .bed => 2.0,
             .chest => 2.5,
             .stone => 2.25,
-            .cobblestone, .furnace => 2.5,
+            .cobblestone, .furnace, .hearth => 2.5,
             .deepstone => 3.25,
             .coal_ore => 3.0,
             .iron_ore => 3.5,
@@ -184,6 +188,7 @@ pub const BlockId = enum(u8) {
             .furnace,
             .sandstone,
             .ice,
+            .hearth,
             => .pickaxe,
             .log,
             .palm_log,
@@ -194,6 +199,7 @@ pub const BlockId = enum(u8) {
             .bamboo,
             .scaffold,
             .cactus,
+            .bed,
             => .axe,
             .grass,
             .snowy_grass,
@@ -224,6 +230,7 @@ pub const BlockId = enum(u8) {
     pub fn lightEmission(self: BlockId) u4 {
         return switch (self) {
             .lamp => 15,
+            .hearth => 13,
             // a faint glow, so crystal shows up in a dark cave
             .crystal_ore => 4,
             else => 0,
@@ -286,6 +293,8 @@ pub const BlockId = enum(u8) {
             .dry_grass => sided(.dry_grass_side, .dry_grass_top, .dirt),
             .acacia_log => sided(.acacia_log_side, .acacia_log_top, .acacia_log_top),
             .acacia_leaves => all(.acacia_leaves),
+            .hearth => sided(.hearth_side, .hearth_top, .cobblestone),
+            .bed => sided(.bed_side, .bed_top, .planks),
             _ => null,
         };
     }
@@ -338,6 +347,8 @@ pub const BlockId = enum(u8) {
             .dry_grass => rgb(0xb0, 0xa0, 0x52),
             .acacia_log => rgb(0x70, 0x60, 0x50),
             .acacia_leaves => rgb(0x6a, 0x88, 0x36),
+            .hearth => rgb(0xb0, 0x62, 0x3c),
+            .bed => rgb(0xb4, 0x4a, 0x40),
             _ => rgb(0xff, 0x00, 0xff),
         };
     }
@@ -453,6 +464,10 @@ pub const Tile = enum(u8) {
     acacia_log_side,
     acacia_log_top,
     acacia_leaves,
+    hearth_side,
+    hearth_top,
+    bed_side,
+    bed_top,
 
     pub const count = @typeInfo(Tile).@"enum".field_names.len;
     pub const crack_stages = 10;
