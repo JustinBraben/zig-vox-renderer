@@ -148,6 +148,7 @@ The inventory holds 36 slots: the hotbar and a 27-slot backpack, opened with E. 
 - two bamboo over two sticks → 4 scaffolds, for building higher than you reach (see Blueprint mode); they break quickly and always drop themselves
 - eight cobblestone around an empty middle → furnace; eight planks the same way → chest
 - eight cobblestone around a coal → hearth, which founds a settlement; three planks over two sticks at the sides → bed, for a villager (see Settlements and villagers)
+- three wheat in a row → bread
 
 A chest holds 27 stacks. A furnace smelts what's in its top slot, burning the fuel below it, one item every 5 seconds: iron and gold ore into ingots, sand into glass, cobblestone into stone, logs into coal. Coal burns for 8 items, logs and planks for 1.5, a stick for half of one. Furnaces keep going while you're away, and breaking a chest or furnace drops everything in it.
 
@@ -162,9 +163,14 @@ Place a **hearth** to found a settlement. Its land goes 32 blocks out from the h
 **Settlement mode** (M, in the third-person camera with the free mouse) shows the settlement you look at, or else the nearest: posts where its land ends, and on the right who lives there, what they do, and what is in its chests, which are its storage. Click a villager to give them the next job:
 
 - **Idle:** they wander about.
-- **Builder:** they dig and place what is planned (see Blueprint mode) on the settlement's land, digging first and then from the bottom up, with blocks from its chests, and put back what they have left. Each takes a block no one else is on, you included, and you can build the same plan alongside them. They don't put up scaffolds, so they leave what they can't reach from the ground or from what is built, and try it again later. The panel says when storage has none of what they need.
+- **Builder:** they dig and place what is planned (see Blueprint mode) on the settlement's land, digging first and then from the bottom up, with blocks from its chests, and put back what they have left. With a gatherer around, they dig only where they are to build. Each takes a block no one else is on, you included, and you can build the same plan alongside them. They don't put up scaffolds, so they leave what they can't reach from the ground or from what is built, and try it again later. The panel says when storage has none of what they need.
 
-Villagers don't get hungry or hurt, and shades leave them alone. They stand still while no one is near: a settlement out of sight waits for you.
+- **Gatherer:** they dig what is marked to be dug (the dig tool of Blueprint mode) with the best tool there is in the chests, and bring back what drops, and whatever else lies on the settlement's land. What needs a better tool than there is, they leave, and the panel says which.
+- **Farmer:** they harvest ripe wheat and plant it again, and plant seeds that are planned in Blueprint mode, which is how to lay out a field. They bake the wheat into bread, and put that and spare seeds in the chests.
+
+**Wheat** grows from seeds, which one tuft of tall grass in eight drops in survival. Plant them on grass or dirt; they take about eight minutes to ripen, near you or not. Ripe wheat drops wheat and one or two seeds, and breaking it earlier gives the seeds back. On a settlement's land, a harvested patch is planted again by its farmers; dig up what isn't ripe to be rid of it.
+
+Villagers eat once every ten minutes from the settlement's chests: apples and bread, not golden apples. Without, they get hungry, and rest for a while after everything they do. They don't get hurt, and shades leave them alone. They stand still while no one is near: a settlement out of sight waits for you.
 
 ## Biomes
 
@@ -198,7 +204,7 @@ The world goes down to y = -64, where an unbreakable bedrock floor ends it; belo
 
 ## Saves
 
-Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`), the blueprint (`blueprint.dat`), and the settlements, their villagers and the homes left empty (`settlements.dat`) are saved in a `saves/` folder next to the executable (`zig-out/Debug/bin/saves`, or `zig-out/ReleaseFast/bin/saves` with `-Doptimize=ReleaseFast`: each build mode has its own), one `world-<seed>` folder per seed: when a world is picked, every 30 seconds, when chunks unload, when switching seeds, when quitting to the title screen and on exit. The title screen lists the folders with a saved player. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
+Edits, the player, the contents of chests and furnaces and the items lying on the ground (`entities.dat`), the blueprint (`blueprint.dat`), and the settlements, their villagers, the crops and the homes left empty (`settlements.dat`) are saved in a `saves/` folder next to the executable (`zig-out/Debug/bin/saves`, or `zig-out/ReleaseFast/bin/saves` with `-Doptimize=ReleaseFast`: each build mode has its own), one `world-<seed>` folder per seed: when a world is picked, every 30 seconds, when chunks unload, when switching seeds, when quitting to the title screen and on exit. The title screen lists the folders with a saved player. Delete a world's folder to start it over. Chunks you edited keep their saved blocks when cave generation changes, so a cave can end abruptly at the edge of one in older worlds.
 
 ## Multiplayer (LAN)
 
@@ -279,7 +285,7 @@ Views walk from the back of the smallest storage among their components, so the 
 
 Each block of the blueprint is an entity too (`src/game/Blueprint.zig`): a `Planned` with its position, and a `Place` with the block to put there, a `Clear` when it's to be dug first, or both. A `Scaffold` marks one the player put up, and `Blocked` one that couldn't be done.
 
-What a player was told to do is an `Orders` of theirs. A villager (`src/game/Villagers.zig`) has the same components as a player and a `Villager`: `Orders` turns what they are up to into the same input a player gives, and `Game.tickVillager` steps them by it, so they dig, build and carry by the rules players do. A `Settlement` and a `Bed` are found by their block, as chests are (`src/game/Settlements.zig`). A builder (`src/game/Builder.zig`) marks the planned block they are on `Claimed`, and one they couldn't do `Skipped` for a while.
+What a player was told to do is an `Orders` of theirs. A villager (`src/game/Villagers.zig`) has the same components as a player and a `Villager`: `Orders` turns what they are up to into the same input a player gives, and `Game.tickVillager` steps them by it, so they dig, build and carry by the rules players do. A `Settlement` and a `Bed` are found by their block, as chests are (`src/game/Settlements.zig`). So is a `Crop` (`src/game/Crops.zig`). What a villager does next is up to their job (`src/game/jobs.zig`, and `Builder.zig`, `Gatherer.zig` and `Farmer.zig` next to it): they mark the planned block, crop or dropped item they are on `Claimed`, and one they couldn't get done `Skipped` for a while.
 
 Whoever is going somewhere has a `Route` next to their `Body`: the player on the way to what they were told to do, and shades going around something. It holds the blocks to go through (`src/game/Route.zig`), found with A* over the blocks (`src/game/pathfind.zig`), with one set of moves for walking and another for flying. `Route.follow` turns it into the direction for each physics step, and says when to search again. The player still moves only through their `TickInput`, so replays and multiplayer don't need to know about it. A search looks at a set number of blocks and never at the clock, so that replays come out the same.
 
@@ -324,20 +330,20 @@ Done items are at the top. They stay for twenty commits after the one that finis
 
 | Done | Item | Finished in |
 | --- | --- | --- |
-| [x] | More biomes: desert, taiga, swamp and savanna, with their blocks drawn in every texture pack | |
-| [x] | Chat between players on the command line | |
-| [x] | Add options for graphics to have `Fullscreen`, `Borderless`, `Windowed` | |
+| [x] | More biomes: desert, taiga, swamp and savanna, with their blocks drawn in every texture pack | cda28ab |
+| [x] | Chat between players on the command line | 67804dd |
+| [x] | Add options for graphics to have `Fullscreen`, `Borderless`, `Windowed` | 2f2189d |
 | [x] | Third-person camera: cut away roofs, trees and caves that hide the player | 0fb640d |
 | [x] | Third-person camera: keep moving around with the inventory open; it snaps to the top left or is dragged anywhere, and minimizes to look around until clicked | 3ba696c |
-| [x] | Third-person camera: load terrain around an unlocked camera, not only around the player | 0c12edb |
 | [x] | Orders are kept in the ECS | 3fa07f9 |
 | [x] | Villagers: they walk about | 158c7ad |
 | [x] | Settlements: a hearth founds one, and settlement mode shows it | 1e79e38 |
 | [x] | Wanderers in tiny homes, recruited for food and a free bed | 07fb1aa |
 | [x] | Villagers: builders build the blueprint from the settlement's chests | 42f519a |
 | [x] | Villagers and settlements in multiplayer | cd14c8d |
-| [ ] | Villagers: gatherers, who dig a marked area and store what drops | |
-| [ ] | Villagers: farmers, with soil, seeds and crops that grow; villagers then eat | |
+| [x] | Villagers: gatherers, who dig what's marked and store what lies around | 2d815d9 |
+| [x] | Villagers: farmers, wheat and bread; villagers eat | 14a897a |
+| [ ] | Crops: other kinds, tilled soil, and light and water that matter | |
 | [ ] | Villagers: guards, who fight the shades; warring cities after that | |
 | [ ] | Villagers: builders put up scaffolds | |
 | [ ] | Settlements: go on, or catch up, while no one is near; and near joined players in a world opened to LAN | |
