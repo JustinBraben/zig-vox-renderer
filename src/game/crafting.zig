@@ -75,6 +75,12 @@ const shaped = [_]Shaped{
         .key = &.{ .{ 'G', .gold_ingot }, .{ 'A', .apple } },
         .result = .golden_apple,
     },
+    // farmers make it the same way (Farmer.zig)
+    .{
+        .rows = &.{"WWW"},
+        .key = &.{.{ 'W', .wheat }},
+        .result = .bread,
+    },
 } ++ armor(.iron_ingot, .iron_helmet, .iron_chestplate, .iron_leggings, .iron_boots) ++
     armor(
         .gold_ingot,

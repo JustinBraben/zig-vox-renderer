@@ -1,19 +1,18 @@
 //! The builder's job: a villager (Villagers.zig) digs and places what is planned
 //! (Blueprint.zig) on their settlement's land, with blocks from its chests.
 //!
-//! `next` picks one thing at a time for their `Orders`, as `Blueprint.next` does for the
-//! player. What a builder is on is `Claimed`, so that nobody else goes for it, and what
-//! they couldn't do is left alone for a while (`Skipped`): the rest may get them there.
-//! They stay on the ground and on what is built, without scaffolds.
+//! What is only to be dug is a gatherer's (Gatherer.zig), if there is one. Builders stay on the ground and on what is built, without scaffolds.
 
 const std = @import("std");
-const pathfind = @import("pathfind.zig");
 const Game = @import("Game.zig");
 const Blueprint = @import("Blueprint.zig");
 const Containers = @import("Containers.zig");
 const Settlements = @import("Settlements.zig");
-const Orders = @import("Orders.zig");
-const Order = Orders.Order;
+const Order = @import("Orders.zig").Order;
+const jobs = @import("jobs.zig");
+const Best = jobs.Best;
+const Claimed = jobs.Claimed;
+const Skipped = jobs.Skipped;
 const ItemId = @import("item.zig").ItemId;
 const BlockId = @import("../world.zig").BlockId;
 const entities = @import("entities.zig");
@@ -24,54 +23,17 @@ const Planned = Blueprint.Planned;
 const Place = Blueprint.Place;
 const Clear = Blueprint.Clear;
 
-/// A builder is on their way to do it.
-pub const Claimed = struct { by: Entity };
-
-/// A builder couldn't do it; they try again after `seconds`.
-pub const Skipped = struct { seconds: f32 };
-
-/// how long that is
-const skip_seconds = 20.0;
 /// the most taken out of a chest at once
 const max_taken = 64;
-
-/// Whether someone other than `who` is on the planned block `e`.
-pub fn claimedByOther(registry: *const Registry, e: Entity, who: Entity) bool {
-    const claim = registry.storageConst(Claimed).getConst(e) orelse return false;
-    if (claim.by.eql(who) or !registry.valid(claim.by)) return false;
-    // a villager who does something else now has let go of it
-    const villager = registry.storageConst(Villager).getConst(claim.by) orelse return false;
-    return villager.job == .builder;
-}
-
-/// Lets go of what the builder `who` was on.
-fn release(registry: *Registry, who: Entity) void {
-    var it = registry.view(.{Claimed});
-    while (it.next()) |e| {
-        if (it.get(Claimed, e).by.eql(who)) _ = registry.remove(Claimed, e);
-    }
-}
-
-/// Lets time pass for what was skipped.
-pub fn tickSkipped(registry: *Registry, seconds: f32) void {
-    var it = registry.view(.{Skipped});
-    while (it.next()) |e| {
-        const skipped = it.get(Skipped, e);
-        skipped.seconds -= seconds;
-        if (skipped.seconds <= 0) _ = registry.remove(Skipped, e);
-    }
-}
 
 /// The next thing for the builder whom `game` acts for to do, for the settlement of
 /// `hearth`: digging first, from the top down; then what to place, from the bottom up,
 /// or a chest to take it from; and with nothing left, putting away what they carry. Null
 /// for nothing; `Villager.lacks` then says what storage has none of.
-pub fn next(game: *Game, world: anytype, hearth: [3]i32) !?Order {
+pub fn next(game: *Game, world: anytype, hearth: [3]i32, settlement: Entity) !?Order {
     const registry = &game.registry;
     const who = game.player;
-    release(registry, who);
-    registry.get(Villager, who).lacks = null;
-    const settlement = game.settlements.at(registry, hearth) orelse return null;
+    const gathered = jobs.anyone(registry, hearth, .gatherer);
     var stock_buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
     const stock = Settlements.stored(registry, &game.containers, settlement, &stock_buf);
 
@@ -84,7 +46,7 @@ pub fn next(game: *Game, world: anytype, hearth: [3]i32) !?Order {
         const cell = it.get(Planned, e).cell;
         if (!Settlements.covers(hearth, cell) or registry.has(Skipped, e)) continue;
         if (!Settlements.owns(registry, settlement, cell)) continue;
-        if (claimedByOther(registry, e, who) or playerIsOn(registry, cell)) continue;
+        if (jobs.claimedByOther(registry, e, who) or jobs.playerIsOn(registry, cell)) continue;
         const there = world.getBlock(cell[0], cell[1], cell[2]) orelse continue;
         const here: Best = .{
             .e = e,
@@ -93,6 +55,7 @@ pub fn next(game: *Game, world: anytype, hearth: [3]i32) !?Order {
         };
         if (registry.has(Clear, e)) {
             if (!Blueprint.clearable(there)) continue;
+            if (gathered and !registry.has(Place, e)) continue;
             if (dig) |best| {
                 if (cell[1] < best.cell[1]) continue;
                 if (cell[1] == best.cell[1] and !here.before(best)) continue;
@@ -103,7 +66,7 @@ pub fn next(game: *Game, world: anytype, hearth: [3]i32) !?Order {
             // done already; whoever builds takes it off the plan
             if (there != id and Game.roomFor(world, cell, id) != .ok) continue;
             if (place) |best| if (!here.before(best)) continue;
-            if (there != id and !has(game, stock, planned.item)) {
+            if (there != id and !jobs.has(game, stock, planned.item)) {
                 lacks = planned.item;
                 continue;
             }
@@ -112,11 +75,9 @@ pub fn next(game: *Game, world: anytype, hearth: [3]i32) !?Order {
     }
     const best = dig orelse place orelse {
         registry.get(Villager, who).lacks = lacks;
-        return putAway(game, world, settlement);
+        return jobs.putAway(game, world, settlement);
     };
-    if (registry.tryGet(Claimed, best.e)) |claim| {
-        claim.by = who;
-    } else _ = try registry.emplace(Claimed, best.e, .{ .by = who });
+    try jobs.claim(registry, best.e, who);
     if (dig != null) return .{ .dig = best.cell };
 
     const item = registry.get(Place, best.e).item;
@@ -129,38 +90,12 @@ pub fn next(game: *Game, world: anytype, hearth: [3]i32) !?Order {
             .planned = true,
         } };
     }
-    const chest = chestFor(game, world, settlement, item, .take) orelse return null;
+    const chest = jobs.chestFor(game, world, settlement, item, .take) orelse return null;
     return .{ .take = .{
         .cell = chest,
         .item = item,
         .count = needed(registry, settlement, item),
     } };
-}
-
-const Best = struct {
-    e: Entity,
-    cell: [3]i32,
-    distance: f64,
-
-    fn before(a: Best, b: Best) bool {
-        return Blueprint.before(a.cell, a.distance, b.cell, b.distance);
-    }
-};
-
-/// Whether a player was told to do something at `cell`.
-fn playerIsOn(registry: *const Registry, cell: [3]i32) bool {
-    const all = registry.storageConst(Orders);
-    for (all.entities.items, all.values.items) |e, *orders| {
-        if (registry.has(Villager, e)) continue;
-        if (orders.digs(cell) or orders.placedAt(cell) != null) return true;
-    }
-    return false;
-}
-
-fn has(game: *const Game, stock: []const Blueprint.Need, item: ItemId) bool {
-    if (game.seatConst().inventory.countOf(item) > 0) return true;
-    for (stock) |kind| if (kind.item == item) return true;
-    return false;
 }
 
 /// How many of `item` the plan takes on the land of `settlement`, up to `max_taken`.
@@ -176,70 +111,6 @@ fn needed(registry: *const Registry, settlement: Entity, item: ItemId) u16 {
     return n;
 }
 
-/// The nearest chest of `settlement` that has `item`, or has room for it.
-fn chestFor(
-    game: *const Game,
-    world: anytype,
-    settlement: Entity,
-    item: ItemId,
-    what: enum { take, store },
-) ?[3]i32 {
-    const registry = &game.registry;
-    const pos = game.bodyConst().motion.position;
-    var best: ?[3]i32 = null;
-    var best_distance: f64 = 0;
-    var it = game.containers.map.iterator();
-    while (it.next()) |entry| {
-        const cell = entry.key_ptr.*;
-        const chest = registry.storageConst(Containers.Chest).getConst(entry.value_ptr.*) orelse continue;
-        for (chest.slots) |slot| {
-            if (slot.count > 0 and slot.item == item) {
-                if (what == .take or slot.roomFor(item) > 0) break;
-            } else if (what == .store and slot.count == 0) break;
-        } else continue;
-        if (world.getBlock(cell[0], cell[1], cell[2]) != .chest) continue;
-        if (!Settlements.owns(registry, settlement, cell)) continue;
-        const distance = Game.cellDistance(pos, cell);
-        if (best) |b| {
-            if (distance > best_distance) continue;
-            // the same whatever order they are in
-            if (distance == best_distance and !std.mem.lessThan(i32, &cell, &b)) continue;
-        }
-        best = cell;
-        best_distance = distance;
-    }
-    return best;
-}
-
-/// What the builder still carries goes back into a chest.
-fn putAway(game: *const Game, world: anytype, settlement: Entity) ?Order {
-    for (game.seatConst().inventory.slots) |slot| {
-        if (slot.count == 0) continue;
-        const chest = chestFor(game, world, settlement, slot.item, .store) orelse continue;
-        return .{ .store = .{ .cell = chest, .item = slot.item } };
-    }
-    return null;
-}
-
-/// An order of the builder whom `game` acts for ended: what is done goes off the plan,
-/// and what couldn't be waits.
-pub fn ended(game: *Game, world: anytype, was: Orders.Step.Ended) !void {
-    const registry = &game.registry;
-    switch (was.order) {
-        .walk, .store, .rise => return,
-        .dig, .place, .take => {},
-    }
-    if (was.done) {
-        if (was.order != .take) try game.blueprint.ended(world, game, was);
-        return;
-    }
-    var it = registry.view(.{Claimed});
-    while (it.next()) |e| {
-        if (!it.get(Claimed, e).by.eql(game.player)) continue;
-        if (!registry.has(Skipped, e)) _ = try registry.emplace(Skipped, e, .{ .seconds = skip_seconds });
-    }
-}
-
 const testing = std.testing;
 const Villagers = @import("Villagers.zig");
 const TestWorld = Game.TestWorld;
@@ -247,7 +118,7 @@ const test_dt = 1.0 / 60.0;
 
 /// A settlement around (0, 0, 0) with a chest that has `stock`, and the player off to the
 /// side.
-fn testSettlement(world: *TestWorld, stock: []const @import("item.zig").Stack) !Game {
+pub fn testSettlement(world: *TestWorld, stock: []const @import("item.zig").Stack) !Game {
     var game = try Game.init(testing.allocator, .{ 20.5, 0, 20.5 });
     errdefer game.deinit();
     game.setPeaceful(true);
@@ -259,11 +130,21 @@ fn testSettlement(world: *TestWorld, stock: []const @import("item.zig").Stack) !
     return game;
 }
 
-fn testBuilder(game: *Game, at: [3]f64) !Entity {
+/// How much of `item` the test settlement stores.
+pub fn stockOf(game: *const Game, item: ItemId) u32 {
+    const settlement = game.settlements.at(&game.registry, .{ 0, 0, 0 }).?;
+    var buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
+    for (Settlements.stored(&game.registry, &game.containers, settlement, &buf)) |kind| {
+        if (kind.item == item) return kind.count;
+    }
+    return 0;
+}
+
+pub fn testVillager(game: *Game, at: [3]f64, job: jobs.Job) !Entity {
     const e = try Villagers.spawn(game, at);
     const own = game.registry.get(Villager, e);
     own.home = .{ 0, 0, 0 };
-    own.job = .builder;
+    own.job = job;
     return e;
 }
 
@@ -272,8 +153,8 @@ test "builders dig and place what's planned from a chest, and put the rest back"
     defer world.deinit();
     var game = try testSettlement(&world, &.{ .of(.planks, 60), .of(.glass, 3) });
     defer game.deinit();
-    const a = try testBuilder(&game, .{ 1.5, 0, 3.5 });
-    const b = try testBuilder(&game, .{ -2.5, 0, 3.5 });
+    const a = try testVillager(&game, .{ 1.5, 0, 3.5 }, .builder);
+    const b = try testVillager(&game, .{ -2.5, 0, 3.5 }, .builder);
     // a wall, with a stone in its way
     try world.setBlock(7, 0, 5, .dirt);
     for (5..10) |x| for (0..2) |y| {
@@ -289,7 +170,7 @@ test "builders dig and place what's planned from a chest, and put the rest back"
         // never both on one block
         const claims = game.registry.storageConst(Claimed);
         for (claims.entities.items, claims.values.items) |e, claim| {
-            try testing.expect(!claimedByOther(&game.registry, e, claim.by));
+            try testing.expect(!jobs.claimedByOther(&game.registry, e, claim.by));
         }
         try testing.expect(claims.values.items.len <= 2);
     }
@@ -315,7 +196,7 @@ test "a builder says what storage lacks, and goes on with the rest" {
     defer world.deinit();
     var game = try testSettlement(&world, &.{.of(.planks, 1)});
     defer game.deinit();
-    const e = try testBuilder(&game, .{ 1.5, 0, 3.5 });
+    const e = try testVillager(&game, .{ 1.5, 0, 3.5 }, .builder);
     _ = try game.blueprint.put(&game.registry, .{ 5, 0, 3 }, .glass);
     _ = try game.blueprint.put(&game.registry, .{ 9, 0, 3 }, .planks);
     for (0..60 * 30) |_| try Villagers.step(&game, &world, test_dt);
@@ -329,7 +210,7 @@ test "a builder leaves alone what is too high, and what the player is on" {
     defer world.deinit();
     var game = try testSettlement(&world, &.{.of(.planks, 9)});
     defer game.deinit();
-    const e = try testBuilder(&game, .{ 1.5, 0, 3.5 });
+    const e = try testVillager(&game, .{ 1.5, 0, 3.5 }, .builder);
     // on top of a pillar
     for (0..12) |y| try world.setBlock(8, @intCast(y), 3, .stone);
     _ = try game.blueprint.put(&game.registry, .{ 8, 12, 3 }, .planks);

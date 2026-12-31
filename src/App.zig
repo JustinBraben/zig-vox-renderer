@@ -1292,10 +1292,8 @@ fn switchJob(self: *App) void {
         std.fmt.bufPrint(&buf, "{s} lives in no settlement: give them food to come along", .{own.name()})
     else if (own.following)
         std.fmt.bufPrint(&buf, "{s} isn't home yet", .{own.name()})
-    else switch (own.job.next()) {
-        .idle => std.fmt.bufPrint(&buf, "{s} takes a break", .{own.name()}),
-        .builder => std.fmt.bufPrint(&buf, "{s} builds what's planned in the settlement", .{own.name()}),
-    };
+    else
+        std.fmt.bufPrint(&buf, "{s} {s}", .{ own.name(), own.job.next().about() });
     self.command_line.say(text catch return, self.backend.nanoTime());
     // replays know nothing of the plan they would build
     if (self.input_log != null or own.home == null or own.following) return;
@@ -4035,14 +4033,15 @@ fn drawSettlementHud(
             const own = it.get(Villager, who);
             if (n == lines.len) break;
             if (!own.livesAt(registry.storageConst(Settlements.Settlement).getConst(e).?.cell)) continue;
+            const hungry = if (own.hungry()) ", hungry" else "";
             lines[n] = .{ .keys = own.name(), .does = if (own.lacks) |item|
                 std.fmt.allocPrint(
                     text.allocator(),
-                    "{s}, needs {s}",
-                    .{ own.doing(), item.displayName() },
+                    "{s}{s}, needs {s}",
+                    .{ own.doing(), hungry, item.displayName() },
                 ) catch own.doing()
             else
-                own.doing() };
+                std.fmt.allocPrint(text.allocator(), "{s}{s}", .{ own.doing(), hungry }) catch own.doing() };
             n += 1;
         }
         stock = Settlements.stored(registry, &self.game.containers, e, &stock_buf);

@@ -199,6 +199,7 @@ pub const Seen = struct {
         following: bool,
         job: Job,
         lacks: ?ItemId,
+        hungry: bool,
     };
 };
 
@@ -266,7 +267,7 @@ pub const ServerMsg = union(enum(u8)) {
 
 pub const Net = cs.Protocol(.{
     .id = "VOX1".*,
-    .version = 11,
+    .version = 12,
     .Join = Join,
     .ClientMsg = ClientMsg,
     .ServerMsg = ServerMsg,
@@ -487,6 +488,7 @@ test "a part of what's seen fits one packet" {
             .following = true,
             .job = .builder,
             .lacks = .iron_pickaxe,
+            .hungry = true,
         } },
     };
     const msg: Net.ToClient = .{ .game = .{ .entities = .{

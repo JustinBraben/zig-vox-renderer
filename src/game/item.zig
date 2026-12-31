@@ -60,6 +60,9 @@ pub const ItemId = enum(u16) {
     acacia_leaves,
     hearth,
     bed,
+    wheat_seeds,
+    young_wheat,
+    ripe_wheat,
 
     // items; each has a `Tile` of the same name for its icon
     stick = first_item,
@@ -97,6 +100,8 @@ pub const ItemId = enum(u16) {
     gold_chestplate,
     gold_leggings,
     gold_boots,
+    wheat,
+    bread,
     _,
 
     comptime {
@@ -142,6 +147,8 @@ pub const ItemId = enum(u16) {
             => null,
             .grass, .snowy_grass, .dry_grass => .dirt,
             .dead_bush => .stick,
+            .young_wheat => .wheat_seeds,
+            .ripe_wheat => .wheat,
             .stone => .cobblestone,
             .coal_ore => .coal,
             .crystal_ore => .crystal,
@@ -217,6 +224,7 @@ pub const ItemId = enum(u16) {
         return switch (self) {
             .apple => .{ .hunger = 4 },
             .golden_apple => .{ .hunger = 10, .health = 8 },
+            .bread => .{ .hunger = 6 },
             else => null,
         };
     }

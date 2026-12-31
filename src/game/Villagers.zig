@@ -31,7 +31,8 @@ const Hunger = entities.Hunger;
 const Seat = entities.Seat;
 const Orders = entities.Orders;
 const Settlements = @import("Settlements.zig");
-const Builder = @import("Builder.zig");
+const jobs = @import("jobs.zig");
+const Items = @import("Items.zig");
 const ItemId = @import("item.zig").ItemId;
 const Terrain = @import("../world.zig").Terrain;
 const Inventory = @import("Inventory.zig");
@@ -46,6 +47,8 @@ const wander_height = 4;
 /// the least and the most seconds one stands around between walks
 const rest_min = 2.0;
 const rest_max = 9.0;
+/// the seconds a hungry one rests after everything they do
+const hungry_rest = 5.0;
 /// most blocks one search for a way looks at. At most one villager searches in a step
 const search_limit = 1024;
 /// how much of the world has to be there around one for it to move, in blocks
@@ -69,19 +72,7 @@ const names = [_][]const u8{
     "Rosa", "Sten", "Tove", "Ulla", "Vera", "Wynn", "Yara",  "Zeke",
 };
 
-/// What a villager does for their settlement.
-pub const Job = enum(u8) {
-    idle,
-    /// builds what is planned on its land (Builder.zig)
-    builder,
-
-    pub fn next(self: Job) Job {
-        return switch (self) {
-            .idle => .builder,
-            .builder => .idle,
-        };
-    }
-};
+pub const Job = jobs.Job;
 
 /// What came of a player talking to a villager, to say on screen.
 pub const Talk = enum(u8) {
@@ -122,6 +113,8 @@ pub const Villager = struct {
     job: Job = .idle,
     /// what they can't go on without, when storage has none
     lacks: ?ItemId = null,
+    /// seconds until they are hungry; they eat from storage then (jobs.zig)
+    fed: f32 = jobs.meal_seconds,
     /// degrees, as the camera's
     yaw: f32 = 0,
     pitch: f32 = 0,
@@ -138,13 +131,15 @@ pub const Villager = struct {
         return if (self.home) |home| std.meta.eql(home, cell) else false;
     }
 
+    /// Whether they went without a meal in their settlement.
+    pub fn hungry(self: Villager) bool {
+        return self.fed <= 0 and self.home != null and !self.following;
+    }
+
     /// What they are doing, to show.
     pub fn doing(self: Villager) []const u8 {
         if (self.following) return "On the way";
-        return switch (self.job) {
-            .idle => "Idle",
-            .builder => "Builder",
-        };
+        return self.job.title();
     }
 };
 
@@ -287,7 +282,7 @@ pub fn step(game: *Game, world: anytype, dt: f64) !void {
             try stepWilds(game, world, terrain);
         }
     }
-    Builder.tickSkipped(&game.registry, @floatCast(dt));
+    jobs.tickSkipped(&game.registry, @floatCast(dt));
     var searched = false;
     var it = game.registry.view(.{ Villager, Body });
     while (it.next()) |e| {
@@ -381,11 +376,13 @@ fn stepOne(game: *Game, world: anytype, e: Entity, searched: *bool, dt: f64) !vo
     const seconds: f32 = @floatCast(dt);
     const orders = game.orders();
     const own = game.registry.get(Villager, e);
+    if (own.home != null and !own.following) own.fed = @max(0, own.fed - seconds);
     if (own.following) {
         follow(game, world, e);
     } else if (orders.len == 0) {
         own.rest -= seconds;
-        const work = if (own.rest <= 0 and own.job == .builder) try Builder.next(game, world, own.home.?) else null;
+        const home = if (own.rest <= 0) own.home else null;
+        const work = if (home) |hearth| try jobs.next(game, world, own.job, hearth) else null;
         if (work) |order| {
             _ = orders.add(order);
         } else if (own.rest <= 0) {
@@ -399,7 +396,11 @@ fn stepOne(game: *Game, world: anytype, e: Entity, searched: *bool, dt: f64) !vo
     orders.searched = false;
     const next = try orders.step(world, game, dt);
     if (orders.searched) searched.* = true;
-    if (next.ended) |was| if (own.job == .builder) try Builder.ended(game, world, was);
+    if (next.ended) |was| {
+        try jobs.ended(game, world, was);
+        jobs.eat(game);
+        if (own.hungry()) own.rest = hungry_rest;
+    }
 
     const body = game.bodyConst();
     const level: math.Vec3 = .{ next.heading[0], 0, next.heading[2] };
@@ -418,6 +419,7 @@ fn stepOne(game: *Game, world: anytype, e: Entity, searched: *bool, dt: f64) !vo
     Orbit.apply(&tick.move, next.heading, .{ .yaw = own.yaw, .pitch = own.pitch }, false);
     if (next.command) |command| _ = tick.add(command);
     _ = try game.tickVillager(world, e, tick, dt);
+    if (own.job.gathers()) _ = Items.collect(&game.registry, game.bodyConst(), &game.seat().inventory);
 
     const moved = game.bodyConst().motion.moved();
     own.walk.update(@floatCast(@sqrt(moved[0] * moved[0] + moved[2] * moved[2])), seconds);
@@ -452,7 +454,8 @@ fn wanderTo(game: *Game, world: anytype, anchor: [3]i32) ?[3]i32 {
 
 /// A villager in settlements.dat: f64 x, y, z, f32 yaw, u8 who, u8 job, u8 flags (1 has a
 /// home, 2 following), i32 x, y, z of the home, and of the anchor, then what they carry,
-/// u16 item, u8 count, u16 durability for every inventory slot.
+/// u16 item, u8 count, u16 durability for every inventory slot; and, but in version 1, f32
+/// seconds until they are hungry.
 const Flags = packed struct(u8) {
     home: bool = false,
     following: bool = false,
@@ -485,11 +488,12 @@ pub fn encode(
             try appendInt(allocator, out, u8, slot.count);
             try appendInt(allocator, out, u16, slot.durability);
         }
+        try appendInt(allocator, out, u32, @bitCast(own.fed));
     }
 }
 
-/// Adds the villagers that `encode` wrote.
-pub fn decode(registry: *Registry, r: *Containers.Reader) !void {
+/// Adds the villagers that `encode` wrote, in this `version` of settlements.dat.
+pub fn decode(registry: *Registry, r: *Containers.Reader, version: u32) !void {
     for (0..try r.int(u32)) |_| {
         var at: [3]f64 = undefined;
         for (&at) |*v| {
@@ -518,6 +522,10 @@ pub fn decode(registry: *Registry, r: *Containers.Reader) !void {
             slot.count = try r.int(u8);
             slot.durability = try r.int(u16);
             slot.* = Inventory.sanitized(slot.*);
+        }
+        if (version >= 2) {
+            const fed: f32 = @bitCast(try r.int(u32));
+            if (std.math.isFinite(fed)) own.fed = std.math.clamp(fed, 0, jobs.meal_seconds);
         }
         _ = try create(registry, at, own, seat);
     }
@@ -679,6 +687,9 @@ test "settlements and villagers survive saving" {
     game.registry.get(Villager, wild).wild = .{ 5, 5 };
     try testing.expectEqual(.joins, try talk(&game, e));
     game.registry.get(Seat, e).inventory.slots[4] = .of(.planks, 7);
+    game.registry.get(Villager, e).fed = 12;
+    try game.settlements.placed(&game.registry, .{ 5, 0, 5 }, .young_wheat);
+    try game.settlements.harvested(&game.registry, .{ 6, 0, 5 });
 
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
@@ -699,6 +710,11 @@ test "settlements and villagers survive saving" {
     try testing.expectEqual(game.registry.get(Villager, e).who, own.who);
     try testing.expectEqual(7, loaded.registry.get(Seat, back).inventory.countOf(.planks));
     try testing.expectEqual(1, loaded.playerCount());
+    try testing.expectEqual(12, own.fed);
+    try testing.expectEqualDeep(
+        game.registry.storageConst(entities.Crop).values.items,
+        loaded.registry.storageConst(entities.Crop).values.items,
+    );
 
     try testing.expectError(
         error.EndOfData,
