@@ -6,7 +6,8 @@
 //! - shades: `Body` + `Shade` + `Health` + `Lifetime`, and a `Route` while they go
 //!   around something (Mobs.zig)
 //! - villagers: what a player has, and a `Villager` (Villagers.zig)
-//! - settlements: `Settlement`, and the beds in them: `Bed`, found by block position
+//! - settlements: `Settlement`, the beds in them: `Bed`, and what is planted: `Crop`, all
+//!   found by block position
 //!   (Settlements.zig)
 //! - dropped items: `Item` + `Lifetime` (Items.zig)
 //! - chests: `Chest`, and furnaces: `Furnace`, found by block position (Containers.zig)
@@ -35,6 +36,7 @@ pub const Route = @import("Route.zig");
 pub const Orders = @import("Orders.zig");
 pub const Shade = @import("Mobs.zig").Shade;
 pub const Villager = @import("Villagers.zig").Villager;
+pub const Crop = @import("Crops.zig").Crop;
 pub const Claimed = @import("jobs.zig").Claimed;
 pub const Skipped = @import("jobs.zig").Skipped;
 pub const Settlement = @import("Settlements.zig").Settlement;
@@ -156,6 +158,7 @@ pub const Registry = ecs.Registry(.{
     Blocked,
     Scaffold,
     Climbed,
+    Crop,
     Claimed,
     Skipped,
     Seat,

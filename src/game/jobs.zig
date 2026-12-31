@@ -1,9 +1,9 @@
-//! What the villagers' jobs have in common (Builder.zig, Gatherer.zig): who is on what,
+//! What the villagers' jobs have in common (Builder.zig, Gatherer.zig, Farmer.zig): who is on what,
 //! what is left alone for a while, and the settlement's chests.
 //!
 //! A job's `next` picks one thing at a time for a villager's `Orders`, as
-//! `Blueprint.next` does for the player. What they are on, a planned block or a dropped
-//! item, is `Claimed`, so that nobody else goes for it, and what they couldn't do is
+//! `Blueprint.next` does for the player. What they are on, a planned block, a crop or a
+//! dropped item, is `Claimed`, so that nobody else goes for it, and what they couldn't do is
 //! `Skipped` for a while: the rest may get them there.
 
 const std = @import("std");
@@ -11,6 +11,9 @@ const Game = @import("Game.zig");
 const Blueprint = @import("Blueprint.zig");
 const Builder = @import("Builder.zig");
 const Gatherer = @import("Gatherer.zig");
+const Farmer = @import("Farmer.zig");
+const Inventory = @import("Inventory.zig");
+const pathfind = @import("pathfind.zig");
 const Containers = @import("Containers.zig");
 const Settlements = @import("Settlements.zig");
 const Orders = @import("Orders.zig");
@@ -20,6 +23,7 @@ const entities = @import("entities.zig");
 const Entity = entities.Entity;
 const Registry = entities.Registry;
 const Villager = entities.Villager;
+const Item = entities.Item;
 
 /// What a villager does for their settlement.
 pub const Job = enum(u8) {
@@ -29,6 +33,8 @@ pub const Job = enum(u8) {
     /// digs what is marked on its land, and brings what lies there to its chests
     /// (Gatherer.zig)
     gatherer,
+    /// harvests and plants on its land, and makes bread (Farmer.zig)
+    farmer,
 
     /// The one after it, around to the first.
     pub fn next(self: Job) Job {
@@ -42,6 +48,7 @@ pub const Job = enum(u8) {
             .idle => "Idle",
             .builder => "Builder",
             .gatherer => "Gatherer",
+            .farmer => "Farmer",
         };
     }
 
@@ -51,7 +58,13 @@ pub const Job = enum(u8) {
             .idle => "takes a break",
             .builder => "builds what's planned in the settlement",
             .gatherer => "digs what's marked, and gathers what lies around",
+            .farmer => "plants, harvests and bakes bread",
         };
+    }
+
+    /// Whether they pick up what they walk over.
+    pub fn gathers(self: Job) bool {
+        return self == .gatherer or self == .farmer;
     }
 };
 
@@ -63,6 +76,12 @@ pub const Skipped = struct { seconds: f32 };
 
 /// how long that is
 const skip_seconds = 20.0;
+/// what lies this near (blocks, level) is picked up before they go on
+pub const near = 6.0;
+
+/// a villager eats this often, in seconds: once a day, as long as a day is by default
+pub const meal_seconds = 600.0;
+
 /// The next thing for the villager whom `game` acts for to do, by their `job`, for the
 /// settlement of `hearth`; null for nothing. `Villager.lacks` then says what they would
 /// need for more.
@@ -71,12 +90,55 @@ pub fn next(game: *Game, world: anytype, job: Job, hearth: [3]i32) !?Order {
     release(registry, game.player);
     registry.get(Villager, game.player).lacks = null;
     const settlement = game.settlements.at(registry, hearth) orelse return null;
+    if (mealFor(game, world, settlement)) |order| return order;
     return switch (job) {
         // with things from the job they had
         .idle => putAway(game, world, settlement),
         .builder => Builder.next(game, world, hearth, settlement),
         .gatherer => Gatherer.next(game, world, hearth, settlement),
+        .farmer => Farmer.next(game, world, hearth, settlement),
     };
+}
+
+/// For the villager whom `game` acts for, once hungry: the way to something to eat in
+/// storage, if there is any and they have none on them.
+fn mealFor(game: *Game, world: anytype, settlement: Entity) ?Order {
+    eat(game);
+    if (!game.registry.get(Villager, game.player).hungry()) return null;
+    var buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
+    const stock = Settlements.stored(&game.registry, &game.containers, settlement, &buf);
+    var best: ?ItemId = null;
+    for (stock) |kind| {
+        if (isMeal(kind.item) and (best == null or simpler(kind.item, best.?))) best = kind.item;
+    }
+    const item = best orelse return null;
+    return .{ .take = .{
+        .cell = chestFor(game, world, settlement, item, .take) orelse return null,
+        .item = item,
+        .count = 1,
+    } };
+}
+
+/// The villager whom `game` acts for eats what they have on them, if they are hungry.
+pub fn eat(game: *Game) void {
+    const own = game.registry.get(Villager, game.player);
+    if (!own.hungry()) return;
+    for (&game.seat().inventory.slots) |*slot| {
+        if (slot.count == 0 or !isMeal(slot.item)) continue;
+        slot.count -= 1;
+        if (slot.count == 0) slot.* = .{};
+        own.fed = meal_seconds;
+        return;
+    }
+}
+
+/// What heals is too good for everyday.
+fn isMeal(item: ItemId) bool {
+    return if (item.food()) |food| food.health == 0 else false;
+}
+
+fn simpler(a: ItemId, b: ItemId) bool {
+    return a.food().?.hunger < b.food().?.hunger;
 }
 
 /// Notes that the villager `who` is on `e`.
@@ -84,6 +146,48 @@ pub fn claim(registry: *Registry, e: Entity, who: Entity) !void {
     if (registry.tryGet(Claimed, e)) |claimed| {
         claimed.by = who;
     } else _ = try registry.emplace(Claimed, e, .{ .by = who });
+}
+
+/// A dropped item to go for.
+pub const Lying = struct { e: Entity, distance: f64 };
+
+/// The way to `item`, which is theirs now to get.
+pub fn fetch(game: *Game, item: Lying) !?Order {
+    try claim(&game.registry, item.e, game.player);
+    const at = game.registry.get(Item, item.e).motion.position;
+    return .{ .walk = pathfind.cellAt(at + @Vector(3, f64){ 0, 0.1, 0 }) };
+}
+
+/// The nearest item lying on the land of `settlement` that nobody is on and that the
+/// villager has room for; of `only` those kinds, if given.
+pub fn nearestItem(game: *Game, settlement: Entity, only: ?[]const ItemId) ?Lying {
+    const registry = &game.registry;
+    const pos = game.bodyConst().motion.position;
+    var best: ?Lying = null;
+    var it = registry.view(.{Item});
+    while (it.next()) |e| {
+        const item = it.get(Item, e);
+        if (only) |kinds| if (std.mem.findScalar(ItemId, kinds, item.stack.item) == null) continue;
+        const cell = pathfind.cellAt(item.motion.position);
+        const distance = Blueprint.levelDistance(pos, cell);
+        if (best) |b| if (distance >= b.distance) continue;
+        if (registry.has(Skipped, e) or claimedByOther(registry, e, game.player)) continue;
+        if (!Settlements.owns(registry, settlement, cell)) continue;
+        for (game.seatConst().inventory.slots) |slot| {
+            if (slot.count == 0 or (slot.item == item.stack.item and slot.roomFor(slot.item) > 0)) break;
+        } else continue;
+        best = .{ .e = e, .distance = distance };
+    }
+    return best;
+}
+
+/// How many things are carried, tools aside.
+pub fn load(inventory: *const Inventory) u32 {
+    var n: u32 = 0;
+    for (inventory.slots) |slot| {
+        if (slot.count > 0 and slot.item.tool() == null) n += slot.count;
+    }
+    return n;
 }
 
 /// Whether anyone at home at `hearth` has `job`.

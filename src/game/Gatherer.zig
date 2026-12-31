@@ -7,7 +7,6 @@
 //! there is nothing left to do.
 
 const std = @import("std");
-const pathfind = @import("pathfind.zig");
 const Game = @import("Game.zig");
 const Blueprint = @import("Blueprint.zig");
 const Inventory = @import("Inventory.zig");
@@ -19,19 +18,16 @@ const BlockId = @import("../world.zig").BlockId;
 const entities = @import("entities.zig");
 const Entity = entities.Entity;
 const Villager = entities.Villager;
-const Item = entities.Item;
 
 /// with this much on them, tools aside, they go and put it away
 const full_load = 48;
-/// what lies this near (blocks, level) is picked up before they dig on
-const near = 6.0;
 
 /// The next thing for the gatherer whom `game` acts for to do. As `jobs.next`.
 pub fn next(game: *Game, world: anytype, hearth: [3]i32, settlement: Entity) !?Order {
     const registry = &game.registry;
     const who = game.player;
     const own = registry.get(Villager, who);
-    const carried = load(&game.seatConst().inventory);
+    const carried = jobs.load(&game.seatConst().inventory);
     if (carried >= full_load) {
         if (putLoadAway(game, world, settlement)) |order| return order;
         // no room for more
@@ -39,8 +35,8 @@ pub fn next(game: *Game, world: anytype, hearth: [3]i32, settlement: Entity) !?O
         return null;
     }
 
-    const lying = nearestItem(game, settlement);
-    if (lying) |item| if (item.distance <= near * near) return fetch(game, item);
+    const lying = jobs.nearestItem(game, settlement, null);
+    if (lying) |item| if (item.distance <= jobs.near * jobs.near) return jobs.fetch(game, item);
 
     var stock_buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
     const stock = Settlements.stored(registry, &game.containers, settlement, &stock_buf);
@@ -84,49 +80,10 @@ pub fn next(game: *Game, world: anytype, hearth: [3]i32, settlement: Entity) !?O
         try jobs.claim(registry, b.e, who);
         return .{ .dig = b.cell };
     }
-    if (lying) |item| return fetch(game, item);
+    if (lying) |item| return jobs.fetch(game, item);
     if (jobs.putAway(game, world, settlement)) |order| return order;
     if (carried > 0) own.lacks = .chest;
     return null;
-}
-
-const Lying = struct { e: Entity, distance: f64 };
-
-fn fetch(game: *Game, item: Lying) !?Order {
-    try jobs.claim(&game.registry, item.e, game.player);
-    const at = game.registry.get(Item, item.e).motion.position;
-    return .{ .walk = pathfind.cellAt(at + @Vector(3, f64){ 0, 0.1, 0 }) };
-}
-
-/// The nearest item lying on the land of `settlement` that nobody is on and that the
-/// villager has room for.
-fn nearestItem(game: *Game, settlement: Entity) ?Lying {
-    const registry = &game.registry;
-    const pos = game.bodyConst().motion.position;
-    var best: ?Lying = null;
-    var it = registry.view(.{Item});
-    while (it.next()) |e| {
-        const item = it.get(Item, e);
-        const cell = pathfind.cellAt(item.motion.position);
-        const distance = Blueprint.levelDistance(pos, cell);
-        if (best) |b| if (distance >= b.distance) continue;
-        if (registry.has(jobs.Skipped, e) or jobs.claimedByOther(registry, e, game.player)) continue;
-        if (!Settlements.owns(registry, settlement, cell)) continue;
-        for (game.seatConst().inventory.slots) |slot| {
-            if (slot.count == 0 or (slot.item == item.stack.item and slot.roomFor(slot.item) > 0)) break;
-        } else continue;
-        best = .{ .e = e, .distance = distance };
-    }
-    return best;
-}
-
-/// How many things are carried, tools aside.
-fn load(inventory: *const Inventory) u32 {
-    var n: u32 = 0;
-    for (inventory.slots) |slot| {
-        if (slot.count > 0 and slot.item.tool() == null) n += slot.count;
-    }
-    return n;
 }
 
 /// What they carry goes into a chest, but for tools, which they still need.
@@ -195,17 +152,9 @@ const testing = std.testing;
 const Villagers = @import("Villagers.zig");
 const Items = @import("Items.zig");
 const Builder = @import("Builder.zig");
+const stockOf = Builder.stockOf;
 const TestWorld = Game.TestWorld;
 const test_dt = 1.0 / 60.0;
-
-fn stockOf(game: *const Game, item: ItemId) u32 {
-    const settlement = game.settlements.at(&game.registry, .{ 0, 0, 0 }).?;
-    var buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
-    for (Settlements.stored(&game.registry, &game.containers, settlement, &buf)) |kind| {
-        if (kind.item == item) return kind.count;
-    }
-    return 0;
-}
 
 test "a gatherer digs what's marked with a tool from storage, and stores what drops" {
     var world: TestWorld = .{};

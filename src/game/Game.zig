@@ -25,6 +25,7 @@ const Inventory = @import("Inventory.zig");
 const Items = @import("Items.zig");
 const Mobs = @import("Mobs.zig");
 const Villagers = @import("Villagers.zig");
+const Crops = @import("Crops.zig");
 const Settlements = @import("Settlements.zig");
 const input = @import("input.zig");
 const systems = @import("../game.zig").systems;
@@ -107,6 +108,8 @@ const exhaustion_dig = 0.025;
 const exhaustion_heal = 2.0;
 /// one in this many leaves broken in survival drops an apple
 const apple_odds = 12;
+/// and one in this many tufts of grass seeds
+const seed_odds = 8;
 /// seconds between the player's hits
 const attack_cooldown = 0.3;
 /// most coal a shade drops
@@ -497,10 +500,11 @@ pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
 }
 
 /// One fixed step of the world without a player of its own (a dedicated server), or
-/// between the players' steps: `stepEntities`, `stepMobs`, then the villagers.
+/// between the players' steps: `stepEntities`, `stepMobs`, then the crops and the villagers.
 pub fn stepWorld(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
     self.stepEntities(world, dt);
     try self.stepMobs(world, daylight, dt);
+    try Crops.step(&self.settlements, &self.registry, world, dt);
     try Villagers.step(self, world, dt);
 }
 
@@ -679,6 +683,7 @@ pub fn tick(
     events.picked = stepped.picked > 0;
     events.died = stepped.died;
     try self.stepMobs(world, daylight, dt);
+    try Crops.step(&self.settlements, &self.registry, world, dt);
     try Villagers.step(self, world, dt);
     events.hurt = events.died or self.health().points < health_before;
     try self.act(world, in, presses, dt, &events);
@@ -977,13 +982,8 @@ pub fn dig(
     self.exhaust(exhaustion_dig);
     const drop = if (canHarvest(hit.id, tool)) ItemId.dropOf(hit.id) else null;
     if (drop) |id| try self.dropAt(b, .of(id, 1));
-    if (hit.id == .leaves and self.rng.random().uintLessThan(
-        u32,
-        apple_odds,
-    ) == 0) try self.dropAt(
-        b,
-        .of(.apple, 1),
-    );
+    try self.dropMore(b, hit.id);
+    if (hit.id == .ripe_wheat) try self.settlements.harvested(&self.registry, b);
     return true;
 }
 
@@ -994,8 +994,24 @@ fn uprootAbove(self: *Game, world: anytype, b: [3]i32) !void {
     const id = world.getBlock(above[0], above[1], above[2]) orelse return;
     if (!id.isPlant()) return;
     try world.setBlock(above[0], above[1], above[2], .air);
+    self.settlements.remove(&self.registry, above);
     if (self.seat().mode == .creative) return;
     if (ItemId.dropOf(id)) |drop| try self.dropAt(above, .of(drop, 1));
+    try self.dropMore(above, id);
+}
+
+/// What the block `id`, broken at `b` in survival, drops now and then, or besides
+/// `ItemId.dropOf`.
+fn dropMore(self: *Game, b: [3]i32, id: BlockId) !void {
+    const random = self.rng.random();
+    const more: Stack = switch (id) {
+        .leaves => if (random.uintLessThan(u32, apple_odds) == 0) .of(.apple, 1) else return,
+        .tall_grass => if (random.uintLessThan(u32, seed_odds) == 0) .of(.wheat_seeds, 1) else return,
+        // enough to plant again, and for a field to get bigger
+        .ripe_wheat => .of(.wheat_seeds, random.intRangeAtMost(u8, 1, 2)),
+        else => return,
+    };
+    try self.dropAt(b, more);
 }
 
 /// Pops `stack` out of block `b` as a dropped item.
@@ -1124,10 +1140,7 @@ fn putBlock(self: *Game, world: anytype, p: [3]i32, id: BlockId) !void {
 }
 
 /// Plants only grow on soil.
-fn onSoil(world: anytype, p: [3]i32) bool {
-    const below = world.getBlock(p[0], p[1] - 1, p[2]) orelse return false;
-    return below == .grass or below == .dirt;
-}
+const onSoil = Crops.soilUnder;
 
 /// Whether `build` would place a block, or the first reason it wouldn't.
 pub const BuildCheck = enum {

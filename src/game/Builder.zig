@@ -130,6 +130,16 @@ pub fn testSettlement(world: *TestWorld, stock: []const @import("item.zig").Stac
     return game;
 }
 
+/// How much of `item` the test settlement stores.
+pub fn stockOf(game: *const Game, item: ItemId) u32 {
+    const settlement = game.settlements.at(&game.registry, .{ 0, 0, 0 }).?;
+    var buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
+    for (Settlements.stored(&game.registry, &game.containers, settlement, &buf)) |kind| {
+        if (kind.item == item) return kind.count;
+    }
+    return 0;
+}
+
 pub fn testVillager(game: *Game, at: [3]f64, job: jobs.Job) !Entity {
     const e = try Villagers.spawn(game, at);
     const own = game.registry.get(Villager, e);

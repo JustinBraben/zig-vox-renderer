@@ -385,8 +385,9 @@ pub const Recording = struct {
     /// version 1 had a byte for every command's payload, and no step kinds; version 2 no
     /// step areas; version 3 no `build` command; before version 5, shades went straight
     /// at the player; version 5 no `take` command; before version 7, a chest stayed open
-    /// however far the player went; before version 8, no homes stood in the terrain
-    pub const version = 8;
+    /// however far the player went; before version 8, no homes stood in the terrain;
+    /// before version 9, grass and wheat dropped no seeds
+    pub const version = 9;
 
     /// the world the input was played in
     seed: u64,

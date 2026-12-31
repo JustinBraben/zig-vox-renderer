@@ -4033,14 +4033,15 @@ fn drawSettlementHud(
             const own = it.get(Villager, who);
             if (n == lines.len) break;
             if (!own.livesAt(registry.storageConst(Settlements.Settlement).getConst(e).?.cell)) continue;
+            const hungry = if (own.hungry()) ", hungry" else "";
             lines[n] = .{ .keys = own.name(), .does = if (own.lacks) |item|
                 std.fmt.allocPrint(
                     text.allocator(),
-                    "{s}, needs {s}",
-                    .{ own.doing(), item.displayName() },
+                    "{s}{s}, needs {s}",
+                    .{ own.doing(), hungry, item.displayName() },
                 ) catch own.doing()
             else
-                own.doing() };
+                std.fmt.allocPrint(text.allocator(), "{s}{s}", .{ own.doing(), hungry }) catch own.doing() };
             n += 1;
         }
         stock = Settlements.stored(registry, &self.game.containers, e, &stock_buf);

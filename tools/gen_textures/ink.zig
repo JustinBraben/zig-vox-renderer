@@ -470,7 +470,7 @@ fn isCrack(tile: Tile) bool {
 /// Items and plants: drawn on a clear background, outlined instead of repeating.
 fn isIcon(tile: Tile) bool {
     const t = @backingInt(tile);
-    return classic.isPlant(tile) or
+    return classic.isPlant(tile) or tile == .wheat or tile == .bread or
         (t >= @backingInt(Tile.stick) and t <= @backingInt(Tile.gold_boots));
 }
 

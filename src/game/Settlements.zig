@@ -3,19 +3,24 @@
 //! beds, one for each villager who lives there (Villagers.zig), and the chests, which are
 //! its storage.
 //!
-//! A settlement and a bed are entities (entities.zig), found by the block they are. A
+//! A settlement, a bed and a crop (Crops.zig) are entities (entities.zig), found by the
+//! block they are. A
 //! hearth placed on another settlement's land founds nothing, but the land of two may
 //! overlap; what's on both belongs to the nearer hearth.
 //!
 //! Kept with the world in settlements.dat, little endian: "VOXT", u32 version, u32 count
 //! of hearths, then i32 x, y, z of each; the beds the same; u32 count of homes left empty,
 //! then i32 x, z of each in the home grid; and u32 count of villagers, each as
-//! Villagers.zig encodes them. Wanderers still in their homes aren't saved.
+//! Villagers.zig encodes them. Wanderers still in their homes aren't saved. Version 2
+//! ends with u32 count of crops (Crops.zig), and i32 x, y, z, f32 age and u8 bare of each;
+//! version 1 had none, and no word of when the villagers last ate.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const BlockId = @import("../world.zig").BlockId;
 const Blueprint = @import("Blueprint.zig");
+const Crops = @import("Crops.zig");
+const Crop = Crops.Crop;
 const Containers = @import("Containers.zig");
 const ItemId = @import("item.zig").ItemId;
 const entities = @import("entities.zig");
@@ -51,10 +56,12 @@ pub const Told = struct {
     pub const max_kinds = 24;
 };
 
-/// the entity of each settlement and bed, by its block
+/// the entity of each settlement, bed and crop, by its block
 map: std.AutoHashMapUnmanaged([3]i32, Entity) = .empty,
 /// the homes whose wanderer lives in a settlement now, or did (`Terrain.Home.cell`)
 left: std.AutoHashMapUnmanaged([2]i32, void) = .empty,
+/// seconds since the crops last grew (`Crops.step`)
+grow_timer: f64 = 0,
 
 pub fn deinit(self: *Settlements, allocator: Allocator) void {
     self.map.deinit(allocator);
@@ -68,32 +75,40 @@ pub fn clear(self: *Settlements, registry: *Registry) void {
     self.left.clearRetainingCapacity();
 }
 
-/// The block `id` was placed at `cell`: founds a settlement or adds a bed, if it's one.
+/// The block `id` was placed at `cell`: founds a settlement or adds a bed or a crop, if it's one.
 pub fn placed(self: *Settlements, registry: *Registry, cell: [3]i32, id: BlockId) !void {
     self.remove(registry, cell);
     switch (id) {
-        .hearth => if (around(registry, cell) == null) try self.add(registry, Settlement, cell),
-        .bed => try self.add(registry, Bed, cell),
-        else => {},
+        .hearth => if (around(registry, cell) == null) try self.add(registry, Settlement{ .cell = cell }),
+        .bed => try self.add(registry, Bed{ .cell = cell }),
+        else => if (Crops.planted(cell, id)) |crop| try self.add(registry, crop),
     }
 }
 
-fn add(self: *Settlements, registry: *Registry, comptime Kind: type, cell: [3]i32) !void {
+fn add(self: *Settlements, registry: *Registry, one: anytype) !void {
     try self.map.ensureUnusedCapacity(registry.allocator, 1);
     const e = try registry.create();
     errdefer registry.destroy(e);
-    _ = try registry.emplace(Kind, e, .{ .cell = cell });
-    self.map.putAssumeCapacityNoClobber(cell, e);
+    _ = try registry.emplace(@TypeOf(one), e, one);
+    self.map.putAssumeCapacityNoClobber(one.cell, e);
+}
+
+/// Ripe wheat at `cell` was harvested, and is gone: on a settlement's land the patch is
+/// left for farmers to plant again.
+pub fn harvested(self: *Settlements, registry: *Registry, cell: [3]i32) !void {
+    self.remove(registry, cell);
+    if (around(registry, cell) == null) return;
+    try self.add(registry, Crop{ .cell = cell, .bare = true });
 }
 
 /// The host says there is a settlement at `cell`, in a joined game.
 pub fn hear(self: *Settlements, registry: *Registry, cell: [3]i32, told: Told) !void {
     if (self.map.contains(cell)) return;
-    try self.add(registry, Settlement, cell);
+    try self.add(registry, Settlement{ .cell = cell });
     _ = try registry.emplace(Told, self.map.get(cell).?, told);
 }
 
-/// The block at `cell` is gone, and the settlement or bed it was.
+/// The block at `cell` is gone, and the settlement, bed or crop it was.
 pub fn remove(self: *Settlements, registry: *Registry, cell: [3]i32) void {
     const kv = self.map.fetchRemove(cell) orelse return;
     registry.destroy(kv.value);
@@ -232,7 +247,7 @@ pub fn stored(
 }
 
 const magic = "VOXT";
-const version = 1;
+const version = 2;
 
 pub fn encode(
     self: *const Settlements,
@@ -251,6 +266,13 @@ pub fn encode(
     var it = self.left.keyIterator();
     while (it.next()) |home| for (home) |v| try appendInt(allocator, out, i32, v);
     try Villagers.encode(registry, allocator, out);
+    const crops = registry.storageConst(Crop).values.items;
+    try appendInt(allocator, out, u32, @intCast(crops.len));
+    for (crops) |crop| {
+        for (crop.cell) |v| try appendInt(allocator, out, i32, v);
+        try appendInt(allocator, out, u32, @bitCast(crop.age));
+        try appendInt(allocator, out, u8, @intFromBool(crop.bare));
+    }
 }
 
 /// Replaces the settlements and the villagers with those in `data` (from `encode`). On
@@ -260,20 +282,62 @@ pub fn decode(self: *Settlements, registry: *Registry, data: []const u8) !void {
     Villagers.clear(registry);
     var r: Reader = .{ .data = data };
     if (!std.mem.eql(u8, try r.bytes(magic.len), magic)) return error.BadMagic;
-    if (try r.int(u32) != version) return error.UnsupportedVersion;
+    const saved = try r.int(u32);
+    if (saved < 1 or saved > version) return error.UnsupportedVersion;
     inline for (.{ Settlement, Bed }) |Kind| {
         for (0..try r.int(u32)) |_| {
             const cell = [3]i32{ try r.int(i32), try r.int(i32), try r.int(i32) };
-            if (!self.map.contains(cell)) try self.add(registry, Kind, cell);
+            if (!self.map.contains(cell)) try self.add(registry, Kind{ .cell = cell });
         }
     }
     for (0..try r.int(u32)) |_| {
         try self.left.put(registry.allocator, .{ try r.int(i32), try r.int(i32) }, {});
     }
-    try Villagers.decode(registry, &r);
+    try Villagers.decode(registry, &r, saved);
+    if (saved < 2) return;
+    for (0..try r.int(u32)) |_| {
+        const crop: Crop = .{
+            .cell = .{ try r.int(i32), try r.int(i32), try r.int(i32) },
+            .age = @bitCast(try r.int(u32)),
+            .bare = try r.int(u8) != 0,
+        };
+        for (crop.cell) |v| if (@abs(@as(i64, v)) > 1 << 30) return error.BadPosition;
+        if (!std.math.isFinite(crop.age)) return error.BadAge;
+        if (!self.map.contains(crop.cell)) try self.add(registry, crop);
+    }
 }
 
 const testing = std.testing;
+
+test "settlements saved before there were crops still load" {
+    const gpa = testing.allocator;
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(gpa);
+    try data.appendSlice(gpa, magic);
+    // version 1, a hearth at (1, 2, 3), no beds and no homes left
+    for ([_]u32{ 1, 1, 1, 2, 3, 0, 0 }) |v| try appendInt(gpa, &data, u32, v);
+    // one villager, a builder who lives there, with a plank in the first slot
+    try appendInt(gpa, &data, u32, 1);
+    for ([_]f64{ 1.5, 2, 5.5 }) |v| try appendInt(gpa, &data, u64, @bitCast(v));
+    try appendInt(gpa, &data, u32, 0);
+    try data.appendSlice(gpa, &.{ 7, 1, 1 });
+    for ([_]i32{ 1, 2, 3, 1, 2, 3 }) |v| try appendInt(gpa, &data, i32, v);
+    for (0..@import("Inventory.zig").size) |i| {
+        try appendInt(gpa, &data, u16, @backingInt(if (i == 0) ItemId.planks else .air));
+        try appendInt(gpa, &data, u8, @intFromBool(i == 0));
+        try appendInt(gpa, &data, u16, 0);
+    }
+
+    var registry: Registry = .init(gpa);
+    defer registry.deinit();
+    var settlements: Settlements = .{};
+    defer settlements.deinit(gpa);
+    try settlements.decode(&registry, data.items);
+    try testing.expect(settlements.at(&registry, .{ 1, 2, 3 }) != null);
+    const own = registry.storageConst(Villager).values.items[0];
+    try testing.expectEqual(.builder, own.job);
+    try testing.expect(!own.hungry());
+}
 
 test "a hearth founds a settlement, unless it's on another's land" {
     var reg: Registry = .init(testing.allocator);

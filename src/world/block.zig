@@ -51,6 +51,10 @@ pub const BlockId = enum(u8) {
     hearth,
     /// a villager's place in a settlement
     bed,
+    // wheat, from planted to ripe (game/Crops.zig)
+    wheat_seeds,
+    young_wheat,
+    ripe_wheat,
     _,
 
     /// Every named block except air, in declaration order (the player's block palette).
@@ -83,7 +87,7 @@ pub const BlockId = enum(u8) {
             .leaves, .palm_fronds, .scaffold, .willow_leaves, .acacia_leaves => .cutout,
             .bamboo => .stalk,
             .water, .glass, .ice => .translucent,
-            .tall_grass, .buttercup, .poppy, .bluebell, .dead_bush, .fern, .reeds => .plant,
+            .tall_grass, .buttercup, .poppy, .bluebell, .dead_bush, .fern, .reeds, .wheat_seeds, .young_wheat, .ripe_wheat => .plant,
             else => .opaque_cube,
         };
     }
@@ -152,7 +156,7 @@ pub const BlockId = enum(u8) {
     /// need one take three times as long and drop nothing (game/Game.zig).
     pub fn breakSeconds(self: BlockId) f32 {
         return switch (self) {
-            .tall_grass, .buttercup, .poppy, .bluebell, .dead_bush, .fern, .reeds => 0.05,
+            .tall_grass, .buttercup, .poppy, .bluebell, .dead_bush, .fern, .reeds, .wheat_seeds, .young_wheat, .ripe_wheat => 0.05,
             .scaffold => 0.2,
             .leaves, .palm_fronds, .willow_leaves, .acacia_leaves, .snow, .bamboo => 0.3,
             .glass, .lamp, .ice, .cactus => 0.45,
@@ -289,6 +293,9 @@ pub const BlockId = enum(u8) {
             .fern => all(.fern),
             .mud => all(.mud),
             .reeds => all(.reeds),
+            .wheat_seeds => all(.wheat_seeds),
+            .young_wheat => all(.young_wheat),
+            .ripe_wheat => all(.ripe_wheat),
             .willow_leaves => all(.willow_leaves),
             .dry_grass => sided(.dry_grass_side, .dry_grass_top, .dirt),
             .acacia_log => sided(.acacia_log_side, .acacia_log_top, .acacia_log_top),
@@ -349,6 +356,9 @@ pub const BlockId = enum(u8) {
             .acacia_leaves => rgb(0x6a, 0x88, 0x36),
             .hearth => rgb(0xb0, 0x62, 0x3c),
             .bed => rgb(0xb4, 0x4a, 0x40),
+            .wheat_seeds => rgb(0x7c, 0xb0, 0x42),
+            .young_wheat => rgb(0x9a, 0xb0, 0x48),
+            .ripe_wheat => rgb(0xe0, 0xb4, 0x4a),
             _ => rgb(0xff, 0x00, 0xff),
         };
     }
@@ -468,6 +478,12 @@ pub const Tile = enum(u8) {
     hearth_top,
     bed_side,
     bed_top,
+    wheat_seeds,
+    young_wheat,
+    ripe_wheat,
+    // items again
+    wheat,
+    bread,
 
     pub const count = @typeInfo(Tile).@"enum".field_names.len;
     pub const crack_stages = 10;

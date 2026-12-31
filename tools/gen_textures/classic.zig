@@ -367,7 +367,7 @@ pub fn texel(tile: Tile, x: i32, y: i32) Rgba {
             break :blk shade(BlockId.acacia_leaves.color(), f);
         },
         // the icons of items that aren't blocks, from `crystal` on
-        .tall_grass, .buttercup, .poppy, .bluebell, .dead_bush, .fern, .reeds => plantTexel(tile, x, y, seed),
+        .tall_grass, .buttercup, .poppy, .bluebell, .dead_bush, .fern, .reeds, .wheat_seeds, .young_wheat, .ripe_wheat => plantTexel(tile, x, y, seed),
         else => itemTexel(tile, x, y, seed),
         .crack_0, .crack_1, .crack_2, .crack_3, .crack_4, .crack_5, .crack_6, .crack_7, .crack_8, .crack_9 => blk: {
             const stage = @backingInt(tile) - @backingInt(Tile.crack_0);
@@ -820,6 +820,106 @@ pub const reeds_mask: Mask = .{
     "...GGGGGGGGG....",
 };
 
+/// Wheat just up.
+pub const wheat_seeds_mask: Mask = .{
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "..H.........H...",
+    "..H..H...H..H.H.",
+    "...H.H...H..HH..",
+    "...HH..H.HH.H...",
+    ".H..H..H..H.H..H",
+    ".HH.H.HH..H.H.HH",
+};
+
+/// Wheat half grown: no ears yet.
+pub const young_wheat_mask: Mask = .{
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "..H.......H.....",
+    "..H...H...H...H.",
+    "..HH..H..HH...H.",
+    "...H..HH.H...HH.",
+    "H..H...H.H.H.H..",
+    "HH.H.H.H.H.H.H..",
+    ".H.HH..H.HH..HH.",
+    ".H.H...HHH...H..",
+    ".HHH.H.H.H.H.H..",
+    "..HH.H.H.HHH.H..",
+    "..HH.HHH.HH.HH..",
+};
+
+/// Ripe wheat: stalks under heavy ears ('H').
+pub const ripe_wheat_mask: Mask = .{
+    "..H.......H.....",
+    ".HH...H...HH..H.",
+    ".HHH.HH..HHH.HH.",
+    "..HH.HHH..HH.HHH",
+    ".HHH.HH..HHH.HH.",
+    ".HH..HHH.HH..HHH",
+    "..H...HH..H...H.",
+    "..H...H...H...H.",
+    "..G...G...G...G.",
+    "..G.G.G...G.G.G.",
+    "..G.G.G.G.G.G.G.",
+    "..GG..G.G.GG..G.",
+    "..G...GG..G...G.",
+    "..G.G.G...G.G.G.",
+    "..GGG.G.G.GG.GG.",
+    "..GG..GGG.G..G..",
+};
+
+/// A sheaf of wheat: ears, stalks and the band around them ('S').
+pub const wheat_mask: Mask = .{
+    "................",
+    "....H...HH......",
+    "...HH.H.HH.HH...",
+    "...HHHH.HHHHH...",
+    "...HHHHHHHHH....",
+    "....HHHHHHHH....",
+    ".....HHHHHH.....",
+    "......HHHH......",
+    "......HHH.......",
+    ".....SSSSS......",
+    "......HHH.......",
+    ".....HHHHH......",
+    "....HH.HHHH.....",
+    "....H..HH.HH....",
+    "...HH..H...H....",
+    "................",
+};
+
+/// A loaf with cuts across it ('S').
+pub const bread_mask: Mask = .{
+    "................",
+    "................",
+    "................",
+    "................",
+    ".........HHHH...",
+    ".......HHSHHHH..",
+    ".....HHHHSHHHH..",
+    "....HHSHHHSHHH..",
+    "...HHHSHHHHHH...",
+    "..HHHHHSHHHH....",
+    "..HSHHHHHH......",
+    "..HHSHHHH.......",
+    "...HHHH.........",
+    "................",
+    "................",
+    "................",
+};
+
 /// The mask of a plant's icon and the color of its flower's center ('C' in the mask).
 pub fn plantIcon(tile: Tile) struct { *const Mask, u32 } {
     return switch (tile) {
@@ -830,6 +930,9 @@ pub fn plantIcon(tile: Tile) struct { *const Mask, u32 } {
         .dead_bush => .{ &dead_bush_mask, 0 },
         .fern => .{ &fern_mask, 0 },
         .reeds => .{ &reeds_mask, 0 },
+        .wheat_seeds => .{ &wheat_seeds_mask, 0 },
+        .young_wheat => .{ &young_wheat_mask, 0 },
+        .ripe_wheat => .{ &ripe_wheat_mask, 0 },
         else => unreachable,
     };
 }
@@ -837,7 +940,7 @@ pub fn plantIcon(tile: Tile) struct { *const Mask, u32 } {
 /// The tiles drawn as plants (`plantIcon`), on a clear background.
 pub fn isPlant(tile: Tile) bool {
     return switch (tile) {
-        .tall_grass, .buttercup, .poppy, .bluebell, .dead_bush, .fern, .reeds => true,
+        .tall_grass, .buttercup, .poppy, .bluebell, .dead_bush, .fern, .reeds, .wheat_seeds, .young_wheat, .ripe_wheat => true,
         else => false,
     };
 }
@@ -867,6 +970,9 @@ pub fn tileColor(tile: Tile) u32 {
         .bluebell => BlockId.bluebell.color(),
         .dead_bush => BlockId.dead_bush.color(),
         .fern => BlockId.fern.color(),
+        .wheat_seeds => BlockId.wheat_seeds.color(),
+        .young_wheat => BlockId.young_wheat.color(),
+        .ripe_wheat => BlockId.ripe_wheat.color(),
         // the cattails' heads
         .reeds => rgb(0x6e, 0x4a, 0x2c),
         else => BlockId.tall_grass.color(),
@@ -925,6 +1031,8 @@ pub fn itemIcon(tile: Tile) struct { *const Mask, u32 } {
         .crystal => .{ &gem_mask, BlockId.crystal_ore.color() },
         .apple => .{ &apple_mask, rgb(0xd0, 0x28, 0x28) },
         .golden_apple => .{ &apple_mask, rgb(0xf4, 0xcc, 0x40) },
+        .wheat => .{ &wheat_mask, BlockId.ripe_wheat.color() },
+        .bread => .{ &bread_mask, rgb(0xc8, 0x88, 0x40) },
         // block tiles never get here; magenta if one does
         inline else => |t| comptime toolIcon(@tagName(t)) orelse .{ &lump_mask, rgb(
             0xff,

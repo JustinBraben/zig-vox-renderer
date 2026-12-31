@@ -199,6 +199,7 @@ pub const Seen = struct {
         following: bool,
         job: Job,
         lacks: ?ItemId,
+        hungry: bool,
     };
 };
 
@@ -487,6 +488,7 @@ test "a part of what's seen fits one packet" {
             .following = true,
             .job = .builder,
             .lacks = .iron_pickaxe,
+            .hungry = true,
         } },
     };
     const msg: Net.ToClient = .{ .game = .{ .entities = .{
