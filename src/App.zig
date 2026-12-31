@@ -1292,10 +1292,8 @@ fn switchJob(self: *App) void {
         std.fmt.bufPrint(&buf, "{s} lives in no settlement: give them food to come along", .{own.name()})
     else if (own.following)
         std.fmt.bufPrint(&buf, "{s} isn't home yet", .{own.name()})
-    else switch (own.job.next()) {
-        .idle => std.fmt.bufPrint(&buf, "{s} takes a break", .{own.name()}),
-        .builder => std.fmt.bufPrint(&buf, "{s} builds what's planned in the settlement", .{own.name()}),
-    };
+    else
+        std.fmt.bufPrint(&buf, "{s} {s}", .{ own.name(), own.job.next().about() });
     self.command_line.say(text catch return, self.backend.nanoTime());
     // replays know nothing of the plan they would build
     if (self.input_log != null or own.home == null or own.following) return;

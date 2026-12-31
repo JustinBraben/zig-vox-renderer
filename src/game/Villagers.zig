@@ -31,7 +31,8 @@ const Hunger = entities.Hunger;
 const Seat = entities.Seat;
 const Orders = entities.Orders;
 const Settlements = @import("Settlements.zig");
-const Builder = @import("Builder.zig");
+const jobs = @import("jobs.zig");
+const Items = @import("Items.zig");
 const ItemId = @import("item.zig").ItemId;
 const Terrain = @import("../world.zig").Terrain;
 const Inventory = @import("Inventory.zig");
@@ -69,19 +70,7 @@ const names = [_][]const u8{
     "Rosa", "Sten", "Tove", "Ulla", "Vera", "Wynn", "Yara",  "Zeke",
 };
 
-/// What a villager does for their settlement.
-pub const Job = enum(u8) {
-    idle,
-    /// builds what is planned on its land (Builder.zig)
-    builder,
-
-    pub fn next(self: Job) Job {
-        return switch (self) {
-            .idle => .builder,
-            .builder => .idle,
-        };
-    }
-};
+pub const Job = jobs.Job;
 
 /// What came of a player talking to a villager, to say on screen.
 pub const Talk = enum(u8) {
@@ -141,10 +130,7 @@ pub const Villager = struct {
     /// What they are doing, to show.
     pub fn doing(self: Villager) []const u8 {
         if (self.following) return "On the way";
-        return switch (self.job) {
-            .idle => "Idle",
-            .builder => "Builder",
-        };
+        return self.job.title();
     }
 };
 
@@ -287,7 +273,7 @@ pub fn step(game: *Game, world: anytype, dt: f64) !void {
             try stepWilds(game, world, terrain);
         }
     }
-    Builder.tickSkipped(&game.registry, @floatCast(dt));
+    jobs.tickSkipped(&game.registry, @floatCast(dt));
     var searched = false;
     var it = game.registry.view(.{ Villager, Body });
     while (it.next()) |e| {
@@ -385,7 +371,8 @@ fn stepOne(game: *Game, world: anytype, e: Entity, searched: *bool, dt: f64) !vo
         follow(game, world, e);
     } else if (orders.len == 0) {
         own.rest -= seconds;
-        const work = if (own.rest <= 0 and own.job == .builder) try Builder.next(game, world, own.home.?) else null;
+        const home = if (own.rest <= 0) own.home else null;
+        const work = if (home) |hearth| try jobs.next(game, world, own.job, hearth) else null;
         if (work) |order| {
             _ = orders.add(order);
         } else if (own.rest <= 0) {
@@ -399,7 +386,7 @@ fn stepOne(game: *Game, world: anytype, e: Entity, searched: *bool, dt: f64) !vo
     orders.searched = false;
     const next = try orders.step(world, game, dt);
     if (orders.searched) searched.* = true;
-    if (next.ended) |was| if (own.job == .builder) try Builder.ended(game, world, was);
+    if (next.ended) |was| try jobs.ended(game, world, was);
 
     const body = game.bodyConst();
     const level: math.Vec3 = .{ next.heading[0], 0, next.heading[2] };
@@ -418,6 +405,7 @@ fn stepOne(game: *Game, world: anytype, e: Entity, searched: *bool, dt: f64) !vo
     Orbit.apply(&tick.move, next.heading, .{ .yaw = own.yaw, .pitch = own.pitch }, false);
     if (next.command) |command| _ = tick.add(command);
     _ = try game.tickVillager(world, e, tick, dt);
+    if (own.job == .gatherer) _ = Items.collect(&game.registry, game.bodyConst(), &game.seat().inventory);
 
     const moved = game.bodyConst().motion.moved();
     own.walk.update(@floatCast(@sqrt(moved[0] * moved[0] + moved[2] * moved[2])), seconds);
