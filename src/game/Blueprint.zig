@@ -880,21 +880,35 @@ pub const Need = struct { item: ItemId, count: u32 };
 /// What the plan takes, in the order of the item ids, as many kinds as `buf` holds.
 pub fn needs(registry: *const Registry, buf: []Need) []Need {
     var len: usize = 0;
-    outer: for (registry.storageConst(Place).values.items) |entry| {
-        for (buf[0..len]) |*need| if (need.item == entry.item) {
-            need.count += 1;
-            continue :outer;
-        };
-        if (len == buf.len) continue;
-        buf[len] = .{ .item = entry.item, .count = 1 };
-        len += 1;
-    }
-    std.mem.sort(Need, buf[0..len], {}, struct {
+    for (registry.storageConst(Place).values.items) |entry| addNeed(buf, &len, entry.item);
+    return sortedNeeds(buf[0..len]);
+}
+
+/// What `building` takes on level ground, as `needs` gives it.
+pub fn buildingNeeds(building: structures.Building, buf: []Need) []Need {
+    var len: usize = 0;
+    var it = building.cells(.{ 0, 0, 0 });
+    while (it.next()) |cell| if (cell.item) |item| addNeed(buf, &len, item);
+    return sortedNeeds(buf[0..len]);
+}
+
+fn addNeed(buf: []Need, len: *usize, item: ItemId) void {
+    for (buf[0..len.*]) |*need| if (need.item == item) {
+        need.count += 1;
+        return;
+    };
+    if (len.* == buf.len) return;
+    buf[len.*] = .{ .item = item, .count = 1 };
+    len.* += 1;
+}
+
+fn sortedNeeds(all: []Need) []Need {
+    std.mem.sort(Need, all, {}, struct {
         fn less(_: void, a: Need, b: Need) bool {
             return @backingInt(a.item) < @backingInt(b.item);
         }
     }.less);
-    return buf[0..len];
+    return all;
 }
 
 /// What a drag fills.
@@ -1262,7 +1276,7 @@ pub fn planBuilding(
 const Work = struct { clear: bool = false, place: ?ItemId = null };
 
 /// What is to be done for `cell` of a building, with the block `there` now.
-fn workAt(
+pub fn workAt(
     self: *const Blueprint,
     registry: *const Registry,
     there: BlockId,

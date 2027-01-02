@@ -518,9 +518,9 @@ test "a free key rebinds at once and Undo puts it back" {
     var h: Harness = .{};
     try h.init();
     h.state.capturing = .jump;
-    h.input.key = @backingInt(controls.Key.n);
+    h.input.key = @backingInt(controls.Key.j);
     try testing.expectEqual(Result.changed, h.frame());
-    try testing.expect(h.bindings.get(.jump).eql(.{ .key = .n }));
+    try testing.expect(h.bindings.get(.jump).eql(.{ .key = .j }));
     try testing.expectEqual(@as(?Action, null), h.state.capturing);
 
     h.input.undo = true;

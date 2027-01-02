@@ -118,6 +118,15 @@ pub const Structure = struct {
         };
     }
 
+    /// How many villagers it has a bed for.
+    pub fn beds(self: Structure) usize {
+        var n: usize = 0;
+        for (self.layers) |layer| for (layer) |row| {
+            n += std.mem.countScalar(u8, row, @backingInt(Part.bed));
+        };
+        return n;
+    }
+
     /// What is wrong with its drawing, if anything.
     fn mistake(self: Structure) ?[]const u8 {
         if (self.layers.len < 2) return "has no layers over its floor";
