@@ -156,6 +156,11 @@ pub const Finder = struct {
         self.way.deinit(allocator);
     }
 
+    /// Whether the last search came across a way to `cell`.
+    pub fn reached(self: *const Finder, cell: Cell) bool {
+        return self.index.contains(cell);
+    }
+
     /// Looks for a way from `start` to `goal`, at most `limit` blocks. `self.way` is
     /// then the blocks to go through, from `start` on, to the goal or the closest there is.
     pub fn find(

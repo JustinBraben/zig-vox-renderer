@@ -699,7 +699,7 @@ pub fn startClimb(self: *Blueprint, world: anytype, game: *Game, e: Entity) !boo
         if (climbed.by.eql(game.player)) return false;
     }
     const target = registry.get(Planned, e).cell;
-    const climb = self.climbFor(world, game, target, 0) orelse return false;
+    const climb = try self.climbFor(world, game, target, 0) orelse return false;
     try setClimb(registry, game.player, climb);
     if (registry.tryGet(Climbed, e)) |climbed| {
         climbed.by = game.player;
@@ -729,20 +729,22 @@ fn climbedByOther(self: *const Blueprint, game: *const Game, base: [3]i32) bool 
 
 /// Where to climb for the block at `target`: next to it, or under it, where the fewest
 /// scaffolds do, then the nearest to the player; or with `skipped`, the next best after
-/// that many.
+/// that many. Where there is a way to goes before all the rest, such as a roof.
 fn climbFor(
     self: *const Blueprint,
     world: anytype,
-    game: *const Game,
+    game: *Game,
     target: [3]i32,
     skipped: u8,
-) ?Climb {
+) !?Climb {
     const side = 2 * climb_distance + 1;
     const Spot = struct {
         climb: Climb,
         distance: f64,
+        reached: bool = false,
 
         fn better(_: void, a: @This(), b: @This()) bool {
+            if (a.reached != b.reached) return a.reached;
             const a_height = a.climb.top - a.climb.base[1];
             const b_height = b.climb.top - b.climb.base[1];
             if (a_height != b_height) return a_height < b_height;
@@ -775,6 +777,18 @@ fn climbFor(
         };
         len += 1;
     };
+    if (len == 0) return null;
+    std.mem.sort(Spot, spots[0..len], {}, Spot.better);
+    // looking for a way to the best one tells of the others too
+    _ = try game.finder.find(
+        game.allocator,
+        world,
+        .walk,
+        feetCell(game),
+        .{ .stand = spots[0].climb.base },
+        pathfind.default_limit,
+    );
+    for (spots[0..len]) |*spot| spot.reached = game.finder.reached(spot.climb.base);
     std.mem.sort(Spot, spots[0..len], {}, Spot.better);
     return if (skipped < len) spots[skipped].climb else null;
 }
@@ -853,7 +867,7 @@ pub fn ended(self: *Blueprint, world: anytype, game: *Game, was: Orders.Step.End
             const climb = (registry.tryGet(Climb, game.player) orelse return).*;
             // from another place, unless it's halfway up
             const again = if (std.meta.eql(cell, climb.base) and climb.skipped + 1 < max_climbs)
-                self.climbFor(world, game, climb.target, climb.skipped + 1)
+                try self.climbFor(world, game, climb.target, climb.skipped + 1)
             else
                 null;
             if (again) |other| try setClimb(registry, game.player, other) else try self.giveUpClimb(game, null);
@@ -1920,6 +1934,22 @@ test "the player climbs on scaffolds to build a tower, and takes them away again
         try testing.expect(game.bodyConst().motion.position[1] < 0.1);
         try testing.expectEqual(Game.max_health, game.healthConst().points);
     }
+}
+
+test "the player climbs from the ground, not from a roof there is no way to" {
+    var world: Game.TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.setPeaceful(true);
+    game.seat().inventory.slots[0] = .of(.planks, 1);
+    game.seat().inventory.slots[1] = .of(.scaffold, 20);
+    // a tower on a roof, which would take fewer scaffolds
+    for (4..11) |x| for (4..11) |z| try world.setBlock(@intCast(x), 5, @intCast(z), .stone);
+    for (6..12) |y| try world.setBlock(7, @intCast(y), 7, .stone);
+    _ = try game.blueprint.put(&game.registry, .{ 7, 12, 7 }, .planks);
+    const climb = (try game.blueprint.climbFor(&world, &game, .{ 7, 12, 7 }, 0)).?;
+    try testing.expectEqual(0, climb.base[1]);
 }
 
 test "without enough scaffolds the high blocks are left, and a chest helps" {
