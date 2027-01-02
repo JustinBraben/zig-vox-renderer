@@ -1371,11 +1371,16 @@ fn planBuilding(self: *const App) structures.Building {
     };
 }
 
-/// The block over the ground where a click would plan the building. What is planned
+/// The block over the ground where a click would plan the building: pointing at a hearth,
+/// that of the hearth, so that a square goes around it. What is planned
 /// doesn't count, so that a building doesn't end up on top of the one just planned.
 fn buildingSpot(self: *const App) ?[3]i32 {
     if (self.controls_rect.contains(self.mouse) or self.plan_column.contains(self.mouse)) return null;
     const spot = self.pointedSpot(self.seenWorld()) orelse return null;
+    if (spot.against) {
+        const hit: [3]i32 = @as(@Vector(3, i32), spot.cell) - @as(@Vector(3, i32), spot.normal);
+        if (self.world.getBlock(hit[0], hit[1], hit[2]) == .hearth) return hit;
+    }
     return pathfind.groundUnder(&self.world, spot.cell);
 }
 

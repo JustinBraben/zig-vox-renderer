@@ -846,6 +846,15 @@ test "the controls fit above the messages' end, however many there are" {
     }
 }
 
+test "the catalog of buildings fits above the messages" {
+    const lines: f32 = game.structures.catalog.len;
+    for ([_][2]f32{ .{ 640, 360 }, .{ 1280, 720 }, .{ 1600, 900 }, .{ 3840, 2160 } }) |size| {
+        const scale = textScale(size[1]);
+        const r = controlsRect(size[1], .{ 300 * scale, (lines * help_row + help_pad) * scale });
+        try std.testing.expect(r.y + r.h <= messagesBottom(size[1]));
+    }
+}
+
 test "a line of a box of controls is found where it's drawn" {
     const r: widgets.Rect = .{ .x = 10, .y = 20, .w = 200, .h = 2 * (3 * help_row + help_pad) };
     for (0..3) |i| {
