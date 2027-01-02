@@ -1,5 +1,5 @@
-//! What the villagers' jobs have in common (Builder.zig, Gatherer.zig, Farmer.zig): who is on what,
-//! what is left alone for a while, and the settlement's chests.
+//! What the villagers' jobs have in common (Builder.zig, Gatherer.zig, Farmer.zig,
+//! Guard.zig): who is on what, what is left alone for a while, and the settlement's chests.
 //!
 //! A job's `next` picks one thing at a time for a villager's `Orders`, as
 //! `Blueprint.next` does for the player. What they are on, a planned block, a crop or a
@@ -12,6 +12,7 @@ const Blueprint = @import("Blueprint.zig");
 const Builder = @import("Builder.zig");
 const Gatherer = @import("Gatherer.zig");
 const Farmer = @import("Farmer.zig");
+const Guard = @import("Guard.zig");
 const Inventory = @import("Inventory.zig");
 const pathfind = @import("pathfind.zig");
 const Containers = @import("Containers.zig");
@@ -35,6 +36,8 @@ pub const Job = enum(u8) {
     gatherer,
     /// harvests and plants on its land, and makes bread (Farmer.zig)
     farmer,
+    /// fights the shades on its land (Guard.zig)
+    guard,
 
     /// The one after it, around to the first.
     pub fn next(self: Job) Job {
@@ -49,6 +52,7 @@ pub const Job = enum(u8) {
             .builder => "Builder",
             .gatherer => "Gatherer",
             .farmer => "Farmer",
+            .guard => "Guard",
         };
     }
 
@@ -59,6 +63,7 @@ pub const Job = enum(u8) {
             .builder => "builds what's planned in the settlement",
             .gatherer => "digs what's marked, and gathers what lies around",
             .farmer => "plants, harvests and bakes bread",
+            .guard => "fights the shades that come near",
         };
     }
 
@@ -97,6 +102,7 @@ pub fn next(game: *Game, world: anytype, job: Job, hearth: [3]i32) !?Order {
         .builder => Builder.next(game, world, hearth, settlement),
         .gatherer => Gatherer.next(game, world, hearth, settlement),
         .farmer => Farmer.next(game, world, hearth, settlement),
+        .guard => Guard.next(game, world, hearth, settlement),
     };
 }
 

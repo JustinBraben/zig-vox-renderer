@@ -10,6 +10,7 @@ pub const jobs = @import("game/jobs.zig");
 pub const Builder = @import("game/Builder.zig");
 pub const Gatherer = @import("game/Gatherer.zig");
 pub const Farmer = @import("game/Farmer.zig");
+pub const Guard = @import("game/Guard.zig");
 pub const Crops = @import("game/Crops.zig");
 pub const Settlements = @import("game/Settlements.zig");
 pub const entities = @import("game/entities.zig");

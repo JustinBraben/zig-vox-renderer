@@ -876,6 +876,7 @@ fn sendSeen(server: *Net.Server, r: *Remote, game: *Game, arena: Allocator, now:
                     .job = own.job,
                     .lacks = own.lacks,
                     .hungry = own.hungry(),
+                    .out = own.out,
                 } },
             });
         }
@@ -972,6 +973,7 @@ fn tellVillager(own: *entities.Villager, said: protocol.Seen.Villager) void {
     own.following = said.following;
     own.job = said.job;
     own.fed = if (said.hungry) 0 else 1;
+    own.out = said.out;
     own.lacks = if (said.lacks) |item| if (item.isNamed()) item else null else null;
 }
 
