@@ -11,7 +11,9 @@
 //! they can't get near enough to, they climb: they jump and put scaffolds under
 //! themselves, build what they reach from up there, and dig them away again on the way
 //! down. Each is an entity with a `Planned` and a `Scaffold`, saved too, so those left
-//! standing when the building stops halfway go when it goes on.
+//! standing when the building stops halfway go when it goes on. Builders (Builder.zig)
+//! climb the same way: a `Climb` is a component of whoever does, and a `Scaffold` says
+//! whose it is.
 //!
 //! A part of the plan or of the world can be copied (`copyFrom`), turned and planned
 //! again elsewhere (`stamp`).
@@ -28,6 +30,8 @@ const Game = @import("Game.zig");
 const Orders = @import("Orders.zig");
 const Containers = @import("Containers.zig");
 const jobs = @import("jobs.zig");
+const Builder = @import("Builder.zig");
+const Settlements = @import("Settlements.zig");
 const pathfind = @import("pathfind.zig");
 const Player = @import("../Player.zig");
 const ItemId = @import("item.zig").ItemId;
@@ -69,15 +73,18 @@ pub const Clear = struct {};
 /// It couldn't be done the last time it was tried.
 pub const Blocked = struct {};
 
-/// A scaffold that the player put there, to be dug once it isn't needed.
-pub const Scaffold = struct {};
+/// A scaffold that a player or a builder put there, to be dug once it isn't needed.
+pub const Scaffold = struct {
+    /// who did; null when that was before the world was loaded
+    by: ?Entity = null,
+};
 
-/// The player climbed for it already since the building began, so if it's still out of
-/// reach, that doesn't help.
-pub const Climbed = struct {};
+/// `by` climbed for it already, a player since the building began and a builder since they
+/// last left it, so if it's still out of reach, that doesn't help.
+pub const Climbed = struct { by: Entity };
 
-/// Where the player is climbing.
-const Climb = struct {
+/// Where someone is climbing, a component of theirs.
+pub const Climb = struct {
     /// the block they climb for
     target: [3]i32,
     /// where the feet are on the ground
@@ -99,7 +106,6 @@ empty: std.ArrayList(Empty) = .empty,
 /// whether the game knows what is in the chests. In a joined game only the host does, so
 /// the player goes and looks
 knows_chests: bool = true,
-climb: ?Climb = null,
 /// the blocks whose plan changed since a session took them (net/Session.zig), which shares
 /// what's planned to place and dig with everyone who plays. `Blocked` and `Scaffold` are
 /// each player's own
@@ -136,7 +142,7 @@ pub fn clear(self: *Blueprint, registry: *Registry) void {
     self.map.clearRetainingCapacity();
     self.changed.clearRetainingCapacity();
     self.building = false;
-    self.climb = null;
+    registry.storage(Climb).clear();
     self.copy.parts.clearRetainingCapacity();
 }
 
@@ -177,12 +183,14 @@ pub fn putClear(self: *Blueprint, registry: *Registry, cell: [3]i32) !bool {
     return true;
 }
 
-/// Notes a scaffold at `cell`, to dig later. The plan being full is no hindrance: false
+/// Notes a scaffold of `by` at `cell`, to dig later. The plan being full is no hindrance: false
 /// only with as many scaffolds again.
-fn putScaffold(self: *Blueprint, registry: *Registry, cell: [3]i32) !bool {
+pub fn putScaffold(self: *Blueprint, registry: *Registry, cell: [3]i32, by: ?Entity) !bool {
     const e = try self.entityAt(registry, cell, 2 * capacity) orelse return false;
     errdefer self.drop(registry, e);
-    if (!registry.has(Scaffold, e)) _ = try registry.emplace(Scaffold, e, .{});
+    if (registry.tryGet(Scaffold, e)) |scaffold| {
+        scaffold.by = by;
+    } else _ = try registry.emplace(Scaffold, e, .{ .by = by });
     return true;
 }
 
@@ -309,6 +317,27 @@ pub fn remove(self: *Blueprint, registry: *Registry, cell: [3]i32) bool {
     return true;
 }
 
+/// Whether whoever `game` acts for leaves `e` alone: others are on it, or it couldn't be
+/// done; and for a builder, it's no work of theirs.
+fn leaves(game: *const Game, e: Entity) bool {
+    const registry = &game.registry;
+    if (jobs.claimedByOther(registry, e, game.player)) return true;
+    if (registry.storageConst(Scaffold).getConst(e)) |scaffold| {
+        if (isOthers(registry, scaffold.*, game.player)) return true;
+    }
+    if (registry.has(entities.Villager, game.player)) return Builder.leaves(game, e);
+    return registry.has(Blocked, e);
+}
+
+/// Whether `scaffold` is that of someone other than `who`, who may still be up there. A
+/// builder with another job now only keeps it until they are down (`jobs.next`).
+fn isOthers(registry: *const Registry, scaffold: Scaffold, who: Entity) bool {
+    const by = scaffold.by orelse return false;
+    if (by.eql(who) or !registry.valid(by)) return false;
+    const villager = registry.storageConst(entities.Villager).getConst(by) orelse return true;
+    return villager.job == .builder and villager.home != null and !villager.following;
+}
+
 fn block(registry: *Registry, e: Entity) !void {
     if (!registry.has(Blocked, e)) _ = try registry.emplace(Blocked, e, .{});
 }
@@ -316,10 +345,18 @@ fn block(registry: *Registry, e: Entity) !void {
 /// Starts building, trying again what couldn't be placed; or pauses it.
 pub fn toggleBuilding(self: *Blueprint, registry: *Registry) void {
     self.building = !self.building and self.count() > 0;
-    self.climb = null;
+    // the player's; builders go on
+    var climbs = registry.view(.{Climb});
+    while (climbs.next()) |who| {
+        if (!registry.has(entities.Villager, who)) _ = registry.remove(Climb, who);
+    }
     if (!self.building) return;
     registry.storage(Blocked).clear();
-    registry.storage(Climbed).clear();
+    var climbed = registry.view(.{Climbed});
+    while (climbed.next()) |e| {
+        const by = climbed.get(Climbed, e).by;
+        if (!registry.valid(by) or !registry.has(entities.Villager, by)) _ = registry.remove(Climbed, e);
+    }
     self.needs_scaffolds = false;
     self.empty.clearRetainingCapacity();
 }
@@ -333,14 +370,7 @@ pub fn toggleBuilding(self: *Blueprint, registry: *Registry) void {
 /// what scaffolds are left go last. The plan is that of `game`.
 pub fn next(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order {
     const registry = &game.registry;
-    const under = self.scaffoldUnder(world, game);
-    // down from one place before climbing at another
-    const elsewhere = if (under) |u| if (self.climb) |climb|
-        u[0] != climb.base[0] or u[2] != climb.base[2]
-    else
-        true else false;
-    if (!elsewhere) if (try self.nextRise(world, game)) |order| return order;
-    if (under) |u| return self.nextUpHere(world, game, u) orelse .{ .dig = u };
+    if (try self.nextOnScaffolds(world, game)) |order| return order;
     if (try self.nextClear(world, game)) |cell| return .{ .dig = cell };
     while (try self.nextPlace(world, game)) |place| {
         const inventory = &game.seatConst().inventory;
@@ -363,6 +393,20 @@ pub fn next(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order {
         if (!jobs.claimedByOther(registry, e, game.player)) try block(registry, e);
     }
     return null;
+}
+
+/// What whoever `game` acts for does next on the way up or down on scaffolds; null when
+/// they are on none and need none.
+pub fn nextOnScaffolds(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order {
+    const under = self.scaffoldUnder(world, game);
+    // down from one place before climbing at another
+    const elsewhere = if (under) |u| if (game.registry.tryGet(Climb, game.player)) |climb|
+        u[0] != climb.base[0] or u[2] != climb.base[2]
+    else
+        true else false;
+    if (!elsewhere) if (try self.nextRise(world, game)) |order| return order;
+    const u = under orelse return null;
+    return self.nextUpHere(world, game, u) orelse .{ .dig = u };
 }
 
 /// The next block to place, whether or not it's carried.
@@ -492,20 +536,21 @@ fn nextClear(self: *Blueprint, world: anytype, game: *Game) !?[3]i32 {
 
 /// The next scaffold to dig: the highest, then the nearest. Those that are gone are
 /// forgotten.
-fn nextScaffold(self: *Blueprint, world: anytype, game: *Game) ?[3]i32 {
+pub fn nextScaffold(self: *Blueprint, world: anytype, game: *Game) ?[3]i32 {
     const registry = &game.registry;
     const pos = game.bodyConst().motion.position;
     var best: ?[3]i32 = null;
     var best_distance: f64 = 0;
     var it = registry.view(.{ Planned, Scaffold });
     while (it.next()) |e| {
+        // one that isn't up yet may be another's
+        if (leaves(game, e)) continue;
         const cell = it.get(Planned, e).cell;
         if (world.getBlock(cell[0], cell[1], cell[2])) |id| if (id != .scaffold) {
             _ = registry.remove(Scaffold, e);
             self.drop(registry, e);
             continue;
         };
-        if (registry.has(Blocked, e)) continue;
         const distance = levelDistance(pos, cell);
         if (best) |b| {
             if (cell[1] < b[1]) continue;
@@ -522,14 +567,17 @@ fn feetCell(game: *const Game) [3]i32 {
     return pathfind.cellAt(game.bodyConst().motion.position + Pos{ 0, 1e-3, 0 });
 }
 
-/// The player's own scaffold they are standing on, if they are on one, or falling to
+/// The scaffold of their own, or no one's, that they are standing on, if they are on one, or falling to
 /// after digging the one above it.
-fn scaffoldUnder(self: *const Blueprint, world: anytype, game: *const Game) ?[3]i32 {
+pub fn scaffoldUnder(self: *const Blueprint, world: anytype, game: *const Game) ?[3]i32 {
     if (game.bodyConst().flying) return null;
     var under = pathfind.above(feetCell(game), -1);
     if (!pathfind.isSolid(world, under)) under[1] -= 1;
     const e = self.get(under) orelse return null;
-    if (!game.registry.has(Scaffold, e) or game.registry.has(Blocked, e)) return null;
+    const scaffold = game.registry.storageConst(Scaffold).getConst(e) orelse return null;
+    if (isOthers(&game.registry, scaffold.*, game.player)) return null;
+    // what a player couldn't do is no matter to a builder
+    if (game.registry.has(Blocked, e) and !game.registry.has(entities.Villager, game.player)) return null;
     return if (world.getBlock(under[0], under[1], under[2]) == .scaffold) under else null;
 }
 
@@ -552,7 +600,7 @@ fn nextUpHere(
     var scaffold: ?[3]i32 = null;
     var it = registry.view(.{Planned});
     while (it.next()) |e| {
-        if (registry.has(Blocked, e) or jobs.claimedByOther(registry, e, game.player)) continue;
+        if (leaves(game, e)) continue;
         const cell = it.get(Planned, e).cell;
         if (pathfind.cellDistance(eye, cell) > reach) continue;
         const id = world.getBlock(cell[0], cell[1], cell[2]) orelse continue;
@@ -585,12 +633,18 @@ fn nextUpHere(
 /// The next scaffold to get on top of for `climb`, or a chest to take them from; null
 /// when the player is up, or can't get there, which leaves its target `Blocked`.
 fn nextRise(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order {
-    const climb = self.climb orelse return null;
     const registry = &game.registry;
+    const climb = (registry.tryGet(Climb, game.player) orelse return null).*;
+    const target = self.get(climb.target) orelse {
+        // someone else did it, or it's off the plan
+        _ = registry.remove(Climb, game.player);
+        return null;
+    };
+    const villager = registry.tryGet(entities.Villager, game.player);
     const feet = feetCell(game);
     const up = feet[0] == climb.base[0] and feet[2] == climb.base[2] and feet[1] >= climb.base[1];
     if (up and feet[1] >= climb.top) {
-        self.climb = null;
+        _ = registry.remove(Climb, game.player);
         return null;
     }
     const cell = if (up) feet else climb.base;
@@ -598,36 +652,77 @@ fn nextRise(self: *Blueprint, world: anytype, game: *Game) !?Orders.Order {
     const creative = game.seatConst().mode == .creative;
     const carried = game.seatConst().inventory.countOf(.scaffold);
     if (carried < if (creative) 1 else missing) {
-        if (self.chestWith(world, game, .scaffold)) |chest| return .{ .take = .{
-            .cell = chest,
-            .item = .scaffold,
-            .count = if (creative) 1 else @intCast(missing - carried),
-        } };
-        self.needs_scaffolds = true;
-        try self.giveUpClimb(registry);
+        const chest = if (villager != null)
+            Builder.chestWithScaffolds(game, world, missing - carried)
+        else
+            self.chestWith(world, game, .scaffold);
+        if (chest) |at| {
+            if (villager != null) try jobs.claim(registry, target, game.player);
+            return .{ .take = .{
+                .cell = at,
+                .item = .scaffold,
+                .count = if (creative) 1 else @intCast(missing - carried),
+            } };
+        }
+        if (villager == null) self.needs_scaffolds = true;
+        try self.giveUpClimb(game, .scaffold);
         return null;
     }
-    if (pathfind.isSolid(world, cell) or !try self.putScaffold(registry, cell)) {
-        try self.giveUpClimb(registry);
+    if (pathfind.isSolid(world, cell) or !try self.putScaffold(registry, cell, game.player)) {
+        try self.giveUpClimb(game, null);
         return null;
     }
+    if (villager != null) try jobs.claim(registry, target, game.player);
     return .{ .rise = cell };
 }
 
-fn giveUpClimb(self: *Blueprint, registry: *Registry) !void {
-    const climb = self.climb orelse return;
-    self.climb = null;
-    if (self.get(climb.target)) |e| try block(registry, e);
+/// Whoever `game` acts for doesn't climb on, for want of `lacks` if that is why. Their
+/// target waits: for a player until they build again, for a builder a while.
+pub fn giveUpClimb(self: *Blueprint, game: *Game, lacks: ?ItemId) !void {
+    const registry = &game.registry;
+    const climb = (registry.tryGet(Climb, game.player) orelse return).*;
+    _ = registry.remove(Climb, game.player);
+    const e = self.get(climb.target) orelse return;
+    if (registry.has(entities.Villager, game.player)) {
+        try jobs.skip(registry, e, lacks);
+    } else try block(registry, e);
 }
 
 /// Starts climbing for the block of `e`, which is out of reach; false when that won't do.
-fn startClimb(self: *Blueprint, world: anytype, game: *Game, e: Entity) !bool {
+pub fn startClimb(self: *Blueprint, world: anytype, game: *Game, e: Entity) !bool {
     const registry = &game.registry;
-    if (game.bodyConst().flying or registry.has(Climbed, e)) return false;
+    if (game.bodyConst().flying or registry.has(Scaffold, e) and
+        isOthers(registry, registry.get(Scaffold, e).*, game.player)) return false;
+    if (registry.tryGet(Climbed, e)) |climbed| {
+        if (climbed.by.eql(game.player)) return false;
+    }
     const target = registry.get(Planned, e).cell;
-    self.climb = self.climbFor(world, game, target, 0) orelse return false;
-    _ = try registry.emplace(Climbed, e, .{});
+    const climb = self.climbFor(world, game, target, 0) orelse return false;
+    try setClimb(registry, game.player, climb);
+    if (registry.tryGet(Climbed, e)) |climbed| {
+        climbed.by = game.player;
+    } else _ = try registry.emplace(Climbed, e, .{ .by = game.player });
     return true;
+}
+
+fn setClimb(registry: *Registry, who: Entity, climb: Climb) !void {
+    if (registry.tryGet(Climb, who)) |old| {
+        old.* = climb;
+    } else _ = try registry.emplace(Climb, who, climb);
+}
+
+/// Whether someone else climbs where the feet are at `base` on the ground, or has their
+/// scaffolds there.
+fn climbedByOther(self: *const Blueprint, game: *const Game, base: [3]i32) bool {
+    const registry = &game.registry;
+    const climbs = registry.storageConst(Climb);
+    for (climbs.entities.items, climbs.values.items) |who, climb| {
+        if (who.eql(game.player)) continue;
+        if (climb.base[0] == base[0] and climb.base[2] == base[2]) return true;
+    }
+    const e = self.get(pathfind.above(base, -1)) orelse return false;
+    const scaffold = registry.storageConst(Scaffold).getConst(e) orelse return false;
+    return isOthers(registry, scaffold.*, game.player);
 }
 
 /// Where to climb for the block at `target`: next to it, or under it, where the fewest
@@ -665,6 +760,7 @@ fn climbFor(
         if (pathfind.isSolid(world, from)) continue;
         const base = pathfind.groundUnder(world, from);
         if (!pathfind.isSolid(world, pathfind.above(base, -1))) continue;
+        if (self.climbedByOther(game, base)) continue;
         const top = self.climbTop(world, game, target, base, sight) orelse continue;
         spots[len] = .{
             .climb = .{
@@ -755,14 +851,13 @@ pub fn ended(self: *Blueprint, world: anytype, game: *Game, was: Orders.Step.End
             try self.empty.append(registry.allocator, .{ .cell = t.cell, .item = t.item });
         },
         .rise => |cell| if (!was.done) {
-            const climb = self.climb orelse return;
+            const climb = (registry.tryGet(Climb, game.player) orelse return).*;
             // from another place, unless it's halfway up
             const again = if (std.meta.eql(cell, climb.base) and climb.skipped + 1 < max_climbs)
                 self.climbFor(world, game, climb.target, climb.skipped + 1)
             else
                 null;
-            if (again == null) try self.giveUpClimb(registry);
-            self.climb = again;
+            if (again) |other| try setClimb(registry, game.player, other) else try self.giveUpClimb(game, null);
         },
     }
 }
@@ -1158,7 +1253,7 @@ pub fn decode(self: *Blueprint, registry: *Registry, data: []const u8) !void {
         if (flags._ != 0 or flags == Flags{}) return error.BadFlags;
         if (flags.place) _ = try self.put(registry, cell, try takeItem(&in));
         if (flags.clear) _ = try self.putClear(registry, cell);
-        if (flags.scaffold) _ = try self.putScaffold(registry, cell);
+        if (flags.scaffold) _ = try self.putScaffold(registry, cell, null);
     }
     if (from == 1) return;
     const copy = &self.copy;
@@ -1682,7 +1777,7 @@ test "scaffolds left standing are remembered in the save, and dug when building 
     for (0..8) |y| {
         const cell = [3]i32{ 5, @intCast(y), 0 };
         try world.setBlock(cell[0], cell[1], cell[2], .scaffold);
-        try testing.expect(try plan.putScaffold(reg, cell));
+        try testing.expect(try plan.putScaffold(reg, cell, null));
     }
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
@@ -1720,7 +1815,7 @@ test "what is planned doesn't change the game's digest" {
     const before_plan = game.digest();
     _ = try game.blueprint.put(&game.registry, .{ 3, 0, 0 }, .planks);
     _ = try game.blueprint.putClear(&game.registry, .{ 4, 0, 0 });
-    _ = try game.blueprint.putScaffold(&game.registry, .{ 5, 0, 0 });
+    _ = try game.blueprint.putScaffold(&game.registry, .{ 5, 0, 0 }, null);
     try testing.expectEqual(before_plan, game.digest());
 }
 
@@ -1758,7 +1853,7 @@ test "a shared change is taken as it is, and one that is no good isn't" {
     try testing.expectEqualSlices(Shared, &.{.{ .at = one.at }}, passed);
 
     // scaffolds are each player's own, and stay when the plan there goes
-    try testing.expect(try plan.putScaffold(reg, one.at));
+    try testing.expect(try plan.putScaffold(reg, one.at, null));
     try plan.setShared(reg, one, true);
     try plan.setShared(reg, .{ .at = one.at }, true);
     try testing.expect(reg.has(Scaffold, plan.get(one.at).?));

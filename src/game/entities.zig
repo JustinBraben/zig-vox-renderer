@@ -13,7 +13,8 @@
 //! - chests: `Chest`, and furnaces: `Furnace`, found by block position (Containers.zig)
 //! - planned blocks: `Planned` + `Clear`, `Place` or both, and a `Blocked` when that
 //!   failed or a `Climbed` when the player climbed for it; and the scaffolds they
-//!   climb: `Planned` + `Scaffold`. Found by position (Blueprint.zig)
+//!   climb: `Planned` + `Scaffold`. Found by position (Blueprint.zig). Whoever is
+//!   climbing, a player or a builder, has a `Climb`
 //! - in a joined game, the host's shades, villagers (`Body` + `Villager`) and dropped
 //!   items, each with a `Mirrored`; and its settlements: `Settlement` + `Told`
 //!
@@ -51,6 +52,7 @@ pub const Clear = Blueprint.Clear;
 pub const Blocked = Blueprint.Blocked;
 pub const Scaffold = Blueprint.Scaffold;
 pub const Climbed = Blueprint.Climbed;
+pub const Climb = Blueprint.Climb;
 /// A player's mode, inventory and open screen (Game.zig).
 pub const Seat = @import("Game.zig").Seat;
 
@@ -158,6 +160,7 @@ pub const Registry = ecs.Registry(.{
     Blocked,
     Scaffold,
     Climbed,
+    Climb,
     Crop,
     Claimed,
     Skipped,

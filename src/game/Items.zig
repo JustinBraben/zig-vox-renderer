@@ -11,6 +11,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Stack = @import("item.zig").Stack;
+const ItemId = @import("item.zig").ItemId;
 const Inventory = @import("Inventory.zig");
 const Player = @import("../Player.zig");
 const Motion = @import("../Motion.zig");
@@ -68,11 +69,17 @@ pub fn clear(registry: *Registry) void {
 
 /// Moves the items within reach of `player` into `inventory`, as many as fit; returns
 /// how many were picked up.
-pub fn collect(registry: *Registry, player: *const Player, inventory: *Inventory) u32 {
+pub fn collect(
+    registry: *Registry,
+    player: *const Player,
+    inventory: *Inventory,
+    only: ?ItemId,
+) u32 {
     var picked: u32 = 0;
     var it = registry.view(.{ Item, Lifetime });
     while (it.next()) |e| {
         const item = it.get(Item, e);
+        if (only) |kind| if (item.stack.item != kind) continue;
         const age = it.get(Lifetime, e).age;
         if (age < item.pickup_delay or !inReach(player, item.motion.position)) continue;
         const left = inventory.addStack(item.stack);
@@ -184,9 +191,9 @@ test "picked up after the delay, partly when the inventory is nearly full" {
     const sand = try spawn(&reg, .of(.sand, 10), .{ 1.2, 0, 0.5 }, .{ 0, 0, 0 }, 0.5);
     _ = try spawn(&reg, .of(.dirt, 1), .{ 5, 0, 0.5 }, .{ 0, 0, 0 }, 0);
 
-    try testing.expectEqual(0, collect(&reg, &player, &inv));
+    try testing.expectEqual(0, collect(&reg, &player, &inv, null));
     step.expire(&reg, 0.6);
-    try testing.expectEqual(4, collect(&reg, &player, &inv));
+    try testing.expectEqual(4, collect(&reg, &player, &inv, null));
     try testing.expectEqual(2, count(&reg));
     try testing.expectEqual(6, reg.get(Item, sand).stack.count);
 }

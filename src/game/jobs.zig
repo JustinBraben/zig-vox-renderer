@@ -77,7 +77,11 @@ pub const Job = enum(u8) {
 pub const Claimed = struct { by: Entity };
 
 /// A villager couldn't do it; it's tried again after `seconds`.
-pub const Skipped = struct { seconds: f32 };
+pub const Skipped = struct {
+    seconds: f32,
+    /// what was missing for it, if that is why
+    lacks: ?ItemId = null,
+};
 
 /// how long that is
 const skip_seconds = 20.0;
@@ -95,7 +99,10 @@ pub fn next(game: *Game, world: anytype, job: Job, hearth: [3]i32) !?Order {
     release(registry, game.player);
     registry.get(Villager, game.player).lacks = null;
     const settlement = game.settlements.at(registry, hearth) orelse return null;
-    if (mealFor(game, world, settlement)) |order| return order;
+    if (game.blueprint.scaffoldUnder(world, game)) |under| {
+        // down first, for anything else
+        if (job != .builder) return .{ .dig = under };
+    } else if (mealFor(game, world, settlement)) |order| return order;
     return switch (job) {
         // with things from the job they had
         .idle => putAway(game, world, settlement),
@@ -145,6 +152,14 @@ fn isMeal(item: ItemId) bool {
 
 fn simpler(a: ItemId, b: ItemId) bool {
     return a.food().?.hunger < b.food().?.hunger;
+}
+
+/// Leaves `e` alone for a while, for want of `lacks` if that is why.
+pub fn skip(registry: *Registry, e: Entity, lacks: ?ItemId) !void {
+    // they may climb for it again then
+    _ = registry.remove(Blueprint.Climbed, e);
+    if (registry.has(Skipped, e)) return;
+    _ = try registry.emplace(Skipped, e, .{ .seconds = skip_seconds, .lacks = lacks });
 }
 
 /// Notes that the villager `who` is on `e`.
@@ -309,15 +324,27 @@ pub fn putAway(game: *const Game, world: anytype, settlement: Entity) ?Order {
 pub fn ended(game: *Game, world: anytype, was: Orders.Step.Ended) !void {
     const registry = &game.registry;
     switch (was.order) {
-        .store, .rise => return,
-        .dig, .place => if (was.done) return game.blueprint.ended(world, game, was),
-        .take => if (was.done) return,
+        .store => return,
+        // tries elsewhere, or gives up
+        .rise => return game.blueprint.ended(world, game, was),
+        .dig, .place => {
+            if (was.done) return game.blueprint.ended(world, game, was);
+            if (was.short and registry.get(Villager, game.player).job == .builder) {
+                if (game.blueprint.get(was.order.target())) |e| {
+                    if (try game.blueprint.startClimb(world, game, e)) return;
+                }
+            }
+        },
+        .take => {
+            if (was.done) return;
+            try game.blueprint.giveUpClimb(game, null);
+        },
         // to a dropped item, which is gone if they got it
         .walk => {},
     }
     var it = registry.view(.{Claimed});
     while (it.next()) |e| {
         if (!it.get(Claimed, e).by.eql(game.player)) continue;
-        if (!registry.has(Skipped, e)) _ = try registry.emplace(Skipped, e, .{ .seconds = skip_seconds });
+        try skip(registry, e, null);
     }
 }

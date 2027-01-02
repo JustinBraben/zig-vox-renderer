@@ -411,7 +411,7 @@ pub fn stepPlayer(self: *Game, dt: f64) Events {
     if (player.takeLanding()) |fall| {
         if (own.mode == .survival and fall > safe_fall) self.hurt(@intFromFloat(@ceil(fall - safe_fall)));
     }
-    events.picked = Items.collect(&self.registry, player, &own.inventory);
+    events.picked = Items.collect(&self.registry, player, &own.inventory, null);
 
     hp.tick(seconds);
     if (own.mode == .survival and self.difficulty == .easy) {

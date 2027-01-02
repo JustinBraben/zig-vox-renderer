@@ -204,6 +204,7 @@ pub fn setJob(game: *Game, e: Entity, job: Job) void {
     own.job = job;
     own.lacks = null;
     own.rest = 0;
+    _ = registry.remove(entities.Climb, e);
     registry.get(Orders, e).clearFor(registry, e);
 }
 
@@ -336,6 +337,7 @@ fn checkHome(game: *Game, e: Entity) void {
         own.job = .idle;
         own.lacks = null;
         own.anchor = feet;
+        _ = registry.remove(entities.Climb, e);
     } else if (!own.following or !Settlements.covers(home, feet)) {
         return;
     } else own.anchor = home;
@@ -437,7 +439,13 @@ fn stepOne(game: *Game, world: anytype, e: Entity, searched: *bool, dt: f64) !vo
     if (guarded != null and game.seat().break_held) _ = tick.add(.break_stop);
     if (next.command) |command| _ = tick.add(command);
     _ = try game.tickVillager(world, e, tick, dt);
-    if (own.job.gathers()) _ = Items.collect(&game.registry, game.bodyConst(), &game.seat().inventory);
+    const inventory = &game.seat().inventory;
+    if (own.job.gathers()) {
+        _ = Items.collect(&game.registry, game.bodyConst(), inventory, null);
+    } else if (own.job == .builder) {
+        // the scaffolds they dug
+        _ = Items.collect(&game.registry, game.bodyConst(), inventory, .scaffold);
+    }
 
     const moved = game.bodyConst().motion.moved();
     own.walk.update(@floatCast(@sqrt(moved[0] * moved[0] + moved[2] * moved[2])), seconds);
