@@ -36,6 +36,7 @@ pub const Action = enum {
     blueprint_copy,
     blueprint_turn,
     blueprint_clear,
+    blueprint_buildings,
     blueprint_help,
     settlement_mode,
     toggle_borderless,
@@ -107,10 +108,11 @@ const infos = blk: {
         .build_mode => .{ .name = "Build mode (third person)", .category = .game, .default = .{ .key = .b } },
         .blueprint_mode => .{ .name = "Blueprint mode (third person)", .category = .game, .default = .{ .key = .v } },
         .build_blueprint => .{ .name = "Build / pause blueprint (third person)", .category = .game, .default = .{ .key = .enter } },
-        .blueprint_shape => .{ .name = "Blueprint shape (blueprint mode)", .category = .game, .default = .{ .key = .r } },
+        .blueprint_shape => .{ .name = "Shape, or building material (blueprint mode)", .category = .game, .default = .{ .key = .r } },
         .blueprint_copy => .{ .name = "Copy / paste (blueprint mode)", .category = .game, .default = .{ .key = .x } },
-        .blueprint_turn => .{ .name = "Turn the copy (blueprint mode)", .category = .game, .default = .{ .key = .y } },
+        .blueprint_turn => .{ .name = "Turn the copy or building (blueprint mode)", .category = .game, .default = .{ .key = .y } },
         .blueprint_clear => .{ .name = "Clear the ground (blueprint mode)", .category = .game, .default = .{ .key = .z } },
+        .blueprint_buildings => .{ .name = "Buildings (blueprint mode)", .category = .game, .default = .{ .key = .n } },
         .blueprint_help => .{ .name = "Show / hide controls on screen", .category = .game, .default = .{ .key = .h } },
         .settlement_mode => .{ .name = "Settlement mode (third person)", .category = .game, .default = .{ .key = .m } },
         .toggle_borderless => .{ .name = "Windowed / borderless", .category = .game, .default = .{ .key = .f11 } },
@@ -537,11 +539,11 @@ test "swapping gives the other action the old input" {
     try testing.expect(b.get(.jump).eql(.{ .key = .q }));
     try testing.expect(b.get(.throw_item).eql(.{ .key = .space }));
     // a free key takes no other action with it
-    try testing.expectEqual(@as(?Action, null), b.swap(.jump, .{ .key = .n }));
+    try testing.expectEqual(@as(?Action, null), b.swap(.jump, .{ .key = .j }));
     try testing.expect(b.get(.throw_item).eql(.{ .key = .space }));
     // binding an action to its own input changes nothing
-    try testing.expectEqual(@as(?Action, null), b.swap(.jump, .{ .key = .n }));
-    try testing.expect(b.get(.jump).eql(.{ .key = .n }));
+    try testing.expectEqual(@as(?Action, null), b.swap(.jump, .{ .key = .j }));
+    try testing.expect(b.get(.jump).eql(.{ .key = .j }));
 }
 
 test "held reads keys and mouse buttons" {

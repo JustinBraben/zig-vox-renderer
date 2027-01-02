@@ -369,15 +369,42 @@ pub fn helpBox(
     }
 }
 
+/// Which of the `n` lines of a `helpBox` in `r` is at `point`, if any.
+pub fn helpLineAt(r: widgets.Rect, n: usize, point: [2]f32) ?usize {
+    if (!r.contains(point)) return null;
+    const scale = r.h / (help_pad + help_row * @as(f32, @floatFromInt(n)));
+    const down = @floor((point[1] - r.y - help_pad * scale / 2) / (help_row * scale));
+    if (down < 0) return null;
+    const i: usize = @intFromFloat(down);
+    return if (i < n) i else null;
+}
+
 fn shadowText(ui: *widgets.Ui, x: f32, cy: f32, color: u32, str: []const u8) void {
     const d = @max(1, @round(ui.px(1)));
     ui.text(x + d, cy + d, widgets.theme.body_size, widgets.rgba(0, 0, 0, 220), str);
     ui.text(x, cy, widgets.theme.body_size, color, str);
 }
 
-/// What the blueprint takes against what is carried, in `column.list` from `scroll`
-/// kinds down, shortages in red. In creative (`endless`) one of a kind is enough for any
-/// number. A bar on the right shows which part it is when it doesn't all fit.
+/// What there is to build with.
+pub const Have = union(enum) {
+    carried: *const Inventory,
+    /// in creative, where one of a kind is enough for any number
+    endless: *const Inventory,
+    /// in a settlement's chests
+    stored: []const game.Blueprint.Need,
+
+    fn countOf(self: Have, item: game.ItemId) u32 {
+        return switch (self) {
+            .carried, .endless => |inventory| inventory.countOf(item),
+            .stored => |kinds| for (kinds) |kind| {
+                if (kind.item == item) break kind.count;
+            } else 0,
+        };
+    }
+};
+
+/// What the blueprint or a building takes against what there is, in `column.list` from
+/// `scroll` kinds down, shortages in red. A bar on the right shows which part it is when it doesn't all fit.
 pub fn needList(
     batch: *Batch,
     ui: *widgets.Ui,
@@ -385,8 +412,7 @@ pub fn needList(
     column: PlanColumn,
     scroll: f32,
     needs: []const game.Blueprint.Need,
-    inventory: *const Inventory,
-    endless: bool,
+    have: Have,
 ) void {
     if (column.rows == 0) return;
     const u = unit(height);
@@ -396,14 +422,14 @@ pub fn needList(
     const first: usize = @intFromFloat(@round(column.scrolled(scroll, 0, needs.len)));
     for (needs[first..][0..column.rows], 0..) |need, i| {
         const y = r.y + 2 * u + (@as(f32, @floatFromInt(i)) + 0.5) * row;
-        const carried = inventory.countOf(need.item);
-        const short = if (endless) carried == 0 else carried < need.count;
+        const there = have.countOf(need.item);
+        const short = if (have == .endless) there == 0 else there < need.count;
         if (need.item.block()) |id| icon(batch, id, r.x + 12 * u, y, 7 * u);
         var buf: [32]u8 = undefined;
-        const text = if (endless)
+        const text = if (have == .endless)
             std.fmt.bufPrint(&buf, "{d}", .{need.count}) catch return
         else
-            std.fmt.bufPrint(&buf, "{d} / {d}", .{ need.count, carried }) catch return;
+            std.fmt.bufPrint(&buf, "{d} / {d}", .{ need.count, there }) catch return;
         shadowText(
             ui,
             r.x + 24 * u,
@@ -820,6 +846,26 @@ test "the controls fit above the messages' end, however many there are" {
     }
 }
 
+test "the catalog of buildings fits above the messages" {
+    const lines: f32 = game.structures.catalog.len;
+    for ([_][2]f32{ .{ 640, 360 }, .{ 1280, 720 }, .{ 1600, 900 }, .{ 3840, 2160 } }) |size| {
+        const scale = textScale(size[1]);
+        const r = controlsRect(size[1], .{ 300 * scale, (lines * help_row + help_pad) * scale });
+        try std.testing.expect(r.y + r.h <= messagesBottom(size[1]));
+    }
+}
+
+test "a line of a box of controls is found where it's drawn" {
+    const r: widgets.Rect = .{ .x = 10, .y = 20, .w = 200, .h = 2 * (3 * help_row + help_pad) };
+    for (0..3) |i| {
+        const y = r.y + help_pad + (@as(f32, @floatFromInt(i)) + 0.5) * 2 * help_row;
+        try std.testing.expectEqual(i, helpLineAt(r, 3, .{ 50, y }).?);
+    }
+    try std.testing.expectEqual(null, helpLineAt(r, 3, .{ 5, 50 }));
+    try std.testing.expectEqual(null, helpLineAt(r, 3, .{ 50, r.y + 1 }));
+    try std.testing.expectEqual(null, helpLineAt(r, 3, .{ 50, r.y + r.h - 1 }));
+}
+
 test "the palette shows each kind of block once, and finds what's clicked" {
     var inv: Inventory = .{};
     inv.slots[0] = .of(.dirt, 3);
@@ -844,7 +890,7 @@ test "blueprint mode's column stays on screen, its boxes apart, and scrolls to b
         const w, const h = size;
         const scale = textScale(h);
         // the controls shown, and hidden: a single line
-        for ([_][2]f32{ .{ 360, 10 * help_row + help_pad }, .{ 260, help_row + help_pad } }) |units| {
+        for ([_][2]f32{ .{ 360, 11 * help_row + help_pad }, .{ 260, help_row + help_pad } }) |units| {
             const help = [2]f32{ units[0] * scale, units[1] * scale };
             for ([_]usize{ 0, 1, 5, 40 }) |needs| for ([_]usize{ 0, 9, 36 }) |kinds| {
                 const column: PlanColumn = .init(w, h, help, needs, kinds);

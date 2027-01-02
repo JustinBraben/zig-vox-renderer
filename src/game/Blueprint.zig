@@ -16,7 +16,8 @@
 //! whose it is.
 //!
 //! A part of the plan or of the world can be copied (`copyFrom`), turned and planned
-//! again elsewhere (`stamp`).
+//! again elsewhere (`stamp`). Ready-made buildings (structures.zig) are planned with the
+//! work their site needs (`planBuilding`).
 //!
 //! Kept with the world in blueprint.dat, little endian: "VOXB", u32 version, u32 count,
 //! then per block i32 x, y, z, u8 what is there (bit 0 a block to place, bit 1 one
@@ -32,6 +33,7 @@ const Containers = @import("Containers.zig");
 const jobs = @import("jobs.zig");
 const Builder = @import("Builder.zig");
 const Settlements = @import("Settlements.zig");
+const structures = @import("structures.zig");
 const pathfind = @import("pathfind.zig");
 const Player = @import("../Player.zig");
 const ItemId = @import("item.zig").ItemId;
@@ -697,7 +699,7 @@ pub fn startClimb(self: *Blueprint, world: anytype, game: *Game, e: Entity) !boo
         if (climbed.by.eql(game.player)) return false;
     }
     const target = registry.get(Planned, e).cell;
-    const climb = self.climbFor(world, game, target, 0) orelse return false;
+    const climb = try self.climbFor(world, game, target, 0) orelse return false;
     try setClimb(registry, game.player, climb);
     if (registry.tryGet(Climbed, e)) |climbed| {
         climbed.by = game.player;
@@ -727,20 +729,22 @@ fn climbedByOther(self: *const Blueprint, game: *const Game, base: [3]i32) bool 
 
 /// Where to climb for the block at `target`: next to it, or under it, where the fewest
 /// scaffolds do, then the nearest to the player; or with `skipped`, the next best after
-/// that many.
+/// that many. Where there is a way to goes before all the rest, such as a roof.
 fn climbFor(
     self: *const Blueprint,
     world: anytype,
-    game: *const Game,
+    game: *Game,
     target: [3]i32,
     skipped: u8,
-) ?Climb {
+) !?Climb {
     const side = 2 * climb_distance + 1;
     const Spot = struct {
         climb: Climb,
         distance: f64,
+        reached: bool = false,
 
         fn better(_: void, a: @This(), b: @This()) bool {
+            if (a.reached != b.reached) return a.reached;
             const a_height = a.climb.top - a.climb.base[1];
             const b_height = b.climb.top - b.climb.base[1];
             if (a_height != b_height) return a_height < b_height;
@@ -773,6 +777,18 @@ fn climbFor(
         };
         len += 1;
     };
+    if (len == 0) return null;
+    std.mem.sort(Spot, spots[0..len], {}, Spot.better);
+    // looking for a way to the best one tells of the others too
+    _ = try game.finder.find(
+        game.allocator,
+        world,
+        .walk,
+        feetCell(game),
+        .{ .stand = spots[0].climb.base },
+        pathfind.default_limit,
+    );
+    for (spots[0..len]) |*spot| spot.reached = game.finder.reached(spot.climb.base);
     std.mem.sort(Spot, spots[0..len], {}, Spot.better);
     return if (skipped < len) spots[skipped].climb else null;
 }
@@ -835,10 +851,7 @@ pub fn ended(self: *Blueprint, world: anytype, game: *Game, was: Orders.Step.End
             const e = planned orelse return;
             if (!self.clears(registry, cell)) return;
             if (!was.done) return self.failed(world, game, e, was.short);
-            self.touch(registry, cell);
-            _ = registry.remove(Clear, e);
-            _ = registry.remove(Scaffold, e);
-            self.drop(registry, e);
+            self.dug(registry, e);
         },
         .place => |p| {
             if (!p.planned) return;
@@ -854,12 +867,20 @@ pub fn ended(self: *Blueprint, world: anytype, game: *Game, was: Orders.Step.End
             const climb = (registry.tryGet(Climb, game.player) orelse return).*;
             // from another place, unless it's halfway up
             const again = if (std.meta.eql(cell, climb.base) and climb.skipped + 1 < max_climbs)
-                self.climbFor(world, game, climb.target, climb.skipped + 1)
+                try self.climbFor(world, game, climb.target, climb.skipped + 1)
             else
                 null;
             if (again) |other| try setClimb(registry, game.player, other) else try self.giveUpClimb(game, null);
         },
     }
+}
+
+/// The block of `e` is gone, whoever dug it: what is to be placed there is left.
+pub fn dug(self: *Blueprint, registry: *Registry, e: Entity) void {
+    self.touch(registry, registry.get(Planned, e).cell);
+    _ = registry.remove(Clear, e);
+    _ = registry.remove(Scaffold, e);
+    self.drop(registry, e);
 }
 
 fn failed(self: *Blueprint, world: anytype, game: *Game, e: Entity, short: bool) !void {
@@ -873,21 +894,35 @@ pub const Need = struct { item: ItemId, count: u32 };
 /// What the plan takes, in the order of the item ids, as many kinds as `buf` holds.
 pub fn needs(registry: *const Registry, buf: []Need) []Need {
     var len: usize = 0;
-    outer: for (registry.storageConst(Place).values.items) |entry| {
-        for (buf[0..len]) |*need| if (need.item == entry.item) {
-            need.count += 1;
-            continue :outer;
-        };
-        if (len == buf.len) continue;
-        buf[len] = .{ .item = entry.item, .count = 1 };
-        len += 1;
-    }
-    std.mem.sort(Need, buf[0..len], {}, struct {
+    for (registry.storageConst(Place).values.items) |entry| addNeed(buf, &len, entry.item);
+    return sortedNeeds(buf[0..len]);
+}
+
+/// What `building` takes on level ground, as `needs` gives it.
+pub fn buildingNeeds(building: structures.Building, buf: []Need) []Need {
+    var len: usize = 0;
+    var it = building.cells(.{ 0, 0, 0 });
+    while (it.next()) |cell| if (cell.item) |item| addNeed(buf, &len, item);
+    return sortedNeeds(buf[0..len]);
+}
+
+fn addNeed(buf: []Need, len: *usize, item: ItemId) void {
+    for (buf[0..len.*]) |*need| if (need.item == item) {
+        need.count += 1;
+        return;
+    };
+    if (len.* == buf.len) return;
+    buf[len.*] = .{ .item = item, .count = 1 };
+    len.* += 1;
+}
+
+fn sortedNeeds(all: []Need) []Need {
+    std.mem.sort(Need, all, {}, struct {
         fn less(_: void, a: Need, b: Need) bool {
             return @backingInt(a.item) < @backingInt(b.item);
         }
     }.less);
-    return buf[0..len];
+    return all;
 }
 
 /// What a drag fills.
@@ -1184,6 +1219,93 @@ pub fn stamp(self: *Blueprint, registry: *Registry, world: anytype, corner: [3]i
         if (!try self.put(registry, cell, part.item)) fits = false;
     }
     return fits;
+}
+
+/// How planning a building went.
+pub const Planning = enum {
+    planned,
+    /// planned, but builders leave some of it, which is on no settlement's land
+    partly_off_land,
+    /// not planned: the plan has no room for all of it
+    full,
+    /// not planned: some of its site isn't loaded
+    not_loaded,
+};
+
+/// how deep the dips under a building's floor are filled
+const foundation = 2;
+
+/// Plans `building` with its lowest corner at `corner`, all of it or nothing: what is in
+/// its way is to be dug, and dips under its floor are filled with cobblestone. It takes
+/// the place of what was planned there. Hearths, beds, chests, furnaces and bedrock stay,
+/// and the building goes around them.
+pub fn planBuilding(
+    self: *Blueprint,
+    registry: *Registry,
+    world: anytype,
+    building: structures.Building,
+    corner: [3]i32,
+) !Planning {
+    // first only looks at what it takes
+    var after = self.count();
+    var on_land = true;
+    var it = building.cells(corner);
+    while (it.next()) |cell| {
+        const there = world.getBlock(cell.at[0], cell.at[1], cell.at[2]) orelse return .not_loaded;
+        const work = self.workAt(registry, there, cell);
+        if (!std.meta.eql(work, .{}) and Settlements.around(registry, cell.at) == null) on_land = false;
+        if (self.get(cell.at)) |e| {
+            // a scaffold there is still to go
+            if (std.meta.eql(work, .{}) and !registry.has(Scaffold, e)) after -= 1;
+        } else if (!std.meta.eql(work, .{})) after += 1;
+        if (!cell.floor) continue;
+        for (1..foundation + 1) |down| {
+            const under = below(cell.at, down);
+            if (world.getBlock(under[0], under[1], under[2]) == null) return .not_loaded;
+            if (!self.free(registry, world, under)) break;
+            if (self.get(under) == null) after += 1;
+        }
+    }
+    if (after > capacity) return .full;
+
+    // what was planned goes first, to make room for the rest
+    it = building.cells(corner);
+    while (it.next()) |cell| self.unplan(registry, cell.at);
+    it = building.cells(corner);
+    while (it.next()) |cell| {
+        const there = world.getBlock(cell.at[0], cell.at[1], cell.at[2]).?;
+        const work = self.workAt(registry, there, cell);
+        if (work.clear) std.debug.assert(try self.putClear(registry, cell.at));
+        if (work.place) |item| std.debug.assert(try self.put(registry, cell.at, item));
+        if (!cell.floor) continue;
+        for (1..foundation + 1) |down| {
+            const under = below(cell.at, down);
+            if (!self.free(registry, world, under)) break;
+            std.debug.assert(try self.put(registry, under, .cobblestone));
+        }
+    }
+    return if (on_land) .planned else .partly_off_land;
+}
+
+const Work = struct { clear: bool = false, place: ?ItemId = null };
+
+/// What is to be done for `cell` of a building, with the block `there` now.
+pub fn workAt(
+    self: *const Blueprint,
+    registry: *const Registry,
+    there: BlockId,
+    cell: structures.Building.Cell,
+) Work {
+    if (!there.isSolid()) return .{ .place = cell.item };
+    if (cell.item) |item| if (item.block() == there) return .{};
+    if (!clearable(there) or there == .hearth or there == .bed) return .{};
+    // a scaffold that is to go anyway needs no other mark
+    const goes = if (self.get(cell.at)) |e| registry.has(Scaffold, e) else false;
+    return .{ .clear = !goes, .place = cell.item };
+}
+
+fn below(cell: [3]i32, down: usize) [3]i32 {
+    return .{ cell[0], cell[1] - @as(i32, @intCast(down)), cell[2] };
 }
 
 /// The world with the plan's blocks in it, for pointing at them. With `cleared`, those to
@@ -1566,6 +1688,80 @@ test "a copy of what is planned and built is planned again elsewhere, turned" {
     try testing.expectEqualSlices(Copy.Part, plan.copy.parts.items, other.blueprint.copy.parts.items);
 }
 
+test "a building's site is dug and filled, and what people need there stays" {
+    var world: Game.TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 40.5, 0, 40.5 });
+    defer game.deinit();
+    const reg = &game.registry;
+    const plan = &game.blueprint;
+    const building: structures.Building = .{ .structure = &structures.catalog[0] };
+    const corner = building.cornerAt(.{ 3, 0, 3 });
+    try testing.expectEqual([3]i32{ 0, -1, 0 }, corner);
+    try world.setBlock(3, 0, 3, .hearth);
+    try game.settlements.placed(reg, .{ 3, 0, 3 }, .hearth);
+    try world.setBlock(2, 0, 3, .chest);
+    try world.setBlock(4, 0, 3, .bed);
+    // a hill in the room, a wall that is there already, and flowers, which go by themselves
+    try world.setBlock(3, 1, 4, .dirt);
+    try world.setBlock(1, 0, 1, .planks);
+    try world.setBlock(5, 0, 4, .poppy);
+    // dips under the floor, one, two and three deep
+    for ([_]i32{ 1, 2, 3 }) |deep| for (1..@intCast(deep + 2)) |down| {
+        try world.setBlock(deep, -@as(i32, @intCast(down)), 3, .air);
+    };
+    // what was planned there makes way
+    _ = try plan.put(reg, .{ 3, 1, 3 }, .glass);
+
+    try testing.expectEqual(.planned, try plan.planBuilding(reg, &world, building, corner));
+    for ([_][3]i32{ .{ 3, 0, 3 }, .{ 2, 0, 3 }, .{ 4, 0, 3 }, .{ 1, 0, 1 }, .{ 5, 0, 4 }, .{ 3, 1, 3 } }) |cell| {
+        try testing.expectEqual(null, plan.get(cell));
+    }
+    try testing.expect(plan.clears(reg, .{ 3, 1, 4 }));
+    try testing.expectEqual(null, plan.itemAt(reg, .{ 3, 1, 4 }));
+    // the floor takes the place of the ground
+    try testing.expect(plan.clears(reg, .{ 5, -1, 3 }));
+    try testing.expectEqual(.planks, plan.itemAt(reg, .{ 5, -1, 3 }).?);
+    try testing.expectEqual(null, plan.get(.{ 5, -2, 3 }));
+    for ([_]i32{ 1, 2, 3 }) |deep| for (1..5) |down| {
+        const want: ?ItemId = if (down == 1)
+            .planks
+        else if (down <= @min(deep, foundation) + 1)
+            .cobblestone
+        else
+            null;
+        try testing.expectEqual(want, plan.itemAt(reg, .{ deep, -@as(i32, @intCast(down)), 3 }));
+    };
+
+    // the same again changes nothing
+    const count_before = plan.count();
+    try testing.expectEqual(.planned, try plan.planBuilding(reg, &world, building, corner));
+    try testing.expectEqual(count_before, plan.count());
+    // off the settlement's land
+    try testing.expectEqual(.partly_off_land, try plan.planBuilding(reg, &world, building, .{ 32, -1, 0 }));
+}
+
+test "a building that doesn't fit in the plan isn't planned at all" {
+    var world: Game.TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    const reg = &game.registry;
+    const plan = &game.blueprint;
+    const building: structures.Building = .{ .structure = &structures.catalog[0] };
+    _ = try plan.planBuilding(reg, &world, building, .{ 0, -1, 0 });
+    const takes = plan.count();
+    plan.clear(reg);
+    for (0..capacity - takes + 1) |i| {
+        try testing.expect(try plan.put(reg, .{ @intCast(i), 100, 0 }, .planks));
+    }
+    try testing.expectEqual(.full, try plan.planBuilding(reg, &world, building, .{ 0, -1, 0 }));
+    try testing.expectEqual(capacity - takes + 1, plan.count());
+    plan.unplan(reg, .{ 0, 100, 0 });
+    try testing.expectEqual(.partly_off_land, try plan.planBuilding(reg, &world, building, .{ 0, -1, 0 }));
+    try testing.expectEqual(capacity, plan.count());
+}
+
 test "a plan saved before there were copies still loads" {
     var game = try testGame();
     defer game.deinit();
@@ -1738,6 +1934,22 @@ test "the player climbs on scaffolds to build a tower, and takes them away again
         try testing.expect(game.bodyConst().motion.position[1] < 0.1);
         try testing.expectEqual(Game.max_health, game.healthConst().points);
     }
+}
+
+test "the player climbs from the ground, not from a roof there is no way to" {
+    var world: Game.TestWorld = .{};
+    defer world.deinit();
+    var game = try Game.init(testing.allocator, .{ 0.5, 0, 0.5 });
+    defer game.deinit();
+    game.setPeaceful(true);
+    game.seat().inventory.slots[0] = .of(.planks, 1);
+    game.seat().inventory.slots[1] = .of(.scaffold, 20);
+    // a tower on a roof, which would take fewer scaffolds
+    for (4..11) |x| for (4..11) |z| try world.setBlock(@intCast(x), 5, @intCast(z), .stone);
+    for (6..12) |y| try world.setBlock(7, @intCast(y), 7, .stone);
+    _ = try game.blueprint.put(&game.registry, .{ 7, 12, 7 }, .planks);
+    const climb = (try game.blueprint.climbFor(&world, &game, .{ 7, 12, 7 }, 0)).?;
+    try testing.expectEqual(0, climb.base[1]);
 }
 
 test "without enough scaffolds the high blocks are left, and a chest helps" {

@@ -79,6 +79,7 @@ const Orders = @import("game.zig").Orders;
 const pathfind = @import("game.zig").pathfind;
 const Blueprint = @import("game.zig").Blueprint;
 const Settlements = @import("game.zig").Settlements;
+const structures = @import("game.zig").structures;
 const ItemId = @import("game.zig").ItemId;
 const Entity = @import("game.zig").entities.Entity;
 const Villager = @import("game.zig").entities.Villager;
@@ -246,6 +247,11 @@ drag: ?Blueprint.Drag,
 plan_shape: Blueprint.Shape,
 /// what the mouse does in blueprint mode
 plan_tool: PlanTool,
+/// the building picked from the catalog, what it's made of, and how many quarters it's
+/// turned. Not the building itself, whose drawing moves when new code is swapped in
+plan_building: usize,
+plan_material: structures.Material,
+plan_turns: u2,
 /// the block picked to plan with; the one in hand when null, or no longer carried
 plan_item: ?ItemId,
 /// where blueprint mode's controls and list were last drawn, and how far the list is
@@ -649,6 +655,9 @@ pub fn init(
     self.plan_item = null;
     self.plan_shape = .rectangle;
     self.plan_tool = .place;
+    self.plan_building = 0;
+    self.plan_material = .timber;
+    self.plan_turns = 0;
     self.plan_column = .{};
     self.plan_scroll = 0;
     self.breaking = false;
@@ -1204,8 +1213,8 @@ fn outlinedCell(self: *const App) ?[3]i32 {
             return switch (self.plan_tool) {
                 .clear => if (self.pointedClear()) |hit| hit.block else null,
                 .place, .copy => if (self.plannedSpot()) |spot| spot.cell else null,
-                // the copy itself shows
-                .stamp => null,
+                // the copy or building itself shows
+                .stamp, .building => null,
             };
         },
         .build => if (modHeld(c.SDL_KMOD_SHIFT)) {
@@ -1331,6 +1340,8 @@ const PlanTool = enum {
     copy,
     /// a click plans the copy
     stamp,
+    /// a click plans the building picked from the catalog
+    building,
 };
 
 /// The key for copying: selects what to copy, then plans the last copy again, then goes
@@ -1349,6 +1360,57 @@ fn stampCorner(self: *const App) ?[3]i32 {
     if (self.controls_rect.contains(self.mouse) or self.plan_column.contains(self.mouse)) return null;
     const spot = self.plannedSpot() orelse return null;
     return self.game.blueprint.copy.cornerAt(spot.cell);
+}
+
+fn planBuilding(self: *const App) structures.Building {
+    return .{
+        // new code may come with fewer
+        .structure = &structures.catalog[@min(self.plan_building, structures.catalog.len - 1)],
+        .material = self.plan_material,
+        .turns = self.plan_turns,
+    };
+}
+
+/// The block over the ground where a click would plan the building: pointing at a hearth,
+/// that of the hearth, so that a square goes around it. What is planned
+/// doesn't count, so that a building doesn't end up on top of the one just planned.
+fn buildingSpot(self: *const App) ?[3]i32 {
+    if (self.controls_rect.contains(self.mouse) or self.plan_column.contains(self.mouse)) return null;
+    const spot = self.pointedSpot(self.seenWorld()) orelse return null;
+    if (spot.against) {
+        const hit: [3]i32 = @as(@Vector(3, i32), spot.cell) - @as(@Vector(3, i32), spot.normal);
+        if (self.world.getBlock(hit[0], hit[1], hit[2]) == .hearth) return hit;
+    }
+    return pathfind.groundUnder(&self.world, spot.cell);
+}
+
+/// Picks the building under the mouse in the catalog, if that is open.
+fn pickBuilding(self: *App) void {
+    if (self.orbit.mode != .blueprint or self.plan_tool != .building) return;
+    const n = structures.catalog.len;
+    self.plan_building = hud.helpLineAt(self.controls_rect, n, self.mouse) orelse return;
+}
+
+/// Plans the building picked where the mouse points, and says what is wrong with that.
+fn placeBuilding(self: *App) void {
+    const cell = self.buildingSpot() orelse return;
+    const building = self.planBuilding();
+    const went = self.game.blueprint.planBuilding(
+        &self.game.registry,
+        &self.world,
+        building,
+        building.cornerAt(cell),
+    ) catch |err| return log.err("planning failed: {t}", .{err});
+    const now = self.backend.nanoTime();
+    switch (went) {
+        .planned => {},
+        .partly_off_land => self.command_line.say(
+            "Some of it is on no settlement's land, where builders don't build",
+            now,
+        ),
+        .full => self.command_line.say("The blueprint has no room for all of it", now),
+        .not_loaded => self.command_line.say("Too far away to plan it there", now),
+    }
 }
 
 fn sayFull(self: *App) void {
@@ -1383,6 +1445,8 @@ fn startDrag(self: *App) void {
             corner,
         ) catch |err| return log.err("planning failed: {t}", .{err});
         if (!fits) self.sayFull();
+    } else if (self.plan_tool == .building) {
+        self.placeBuilding();
     } else if (self.plan_tool == .clear) {
         const hit = self.pointedClear() orelse return;
         self.drag = .init(.clear, hit.block, hit.normal, false);
@@ -1390,7 +1454,7 @@ fn startDrag(self: *App) void {
         const does: Blueprint.Drag.Does = switch (self.plan_tool) {
             .place => .{ .place = self.planItem() orelse return },
             .copy => .copy,
-            .clear, .stamp => unreachable,
+            .clear, .stamp, .building => unreachable,
         };
         const spot = self.plannedSpot() orelse return;
         self.drag = .init(does, spot.cell, spot.normal, spot.against);
@@ -1629,6 +1693,17 @@ fn drawBlueprint(self: *const App, batch: *sprites.Batch) void {
         for (self.game.blueprint.copy.parts.items) |part| {
             const cell = Blueprint.partCell(corner, part);
             if (self.game.blueprint.free(registry, &self.world, cell)) self.drawGhost(batch, cell, part.item, null);
+        }
+        return;
+    }
+    if (self.plan_tool == .building and self.orbit.mode == .blueprint and !modHeld(c.SDL_KMOD_CTRL)) {
+        const building = self.planBuilding();
+        var cells = building.cells(building.cornerAt(self.buildingSpot() orelse return));
+        while (cells.next()) |cell| {
+            const there = self.world.getBlock(cell.at[0], cell.at[1], cell.at[2]) orelse continue;
+            const work = self.game.blueprint.workAt(registry, there, cell);
+            if (work.place) |item| self.drawGhost(batch, cell.at, item, null);
+            if (work.clear) self.drawMark(batch, cell.at, clear_color);
         }
         return;
     }
@@ -2110,6 +2185,12 @@ pub fn iterate(self: *App) !bool {
                     // the debug window scrolls
                 } else if (in_screen) {
                     self.orbit.zoom(event.wheel.y);
+                } else if (self.orbit.mode == .blueprint and self.plan_tool == .building and
+                    self.controls_rect.contains(self.mouse))
+                {
+                    const last = structures.catalog.len - 1;
+                    if (event.wheel.y > 0) self.plan_building -|= 1;
+                    if (event.wheel.y < 0) self.plan_building = @min(self.plan_building + 1, last);
                 } else if (self.orbit.mode == .blueprint and
                     self.plan_column.list.contains(self.mouse))
                 {
@@ -2117,7 +2198,7 @@ pub fn iterate(self: *App) !bool {
                     self.plan_scroll = self.plan_column.scrolled(
                         self.plan_scroll,
                         event.wheel.y,
-                        Blueprint.needs(&self.game.registry, &needs).len,
+                        self.planNeeds(&needs).len,
                     );
                 } else if (self.drag != null and self.drag.?.does.deep()) {
                     if (event.wheel.y != 0) self.drag.?.deepen(if (event.wheel.y > 0) 1 else -1);
@@ -3705,7 +3786,9 @@ fn actionPressed(self: *App, action: controls.Action) void {
             }
         },
         .blueprint_shape => if (orbit and self.orbit.mode == .blueprint) {
-            self.plan_shape = self.plan_shape.next();
+            if (self.plan_tool == .building) {
+                self.plan_material = self.plan_material.next();
+            } else self.plan_shape = self.plan_shape.next();
         },
         .blueprint_clear => if (orbit and self.orbit.mode == .blueprint) {
             self.drag = null;
@@ -3713,7 +3796,13 @@ fn actionPressed(self: *App, action: controls.Action) void {
         },
         .blueprint_copy => if (orbit and self.orbit.mode == .blueprint) self.nextCopyTool(),
         .blueprint_turn => if (orbit and self.orbit.mode == .blueprint) {
-            self.game.blueprint.copy.turn();
+            if (self.plan_tool == .building) {
+                self.plan_turns +%= 1;
+            } else self.game.blueprint.copy.turn();
+        },
+        .blueprint_buildings => if (orbit and self.orbit.mode == .blueprint) {
+            self.drag = null;
+            self.plan_tool = if (self.plan_tool == .building) .place else .building;
         },
         .blueprint_help => {
             const settings = &self.settings;
@@ -3751,7 +3840,10 @@ fn orbitPressed(self: *App, button: c.SDL_MouseButtonEvent) void {
     // hidden while turning the camera, the mouse is where it was before
     if (!self.orbit.rotating) self.mouse = .{ button.x * density, button.y * density };
     // not onto what the controls hide, though the camera still turns
-    if (button.button != c.SDL_BUTTON_MIDDLE and self.controls_rect.contains(self.mouse)) return;
+    if (button.button != c.SDL_BUTTON_MIDDLE and self.controls_rect.contains(self.mouse)) {
+        if (button.button == c.SDL_BUTTON_LEFT) self.pickBuilding();
+        return;
+    }
     switch (button.button) {
         c.SDL_BUTTON_LEFT => self.orbitUse(),
         c.SDL_BUTTON_RIGHT => self.orbitWalk(),
@@ -3885,6 +3977,36 @@ fn drawControls(self: *App, batch: *sprites.Batch, ui: *widgets.Ui, height: f32)
     hud.helpBox(batch, ui, self.controls_rect, list.lines());
 }
 
+/// What the list in blueprint mode shows: what the building picked takes, or the plan.
+fn planNeeds(self: *const App, buf: []Blueprint.Need) []Blueprint.Need {
+    return if (self.plan_tool == .building)
+        Blueprint.buildingNeeds(self.planBuilding(), buf)
+    else
+        Blueprint.needs(&self.game.registry, buf);
+}
+
+/// The catalog of buildings on the left, each with its size and beds.
+fn drawCatalog(self: *App, batch: *sprites.Batch, ui: *widgets.Ui, height: f32) void {
+    const catalog = &structures.catalog;
+    var bufs: [catalog.len][64]u8 = undefined;
+    var lines: [catalog.len]hud.HelpLine = undefined;
+    const picked = self.planBuilding().structure;
+    for (catalog, &bufs, &lines, 0..) |*structure, *buf, *line, i| {
+        const size = structure.size();
+        const beds = structure.beds();
+        var out: std.Io.Writer = .fixed(buf);
+        out.print("{s}, {d} x {d}", .{ structure.name, size[0], size[2] }) catch {};
+        if (beds > 0) out.print(", {d} bed{s}", .{ beds, if (beds == 1) "" else "s" }) catch {};
+        line.* = .{
+            .keys = if (i == 0 or catalog[i - 1].group != structure.group) structure.group.name() else "",
+            .does = out.buffered(),
+            .lit = structure == picked,
+        };
+    }
+    self.controls_rect = hud.controlsRect(height, hud.helpBoxSize(ui, &lines));
+    hud.helpBox(batch, ui, self.controls_rect, &lines);
+}
+
 /// Blueprint mode's palette, and on the right its controls and what the plan takes.
 fn drawPlanHud(
     self: *App,
@@ -3905,7 +4027,15 @@ fn drawPlanHud(
         self.mouse,
     );
 
-    var keys: [7][16]u8 = undefined;
+    // a building is for builders, if it's on a settlement's land
+    const planning_building = self.plan_tool == .building;
+    const registry = &self.game.registry;
+    const at = (if (planning_building) self.buildingSpot() else null) orelse
+        pathfind.cellAt(self.game.bodyConst().motion.position);
+    const settlement = if (planning_building) Settlements.around(registry, at) else null;
+    if (planning_building) self.drawCatalog(batch, ui, height);
+
+    var keys: [8][16]u8 = undefined;
     const help_key = self.bindings.get(.blueprint_help).name(&keys[2]);
     const removing = if (self.drag) |drag| drag.does == .erase else modHeld(c.SDL_KMOD_CTRL);
     const equal = modHeld(c.SDL_KMOD_SHIFT);
@@ -3924,6 +4054,8 @@ fn drawPlanHud(
     const copy_key = self.bindings.get(.blueprint_copy).name(&keys[4]);
     const last_copy = self.game.blueprint.copy.parts.items.len > 0;
     const clear_key = self.bindings.get(.blueprint_clear).name(&keys[6]);
+    var material_buf: [32]u8 = undefined;
+    const buildings_key = self.bindings.get(.blueprint_buildings).name(&keys[7]);
     const tool_lines: [5]hud.HelpLine = switch (tool) {
         .place => .{
             .{ .keys = "Left click / drag", .does = "Place blocks" },
@@ -3956,8 +4088,32 @@ fn drawPlanHud(
             .{ .keys = copy_key, .does = "Stop pasting" },
             .{ .keys = clear_key, .does = "Clear the ground" },
         },
+        .building => .{
+            .{ .keys = "Left click", .does = "Plan the building", .lit = true },
+            .{ .keys = "Click or wheel on list", .does = "Pick a building" },
+            .{
+                .keys = self.bindings.get(.blueprint_turn).name(&keys[5]),
+                .does = "Turn it around",
+            },
+            .{
+                .keys = self.bindings.get(.blueprint_shape).name(&keys[3]),
+                .does = std.fmt.bufPrint(
+                    &material_buf,
+                    "Material: {s}",
+                    .{self.plan_material.name()},
+                ) catch "Material",
+            },
+            .{
+                .keys = "Below",
+                .does = if (settlement != null) "Needed / in the chests" else "Needed / carried",
+            },
+        },
     };
     const all_lines = tool_lines ++ [_]hud.HelpLine{
+        .{
+            .keys = buildings_key,
+            .does = if (planning_building) "Put the building away" else "Buildings",
+        },
         .{ .keys = "Ctrl + click / drag", .does = "Remove blocks", .lit = removing },
         .{ .keys = "1-9 or the row below", .does = "Pick a block" },
         .{
@@ -3976,7 +4132,7 @@ fn drawPlanHud(
         &hidden_lines;
 
     var needs_buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
-    const needs = Blueprint.needs(&self.game.registry, &needs_buf);
+    const needs = self.planNeeds(&needs_buf);
     self.plan_column = .init(
         width,
         height,
@@ -3984,6 +4140,7 @@ fn drawPlanHud(
         needs.len,
         kinds.len,
     );
+    var stock_buf: [Blueprint.max_kinds]Blueprint.Need = undefined;
     // the list may have become shorter
     self.plan_scroll = self.plan_column.scrolled(self.plan_scroll, 0, needs.len);
     hud.helpBox(batch, ui, self.plan_column.help, lines);
@@ -3994,8 +4151,12 @@ fn drawPlanHud(
         self.plan_column,
         self.plan_scroll,
         needs,
-        inventory,
-        self.game.seat().mode == .creative,
+        if (settlement) |e|
+            .{ .stored = Settlements.stored(registry, &self.game.containers, e, &stock_buf) }
+        else if (self.game.seat().mode == .creative)
+            .{ .endless = inventory }
+        else
+            .{ .carried = inventory },
     );
 }
 

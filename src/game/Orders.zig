@@ -29,6 +29,8 @@ pub const capacity = 256;
 
 /// the player gets this much closer than their reach before they stop walking
 const reach_slack = 0.5;
+/// how near a block is sure to be in sight for good
+const near_reach = 2.5;
 /// moving further than this in one step is a teleport or a respawn
 const teleport_distance = 3.0;
 /// getting nowhere with a block for this long, in seconds, gives up on it
@@ -119,6 +121,8 @@ searched: bool = false,
 const Current = struct {
     /// once the player is as close as they get, whether that is where they were going
     went: ?bool = null,
+    /// they are going nearer to a block to break, which was out of sight where they stopped
+    nearer: bool = false,
     /// seconds since the last press, and without getting anywhere
     since_press: f64 = press_seconds,
     idle: f64 = 0,
@@ -346,7 +350,15 @@ fn dig(
             // not to break what is on the way
             out.command = .break_stop;
         }
-        return if (try self.approach(world, game, reachGoal(cell, true), dt, out)) .going else .failed;
+        var goal = reachGoal(cell, true);
+        if (self.current.nearer) goal.reach.distance = near_reach;
+        if (try self.approach(world, game, goal, dt, out)) return .going;
+        // seen from the middle of the block they stopped in, but not from where in it they
+        // are, past a door post say
+        if (self.current.went != true or self.current.nearer or !player.on_ground) return .failed;
+        self.current.nearer = true;
+        self.current.went = null;
+        return .going;
     };
     out.look = spot;
     if (survival) out.jump = player.in_water and player.motion.velocity[1] < -sinking_speed;

@@ -72,10 +72,11 @@ In the third-person camera with the free mouse (the default view):
 | V | Blueprint mode, on or off (see below) |
 | M | Settlement mode, on or off (see Settlements and villagers): the left mouse button gives the villager under the mouse another job |
 | Enter | Build the blueprint, or pause building it |
-| R | In blueprint mode, the shape a drag fills: rectangle, ellipse or triangle |
+| R | In blueprint mode, the shape a drag fills: rectangle, ellipse or triangle; or what the building is made of |
 | X | In blueprint mode, copy: drag over what to copy, then click to plan it again elsewhere |
-| Y | In blueprint mode, turn the copy a quarter |
+| Y | In blueprint mode, turn the copy or the building a quarter |
 | Z | In blueprint mode, clear: drag over what to dig away |
+| N | In blueprint mode, the catalog of buildings, or put it away |
 | H | Show or hide the controls listed on screen: on the left, or in blueprint mode on the right. Each is remembered |
 | Esc | Stop what the player was told to do; then leave the mode; then the pause menu |
 
@@ -87,6 +88,7 @@ The outline shows the block a click would break, or in build mode where the bloc
 
 - **Copy** (X): drag over what to copy, planned or built, with the mouse wheel for how deep. The copy then follows the mouse: Y turns it, and each click plans it there. Esc puts it away.
 - **Clear** (Z): drag over the ground to mark blocks to dig, shown in orange, with the mouse wheel for how deep. Bedrock, chests, furnaces and the like are left.
+- **Buildings** (N): pick one from the list on the left with a click or the mouse wheel. It follows the mouse; Y turns it, R makes it of timber, stone or sandstone, and a click plans it. There are houses with beds (a cottage, a longhouse, a townhouse and a stilt house), a smithy, a smelter, a storehouse and a farm shed, a town square, a well, a market stall and a town hall, and a tavern, a chapel, a watchtower, a gate and a town wall. What is in the way is dug (marked in orange), and dips of up to two blocks under the floor are filled with cobblestone, but hearths, beds, chests and furnaces stay. Point at a hearth to plan the building around it, such as the square, which leaves its middle free. The list on the right shows what it takes against what is in the settlement's chests, or off a settlement's land against what you carry.
 
 Enter has the player do it: first the digging, from the top down, then the building, from the bottom up. When they run out of a block, they take more from the chests within 16 blocks (not in someone else's multiplayer game, where the game doesn't know what's in them). To what's too high for them they climb: they jump and put scaffolds under themselves, build what they reach from there, then dig the scaffolds away on the way down and keep them. That takes scaffolds, carried or in a chest nearby (see Crafting and tools); in creative, one is enough. Blocks they don't have, can't get to, or that something is in the way of turn red and stay planned; Enter tries them again. Scaffolds left standing when you pause or quit are remembered, and go when the building goes on.
 
@@ -286,6 +288,8 @@ Views walk from the back of the smallest storage among their components, so the 
 
 Each block of the blueprint is an entity too (`src/game/Blueprint.zig`): a `Planned` with its position, and a `Place` with the block to put there, a `Clear` when it's to be dug first, or both. A `Scaffold` marks one the player put up, and `Blocked` one that couldn't be done.
 
+The ready-made buildings are drawn in text in `src/game/structures.zig`, a character for each block, layer by layer from the floor up. To add one, draw it and put it in `catalog`; a mistake in a drawing stops the build. `zig build test -Dtest-filter=structures` then checks that it holds together, that what is in it can be walked to, and that builders finish it from a settlement's chests.
+
 What a player was told to do is an `Orders` of theirs. A villager (`src/game/Villagers.zig`) has the same components as a player and a `Villager`: `Orders` turns what they are up to into the same input a player gives, and `Game.tickVillager` steps them by it, so they dig, build and carry by the rules players do. A `Settlement` and a `Bed` are found by their block, as chests are (`src/game/Settlements.zig`). So is a `Crop` (`src/game/Crops.zig`). What a villager does next is up to their job (`src/game/jobs.zig`, and `Builder.zig`, `Gatherer.zig`, `Farmer.zig` and `Guard.zig` next to it): they mark the planned block, crop or dropped item they are on `Claimed`, and one they couldn't get done `Skipped` for a while.
 
 Whoever is going somewhere has a `Route` next to their `Body`: the player on the way to what they were told to do, and shades going around something. It holds the blocks to go through (`src/game/Route.zig`), found with A* over the blocks (`src/game/pathfind.zig`), with one set of moves for walking and another for flying. `Route.follow` turns it into the direction for each physics step, and says when to search again. The player still moves only through their `TickInput`, so replays and multiplayer don't need to know about it. A search looks at a set number of blocks and never at the clock, so that replays come out the same.
@@ -331,8 +335,6 @@ Done items are at the top. They stay for twenty commits after the one that finis
 
 | Done | Item | Finished in |
 | --- | --- | --- |
-| [x] | More biomes: desert, taiga, swamp and savanna, with their blocks drawn in every texture pack | cda28ab |
-| [x] | Chat between players on the command line | 67804dd |
 | [x] | Orders are kept in the ECS | 3fa07f9 |
 | [x] | Villagers: they walk about | 158c7ad |
 | [x] | Settlements: a hearth founds one, and settlement mode shows it | 1e79e38 |
@@ -343,6 +345,7 @@ Done items are at the top. They stay for twenty commits after the one that finis
 | [x] | Villagers: farmers, wheat and bread; villagers eat | 14a897a |
 | [x] | Villagers: guards, who fight the shades | 55441b0 |
 | [x] | Villagers: builders put up scaffolds | 2b2d166 |
+| [x] | Ready-made buildings to plan: houses, workplaces, a town centre and more | 90223fc |
 | [ ] | Crops: other kinds, tilled soil, and light and water that matter | |
 | [ ] | Warring cities, whose guards fight each other | |
 | [ ] | Villagers: on hard, guards die for good and free their bed | |

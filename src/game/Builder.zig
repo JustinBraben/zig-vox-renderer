@@ -62,6 +62,11 @@ pub fn next(game: *Game, world: anytype, hearth: [3]i32, settlement: Entity) !?O
             .distance = Blueprint.levelDistance(pos, cell),
         };
         if (registry.has(Clear, e)) {
+            // someone dug it who wasn't told to; what goes there is for the next look
+            if (!there.isTargetable()) {
+                game.blueprint.dug(registry, e);
+                continue;
+            }
             if (!Blueprint.clearable(there)) continue;
             if (dig) |best| {
                 if (cell[1] < best.cell[1]) continue;
@@ -112,8 +117,9 @@ pub fn next(game: *Game, world: anytype, hearth: [3]i32, settlement: Entity) !?O
 }
 
 /// Whether the builder whom `game` acts for leaves the planned block `e` alone: it's off
-/// their settlement's land, waits after it couldn't be done, or is for a player or a
-/// gatherer to do.
+/// their settlement's land, waits after it couldn't be done, goes on a block that is
+/// still to be dug and couldn't be got at under it, or is for a player or a gatherer to
+/// do.
 pub fn leaves(game: *const Game, e: Entity) bool {
     const registry = &game.registry;
     const hearth = registry.storageConst(Villager).getConst(game.player).?.home orelse return true;
@@ -122,6 +128,11 @@ pub fn leaves(game: *const Game, e: Entity) bool {
     const settlement = game.settlements.at(registry, hearth) orelse return true;
     if (!Settlements.owns(registry, settlement, cell)) return true;
     if (jobs.playerIsOn(registry, cell)) return true;
+    if (registry.has(Place, e)) {
+        if (game.blueprint.get(.{ cell[0], cell[1] - 1, cell[2] })) |under| {
+            if (registry.has(Clear, under)) return true;
+        }
+    }
     return registry.has(Clear, e) and !registry.has(Place, e) and
         jobs.anyone(registry, hearth, .gatherer);
 }
@@ -229,6 +240,27 @@ test "builders dig and place what's planned from a chest, and put the rest back"
     for ([_]Entity{ a, b }) |e| {
         for (game.registry.get(Game.Seat, e).inventory.slots) |slot| try testing.expectEqual(0, slot.count);
     }
+}
+
+test "builders build on no block that is still to be dug, and see when someone dug it" {
+    var world: TestWorld = .{};
+    defer world.deinit();
+    var game = try testSettlement(&world, &.{.of(.planks, 2)});
+    defer game.deinit();
+    _ = try testVillager(&game, .{ 1.5, 0, 3.5 }, .builder);
+    const reg = &game.registry;
+    _ = try game.blueprint.putClear(reg, .{ 6, -1, 5 });
+    _ = try game.blueprint.put(reg, .{ 6, -1, 5 }, .planks);
+    _ = try game.blueprint.put(reg, .{ 6, 0, 5 }, .planks);
+    // it couldn't be dug just now
+    try jobs.skip(reg, game.blueprint.get(.{ 6, -1, 5 }).?, null);
+    for (0..60 * 10) |_| try Villagers.step(&game, &world, test_dt);
+    try testing.expectEqual(.air, world.getBlock(6, 0, 5).?);
+    // someone else does
+    try world.setBlock(6, -1, 5, .air);
+    for (0..60 * 30) |_| try Villagers.step(&game, &world, test_dt);
+    for ([_]i32{ -1, 0 }) |y| try testing.expectEqual(.planks, world.getBlock(6, y, 5).?);
+    try testing.expectEqual(0, game.blueprint.count());
 }
 
 test "a builder says what storage lacks, and goes on with the rest" {
