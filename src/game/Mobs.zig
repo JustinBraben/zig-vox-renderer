@@ -132,11 +132,18 @@ pub fn clear(registry: *Registry) void {
 }
 
 /// A player the shades go by: they spawn and vanish around them, and, `hostile`
-/// (survival, not peaceful), chase and hit them. The body is a copy, since players'
+/// (survival, not peaceful), chase and hit them. A `guard` (Guard.zig) they only chase
+/// and hit. The body is a copy, since players'
 /// bodies may be in the registry and move as shades come and go.
 pub const Target = struct {
     body: Player,
     hostile: bool,
+    guard: bool = false,
+
+    /// Whether shades come out of the dark around them.
+    fn draws(self: Target) bool {
+        return self.hostile and !self.guard;
+    }
 };
 
 /// Advances every shade one fixed step around `player`; with `hostile` (survival) they
@@ -184,7 +191,7 @@ pub fn stepAround(
     std.debug.assert(events.len == targets.len);
     const seconds: f32 = @floatCast(dt);
     var hostile_count: usize = 0;
-    for (targets) |t| hostile_count += @intFromBool(t.hostile);
+    for (targets) |t| hostile_count += @intFromBool(t.draws());
     if (hostile_count > 0) {
         self.spawn_timer += seconds;
         if (self.spawn_timer >= spawn_interval) {
@@ -194,7 +201,7 @@ pub fn stepAround(
                 // around one of the hostile players (with one, no dice thrown)
                 var pick = if (hostile_count == 1) 0 else self.rng.random().uintLessThan(usize, hostile_count);
                 const center = for (targets) |t| {
-                    if (!t.hostile) continue;
+                    if (!t.draws()) continue;
                     if (pick == 0) break t.body.motion.position;
                     pick -= 1;
                 } else unreachable;
@@ -210,6 +217,7 @@ pub fn stepAround(
         const health = it.get(Health, e);
         var far = true;
         for (targets) |t| {
+            if (t.guard) continue;
             const d = t.body.motion.position - body.motion.position;
             if (@sqrt(d[0] * d[0] + d[2] * d[2]) <= despawn_distance) far = false;
         }

@@ -32,6 +32,7 @@ const Seat = entities.Seat;
 const Orders = entities.Orders;
 const Settlements = @import("Settlements.zig");
 const jobs = @import("jobs.zig");
+const Guard = @import("Guard.zig");
 const Items = @import("Items.zig");
 const ItemId = @import("item.zig").ItemId;
 const Terrain = @import("../world.zig").Terrain;
@@ -115,6 +116,10 @@ pub const Villager = struct {
     lacks: ?ItemId = null,
     /// seconds until they are hungry; they eat from storage then (jobs.zig)
     fed: f32 = jobs.meal_seconds,
+    /// knocked out by shades, until their health is back (Guard.zig)
+    out: bool = false,
+    /// counts up to the next health point regained
+    heal_timer: f32 = 0,
     /// degrees, as the camera's
     yaw: f32 = 0,
     pitch: f32 = 0,
@@ -139,6 +144,7 @@ pub const Villager = struct {
     /// What they are doing, to show.
     pub fn doing(self: Villager) []const u8 {
         if (self.following) return "On the way";
+        if (self.out) return "Knocked out";
         return self.job.title();
     }
 };
@@ -198,6 +204,7 @@ pub fn setJob(game: *Game, e: Entity, job: Job) void {
     own.job = job;
     own.lacks = null;
     own.rest = 0;
+    _ = registry.remove(entities.Climb, e);
     registry.get(Orders, e).clearFor(registry, e);
 }
 
@@ -330,6 +337,7 @@ fn checkHome(game: *Game, e: Entity) void {
         own.job = .idle;
         own.lacks = null;
         own.anchor = feet;
+        _ = registry.remove(entities.Climb, e);
     } else if (!own.following or !Settlements.covers(home, feet)) {
         return;
     } else own.anchor = home;
@@ -377,8 +385,17 @@ fn stepOne(game: *Game, world: anytype, e: Entity, searched: *bool, dt: f64) !vo
     const orders = game.orders();
     const own = game.registry.get(Villager, e);
     if (own.home != null and !own.following) own.fed = @max(0, own.fed - seconds);
-    if (own.following) {
+    Guard.heal(game, seconds);
+    const guarded = if (own.job == .guard and !own.following and !own.out) own.home else null;
+    const blow = if (guarded != null) Guard.strike(game, world, dt) else null;
+    if (blow != null) {
+        // what they were doing waits
+    } else if (own.following) {
         follow(game, world, e);
+    } else if (own.out) {
+        Guard.recover(game, world, seconds);
+    } else if (guarded != null and Guard.chase(game, world, guarded.?)) {
+        // on the way to a shade
     } else if (orders.len == 0) {
         own.rest -= seconds;
         const home = if (own.rest <= 0) own.home else null;
@@ -394,11 +411,12 @@ fn stepOne(game: *Game, world: anytype, e: Entity, searched: *bool, dt: f64) !vo
 
     orders.may_search = !searched.*;
     orders.searched = false;
-    const next = try orders.step(world, game, dt);
+    const next = blow orelse try orders.step(world, game, dt);
     if (orders.searched) searched.* = true;
     if (next.ended) |was| {
         try jobs.ended(game, world, was);
         jobs.eat(game);
+        if (guarded) |hearth| try Guard.ended(game, was, hearth);
         if (own.hungry()) own.rest = hungry_rest;
     }
 
@@ -417,9 +435,17 @@ fn stepOne(game: *Game, world: anytype, e: Entity, searched: *bool, dt: f64) !vo
     var tick: TickInput = .{ .yaw = own.yaw, .pitch = own.pitch };
     tick.move.jump = next.jump or body.in_water;
     Orbit.apply(&tick.move, next.heading, .{ .yaw = own.yaw, .pitch = own.pitch }, false);
+    // let go after each hit, so as not to dig what is behind
+    if (guarded != null and game.seat().break_held) _ = tick.add(.break_stop);
     if (next.command) |command| _ = tick.add(command);
     _ = try game.tickVillager(world, e, tick, dt);
-    if (own.job.gathers()) _ = Items.collect(&game.registry, game.bodyConst(), &game.seat().inventory);
+    const inventory = &game.seat().inventory;
+    if (own.job.gathers()) {
+        _ = Items.collect(&game.registry, game.bodyConst(), inventory, null);
+    } else if (own.job == .builder) {
+        // the scaffolds they dug
+        _ = Items.collect(&game.registry, game.bodyConst(), inventory, .scaffold);
+    }
 
     const moved = game.bodyConst().motion.moved();
     own.walk.update(@floatCast(@sqrt(moved[0] * moved[0] + moved[2] * moved[2])), seconds);

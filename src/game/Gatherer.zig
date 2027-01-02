@@ -126,7 +126,7 @@ fn simplestFor(id: BlockId) ?ItemId {
 }
 
 /// Takes `tool`, which is carried, in hand.
-fn hold(inventory: *Inventory, tool: ItemId) void {
+pub fn hold(inventory: *Inventory, tool: ItemId) void {
     for (&inventory.slots, 0..) |*slot, i| {
         if (slot.count == 0 or slot.item != tool) continue;
         if (i < Inventory.hotbar) {

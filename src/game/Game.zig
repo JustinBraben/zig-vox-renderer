@@ -25,6 +25,7 @@ const Inventory = @import("Inventory.zig");
 const Items = @import("Items.zig");
 const Mobs = @import("Mobs.zig");
 const Villagers = @import("Villagers.zig");
+const Guard = @import("Guard.zig");
 const Crops = @import("Crops.zig");
 const Settlements = @import("Settlements.zig");
 const input = @import("input.zig");
@@ -410,7 +411,7 @@ pub fn stepPlayer(self: *Game, dt: f64) Events {
     if (player.takeLanding()) |fall| {
         if (own.mode == .survival and fall > safe_fall) self.hurt(@intFromFloat(@ceil(fall - safe_fall)));
     }
-    events.picked = Items.collect(&self.registry, player, &own.inventory);
+    events.picked = Items.collect(&self.registry, player, &own.inventory, null);
 
     hp.tick(seconds);
     if (own.mode == .survival and self.difficulty == .easy) {
@@ -451,13 +452,16 @@ pub fn stepPlayer(self: *Game, dt: f64) Events {
 
 /// the most players a game has: the host and everyone joined
 pub const max_players = 32;
+/// the most guards that shades go for
+const max_guards = 64;
 
 /// One fixed step of the shades (Mobs.zig), after the players': they spawn, chase and
-/// hit players in survival unless peaceful. `world` as for `Mobs.step`; `daylight` 0 at
+/// hit players in survival unless peaceful, and guards. `world` as for `Mobs.step`; `daylight` 0 at
 /// night to 1 by day.
 pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
-    var targets: [max_players]Mobs.Target = undefined;
-    var who: [max_players]Entity = undefined;
+    const most = max_players + max_guards;
+    var targets: [most]Mobs.Target = undefined;
+    var who: [most]Entity = undefined;
     var n: usize = 0;
     {
         var it = self.registry.view(.{ Seat, Body });
@@ -472,7 +476,22 @@ pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
             n += 1;
         }
     }
-    var events: [max_players]Mobs.Events = @splat(.{});
+    if (!self.peaceful) {
+        var it = self.registry.view(.{ entities.Villager, Body });
+        while (it.next()) |e| {
+            if (n == most) break;
+            const own = it.get(entities.Villager, e);
+            if (own.job != .guard or own.out or own.following) continue;
+            targets[n] = .{
+                .body = it.get(Body, e).*,
+                .hostile = true,
+                .guard = true,
+            };
+            who[n] = e;
+            n += 1;
+        }
+    }
+    var events: [most]Mobs.Events = @splat(.{});
     try self.mobs.stepAround(
         &self.registry,
         &self.finder,
@@ -496,6 +515,7 @@ pub fn stepMobs(self: *Game, world: anytype, daylight: f32, dt: f64) !void {
         const player = self.body();
         player.motion.velocity += ev.knock;
         player.on_ground = false;
+        if (self.registry.has(entities.Villager, e)) Guard.wounded(self, e);
     }
 }
 
@@ -735,6 +755,7 @@ pub fn tickVillager(
     _ = self.body().takeLanding();
     self.hunger().* = .{ .points = max_hunger };
     self.health().tick(@floatCast(dt));
+    self.seat().attack_timer = @max(self.seat().attack_timer - @as(f32, @floatCast(dt)), 0);
     try self.act(world, in, presses, dt, &events);
     return events;
 }
